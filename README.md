@@ -4,7 +4,7 @@ EVA is an open-source AI agent harness and desktop app that runs on your own mac
 
 > **Status:** EVA is pre-1.0 and under active development (current version in [`docs/CHANGELOG.md`](docs/CHANGELOG.md)). Expect rough edges. It is developed and tested primarily on Windows; the backend and frontend are plain Python and Node.js, and the packaged installer currently targets Windows.
 
-> **Privacy note:** EVA stores your data locally, but when you use a hosted model, your prompts are sent to that provider. Use a local model through Ollama to keep inference on your machine too. See [Privacy and security](docs/16-appendix/02-privacy-and-security.md).
+> **Privacy note:** EVA stores your data locally, but when you use a hosted model, your prompts are sent to that provider. Use a local model through Ollama to keep inference on your machine too. See [Privacy and security](docs/16-appendix/02-privacy-and-security.md). Read the [privacy policy](docs/PRIVACY.md).
 
 ---
 

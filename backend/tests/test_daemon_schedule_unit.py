@@ -432,10 +432,18 @@ class TestRegistry(Base):
 # ---------------------------------------------------------------------------------------------------------------------
 
 class Held:
-    def __init__(self):
+    """
+    Stands in for run_daemon: a run for `user` is recorded and held until released. A poll also starts any due daemon that
+    another test left in the shared database; those finish at once and are not counted.
+    """
+
+    def __init__(self, user):
+        self.user = user
         self.started, self.gates = [], {}
 
     async def __call__(self, daemon, execution_id=None, override_trigger=None):
+        if daemon.user_id != self.user:
+            return {"success": True}
         self.started.append(execution_id)
         gate = self.gates.setdefault(execution_id, asyncio.Event())
         await gate.wait()
@@ -446,7 +454,7 @@ class TestSchedulerTurn(Base):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.held = Held()
+        self.held = Held(self.user)
         patcher = patch("core.daemons.runner.run_daemon", new=self.held)
         patcher.start()
         self.addCleanup(patcher.stop)

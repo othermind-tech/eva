@@ -498,6 +498,8 @@ class TestParallel(Base):
             await both
         await until(lambda: len([r for r in self.rows(parent) if r["status"] == "cancelled"]) == 2)
         self.assertEqual([r["status"] for r in self.rows(parent)], ["cancelled", "cancelled"])
+        # a child's row is written just before its lane is removed, so give the removal its turn
+        await until(lambda: not dg.live_lanes(parent.user_id, parent.conversation_id))
         self.assertEqual(dg.live_lanes(parent.user_id, parent.conversation_id), {})
 
 

@@ -378,6 +378,7 @@ class PlannerEngine:
         user_id: str,
         max_tokens: int = 2000,
         temperature: float = 0.2,
+        user_stops_block: str = "",
     ) -> List[Dict[str, Any]]:
         """
         Generate a revised set of remaining steps after a step failure.
@@ -418,6 +419,25 @@ class PlannerEngine:
         """
         next_index = failed_step.get("index", len(completed_steps))
 
+        def _fallback_step() -> Dict[str, Any]:
+            """The step used when no re-plan can be had. After a stop by the user it must not be "retry": it reports instead."""
+            if user_stops_block:
+                return _make_default_step(
+                    index=next_index,
+                    title="Report what was stopped",
+                    description=("Tell the user what they stopped and what is left undone, and ask whether they still want it done. "
+                                 "Do not do that work."),
+                )
+            return _make_default_step(
+                index=next_index,
+                title="Retry failed step",
+                description=(
+                    f"Retry the previous step that failed: {failed_step.get('title', 'unknown step')}. "
+                    f"Try a different approach if the same method failed."
+                ),
+                tool_hint=failed_step.get("tool_hint"),
+            )
+
         def _fmt_steps(steps: List[Dict[str, Any]]) -> str:
             if not steps:
                 return "(none)"
@@ -444,18 +464,7 @@ class PlannerEngine:
                     "using single-step fallback",
                     extra={"user_id": user_id},
                 )
-                return _keep_remaining_steps([
-                    _make_default_step(
-                        index=next_index,
-                        title="Retry failed step",
-                        description=(
-                            f"Retry the previous step that failed: "
-                            f"{failed_step.get('title', 'unknown step')}. "
-                            f"Try a different approach if the same method failed."
-                        ),
-                        tool_hint=failed_step.get("tool_hint"),
-                    )
-                ], remaining_steps, next_index)
+                return _keep_remaining_steps([_fallback_step()], remaining_steps, next_index)
 
             user_content = REPLAN_USER_TEMPLATE.format(
                 goal=goal,
@@ -468,6 +477,8 @@ class PlannerEngine:
                 remaining_steps_text=_fmt_steps(remaining_steps),
                 next_index=next_index,
             )
+            if user_stops_block:        # last, so it is the nearest thing to the answer: it overrides "address the failed step"
+                user_content = f"{user_content}\n\n{user_stops_block}\n\nRespond with ONLY the JSON array of step objects."
 
             logger.info(
                 "[PlannerEngine] Calling LLM for adaptive re-planning",
@@ -521,6 +532,10 @@ class PlannerEngine:
                     "starting_index":   next_index,
                 },
             )
+            if user_stops_block:
+                # After a stop by the user a short answer is what was asked for: the steps left out are the ones that needed the
+                # stopped work, so putting them back would only run them to be declined and re-planned again (found live).
+                return new_steps or [_fallback_step()]
             return _keep_remaining_steps(new_steps, remaining_steps, next_index)
 
         except json.JSONDecodeError as exc:
@@ -538,17 +553,7 @@ class PlannerEngine:
 
         # Fallback: a single "retry" step so execution never gets stuck -- followed by the original
         # remaining steps, which are still part of the goal.
-        return _keep_remaining_steps([
-            _make_default_step(
-                index=next_index,
-                title="Retry failed step",
-                description=(
-                    f"Retry the previous step that failed: {failed_step.get('title', 'unknown step')}. "
-                    f"Try a different approach if the same method failed."
-                ),
-                tool_hint=failed_step.get("tool_hint"),
-            )
-        ], remaining_steps, next_index)
+        return _keep_remaining_steps([_fallback_step()], remaining_steps, next_index)
 
     async def revise(
         self,

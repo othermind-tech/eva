@@ -68,7 +68,8 @@ from providers.registry import PROVIDERS as _PROVIDERS   # noqa: E402
 _KEYED_PROVIDERS = tuple(s for s in _PROVIDERS.values() if s.env_key)
 
 # eva.env lives at the project root (same directory as main.py / run_worker.py)
-_EVA_ENV_PATH = Path(__file__).resolve().parent.parent / "eva.env"
+from config.env_file import eva_env_path as _eva_env_path
+_EVA_ENV_PATH = _eva_env_path()      # the user's data folder when EVA_CONFIG_DIR is set (config/env_file.py)
 
 # All secrets are stored under this service name in Windows Credential Manager.
 from providers import credentials as _credentials

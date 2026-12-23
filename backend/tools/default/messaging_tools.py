@@ -33,6 +33,7 @@ from typing import Any, Dict, List
 from pydantic import BaseModel, Field
 
 from core.tools.base import ToolBase, ToolAuthority, ToolResult
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,10 @@ class SendAgentMessageTool(ToolBase):
     The inbox slot is "inbox:{to_agent}" — universally writable by any agent (G-007).
     The sender is taken from execution.caller_agent_name (LLM cannot forge identity).
     """
+    plan_excluded = True        # a plan run has no blackboard (core/execution/pev_runner.py), so this tool only wastes a call there (found live 2026-12-09)
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("external",)
+    effect_line = "Sent a message to the agent {to_agent}"
 
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         parsed = SendMessageArgs(**args)
@@ -181,6 +186,7 @@ class ReadAgentMessagesTool(ToolBase):
     Inbox slot: "inbox:{caller_agent_name}"
     If mark_read=True, the inbox list is deleted after reading (consume semantics).
     """
+    plan_excluded = True        # a plan run has no blackboard (core/execution/pev_runner.py), so this tool only wastes a call there (found live 2026-12-09)
 
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         parsed    = ReadMessagesArgs(**args)

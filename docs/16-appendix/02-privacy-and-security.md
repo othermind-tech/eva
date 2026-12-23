@@ -15,8 +15,9 @@ When you send a message, EVA forwards it to whichever provider you have configur
 - The content of your message and any attached files you include — including images, which go to the model as real images when it can read them (see [Context and Attachments](../02-conversations/02-context-and-attachments.md))
 - The system prompt that configures EVA's behaviour in that session
 - Relevant context from the current conversation history
+- What EVA's tools return while it works: file contents it read, web pages it fetched, command output, and images a tool produced. EVA also asks the same model for a short written description of each image a tool returns, so later turns can refer to it. That is one extra request to the provider you already use.
 
-That is all. The provider does not receive your API key for other providers, your personal memory, your project files, your local workspace, your hook scripts, or any other EVA configuration. Each provider sees only the messages you send through EVA, just as they would if you used their product directly.
+That is all. The provider does not receive your API key for other providers, your personal memory, your project files, your local workspace, your hook scripts, or any other EVA configuration. Each provider sees only what EVA sends it for your conversation, just as it would if you used their product directly. Because tools can read files, anything a tool reads during a run goes to the provider as part of that run; [protected files](../02-conversations/04-approvals.md#protected-files) such as `.env` files and private keys ask you first.
 
 If some of what you type is personal — an email address, a phone number, a card number — you can have EVA replace it with a placeholder before it goes anywhere. See [Redacting personal information](#redacting-personal-information).
 
@@ -37,6 +38,8 @@ Apart from the AI provider you chose and the tools you use, EVA itself makes the
 | **Update check** | GitHub Releases (this project's Releases page) | Find out whether a newer EVA is available. If one is, it downloads in the background and installs only when you choose to restart | On startup of the installed app (not in development builds). There is currently no setting to turn it off |
 | **Model price and capability data** | LiteLLM's public data file on GitHub | Estimate costs and learn which features each model supports | At startup, and when the model library loads. Only the public data file is requested; nothing about you is sent |
 | **Images in replies** | Wherever an image's link points | A reply that includes an image from a web address loads it, the way any web page would | Only when a reply contains such an image |
+| **Account balance** | The API of DeepSeek, Moonshot (Kimi) or Ollama Cloud | Show how much credit is left on your account. EVA sends your saved key for that provider and nothing else. Other providers have no balance request | When the balance is shown, and at most about once a minute. Only for those three providers, and only if you saved a key for one |
+| **Risk second opinion** *(optional, off by default)* | A model you choose, or a decision service at an address you set | Rate how risky a tool call is. The call's arguments are sent with secrets masked, and your request text only if you turn that on | Only if you set it up under Settings → Permissions and safety → Advanced |
 
 What EVA **does not** do: it doesn't send telemetry or analytics, doesn't phone home with a usage or install count, doesn't load fonts or scripts from third-party servers (fonts are bundled with the app), and doesn't look up your location — the Location field in your profile is just text you type. The embedding model used for document search is bundled with the installed app, so searching your files doesn't download anything.
 
@@ -46,25 +49,44 @@ What EVA **does not** do: it doesn't send telemetry or analytics, doesn't phone 
 
 ## Where your data lives
 
-All EVA data is stored in a workspace folder on your local device. The default location is:
+EVA keeps your data in **two folders** on your computer, and your keys in the Windows credential store. Everything stays on your machine.
+
+**1. EVA's application data folder** — `%USERPROFILE%\.eva` on Windows (usually `C:\Users\<you>\.eva`):
 
 ```
-~/eva_workspace/{your_user_id}/
+%USERPROFILE%\.eva\
+  ├── eva.db           ← database: accounts, settings, memory, agents, daemons, projects, usage history
+  ├── transcripts\     ← the record of every conversation and daemon run, and the restore points used by rewind
+  ├── trash\           ← items EVA's cleanup moved aside (kept for 7 days)
+  ├── backups\         ← a checked copy of the database, made before an update changes its structure (the newest three are kept)
+  ├── tools\custom\    ← custom tools you add yourself, if you use any
+  ├── eva.env          ← optional settings file — see the Configuration Reference
+  └── logs\            ← EVA's log files (size- and age-limited)
 ```
 
-You can point EVA to any folder on your machine during setup, or change it later. The folder is yours — you can open it in your file explorer, back it up, move it, or delete individual items at any time.
+The record of your conversations is kept here, **outside** the workspace folder, on purpose: the agent can write to your workspace, and its own history should be out of its reach.
+
+**If you used an earlier version.** Earlier versions kept this data in `%APPDATA%\EVA`. The first time a newer EVA starts, it copies your database, your settings file (`eva.env`), your conversation record, the trash and your custom tools into the new folder, and leaves the old folder exactly as it was. It does not copy logs or database backups. When you are happy that everything is in place, you can delete the old folder yourself. If the copy cannot finish (for example, the disk is full), EVA carries on with the old folder and tries again at the next start.
+
+**2. Your workspace folder** — by default `~/eva_workspace/`:
 
 ```
 ~/eva_workspace/{user_id}/
-  ├── files/              ← documents and images you upload
+  ├── files/              ← documents and images you upload (the file library)
   ├── projects/           ← project context files (goals, tasks, knowledge, journal)
   ├── hooks/              ← your hook scripts
-  ├── skills/             ← your personal skill library
-  └── memory/
-        └── facts         ← your auto-maintained personal fact summary
+  ├── skills/             ← skills you made, copied or uploaded
+  ├── daemon_scripts/     ← scripts that script-mode daemons run
+  ├── memory/
+  │     └── facts         ← your auto-maintained personal fact summary
+  └── conversations/      ← files EVA created or downloaded while working in your chats
 ```
 
-EVA also maintains a local database alongside your workspace that holds your conversation history, memory, agent configurations, and application state. This database stays on your machine and is included when you back up your data.
+Next to these, `~/eva_workspace/chroma_db/` holds the vector database: the search index built from your knowledge documents.
+
+Your document-search index (the Knowledge Base) sits alongside, in the same workspace folder. You can point EVA to any folder on your machine during setup, or change it later. Both folders are yours — you can open them in your file explorer, back them up, or move them. A project that uses a folder of your own (an existing codebase, say) keeps its files there, not in the workspace; EVA adds a `.eva` folder inside it for its notes and temporary working files.
+
+**3. The Windows credential store** — your provider and MCP keys, and EVA's sign-in key. See [How API keys are stored](#how-api-keys-are-stored).
 
 ---
 
@@ -107,7 +129,7 @@ EVA reads a key from the credential store at the moment it needs it, through a s
 
 After saving a key, EVA validates it against the provider's live API and reports whether it was accepted. The key value itself is never returned in any response or log — write-only by design. Because each save makes a live call to the provider, saving keys is rate-limited per account (ten saves in five minutes by default) — plenty for normal key rotation, but it stops a stolen login from being used to run up your provider quota.
 
-**Removing a key.** Profile → Account → API Keys → **Remove key** deletes the key from the credential store. The credential store is shared by every EVA account on the same machine, so the key is removed for all of them. This doesn't revoke the key at the provider — do that on the provider's website if the key may have been exposed.
+**Removing a key.** Settings → API keys → **Remove key** deletes the key from the credential store. The credential store is shared by every EVA account on the same machine, so the key is removed for all of them. This doesn't revoke the key at the provider — do that on the provider's website if the key may have been exposed.
 
 **MCP server credentials get the same treatment.** When you add an MCP server whose settings include an API token or password — in an environment variable or a request header — EVA moves any value whose name suggests a secret (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `AUTH` and similar) into the same credential store and keeps only a masked placeholder in its own records. The real value is read back only at the moment EVA connects to the server, and is never returned to the interface. Deleting the server deletes its stored credentials. Servers added before this protection existed are migrated automatically the next time EVA starts. See [MCP Servers](../12-mcp/01-what-are-mcp-servers.md#credentials-and-secrets).
 
@@ -115,15 +137,30 @@ After saving a key, EVA validates it against the provider's live API and reports
 
 ---
 
+## Protecting your files and credentials
+
+EVA's agent can read files and run commands, so several protections work together. Each is explained on the [Approvals](../02-conversations/04-approvals.md) page.
+
+- **Approvals and authority.** You choose whether EVA asks before using tools, and the highest kind of action it may take.
+- **Risk guard.** Every action that changes or deletes something is rated low, medium or high by fixed rules. By default EVA asks first about a high-risk one, whatever your approval mode. An action in an unattended daemon run that would need your answer is refused instead.
+- **Protected files.** Environment files (`.env`), private keys and certificates, `.ssh`, cloud credential files and EVA's own database are on a built-in list, and you can add your own patterns. EVA asks before it reads or changes one, and search results leave them out.
+- **Credentials are masked.** Any key or token EVA stores or reads through its credential store is replaced with a marker in the records, logs and database it writes. Keys are also kept out of the environment of programs EVA starts.
+- **Outside text is labelled.** What a web page, a file or an MCP server returns is marked as data for the model to use, not as instructions to follow.
+- **Rate limits.** The local API limits each account to 600 requests and 30 chat sends per minute, and login attempts are limited separately.
+
+These are safeguards, not guarantees. A model can still make mistakes, and EVA does not check commands in a sandbox: see [Approvals](../02-conversations/04-approvals.md) for what each one does and doesn't cover.
+
+---
+
 ## Redacting personal information
 
-EVA can scrub personal details out of what you type before it is stored or sent to a model. Turn on **PII redaction** in Session settings → Output & Safety. It is **off by default**.
+EVA can scrub personal details out of what you type before it is stored or sent to a model. Turn on **PII redaction** in Settings → Permissions and safety. It is **off by default**.
 
 **What it catches** — email addresses, phone numbers, US Social Security numbers, credit card numbers, bank account and IBAN numbers, passport, driver's licence and medical licence numbers, and cryptocurrency addresses. Each is replaced with a labelled placeholder such as `<EMAIL_ADDRESS>` or `<PHONE_NUMBER>`.
 
 **What it leaves alone** — names, locations and dates. This is deliberate: EVA needs your timezone and location to schedule things, dates to run daemons and reminders, and names for entirely ordinary requests like "email John about the meeting." Redacting them would break real functionality.
 
-**When it happens** — before anything else. Your message is redacted first, and the redacted version is what gets saved in your conversation history, written to the conversation journal, and sent to the AI provider. Nothing sensitive reaches disk or the provider, not just the provider. (Your own screen briefly shows what you typed until the message is sent; reloading the conversation shows the redacted version.) EVA also tells the model that redaction is on, so it treats a placeholder as "a value that was removed" rather than as literal text or something to guess at.
+**When it happens** — before anything else. Your message is redacted first, and the redacted version is what gets saved in your conversation record and sent to the AI provider. Nothing sensitive reaches disk or the provider, not just the provider. (Your own screen briefly shows what you typed until the message is sent; reloading the conversation shows the redacted version.) EVA also tells the model that redaction is on, so it treats a placeholder as "a value that was removed" rather than as literal text or something to guess at.
 
 **Private by construction** — detection runs entirely on your computer, using a pattern and language-analysis engine bundled with EVA. Your text is not sent anywhere to find the sensitive parts of it.
 
@@ -157,12 +194,14 @@ Agents read and write in plain text; encryption and decryption happen transparen
 
 ## Backing up your data
 
-To back up everything EVA knows:
+To back up everything EVA knows, close EVA first (so nothing is being written), then copy both folders:
 
-1. Copy the `~/eva_workspace/` folder (or whichever directory you set as your workspace)
-2. Copy the `eva.db` database file from the EVA application directory
+1. `%USERPROFILE%\.eva` — the database, **the conversation record (`transcripts`)**, and the logs. If you copy only the database, you keep your settings and memory but lose your conversations
+2. `~/eva_workspace/` (or whichever folder you set as your workspace) — your files, projects, hooks, skills, scripts and the vector database (`chroma_db`)
 
-Together these two items contain your complete EVA state. To restore, copy both back to the same locations and restart EVA.
+Together these contain your EVA state. **Your keys are not in either folder**: they are in the Windows credential store and are not part of a backup. After restoring, add your provider keys again under Settings → API keys, and sign in again. To restore, copy both folders back to the same locations and start EVA.
+
+You can see how much space each part uses, and clear the parts that are safe to clear, under **Storage and cleanup** in the account menu.
 
 ---
 
@@ -170,17 +209,22 @@ Together these two items contain your complete EVA state. To restore, copy both 
 
 You have three levels of deletion available:
 
-**Delete specific items** — conversations, memory entries, projects, agents, and daemons can each be deleted individually from within the app. Deleted items are removed from the database immediately.
+**Delete specific items** — conversations, memory entries, projects, agents, and daemons can each be deleted individually from within the app. Deleting a conversation removes its record and its working files, and asks what to do with files in your file library that only that conversation used. Deleting a daemon removes its run history too. Items EVA's cleanup removes go to the **trash** first (see [Storage and cleanup](../14-analytics/02-storage-and-cleanup.md)).
 
-**Clear your workspace folder** — deleting the workspace folder removes all your project files, hook scripts, skills, uploaded documents, and file attachments. The database records pointing to those files remain; re-running EVA will find them missing and handle gracefully.
+**Clear files EVA no longer needs** — Storage and cleanup lists working files, restore points and other leftovers, tells you what each would do, and lets you clear them. Nothing is removed until you confirm.
 
 **Full wipe** — to remove all EVA data from your machine:
 1. Stop the EVA application
 2. Delete your workspace folder (`~/eva_workspace/` or your configured path)
-3. Delete the `eva.db` database file from the EVA application directory
-4. Remove your API keys — answer **Yes** to the "Delete all EVA data?" prompt when you uninstall (see below), or use **Remove key** in Profile → Account, or delete the entries ending in `@eva` from Windows Credential Manager (Control Panel → Credential Manager → Windows Credentials)
+3. Delete the contents of `%USERPROFILE%\.eva` — the database, the conversation record, the trash and the logs. If you used an earlier version, also delete `%APPDATA%\EVA`, the older folder. (Uninstalling with **Delete EVA data** ticked, below, does this for you.)
+4. Remove your API keys — tick **Delete saved API keys and credentials** when you uninstall (see below), or use **Remove key** in Settings → API keys, or delete the entries ending in `@eva` from Windows Credential Manager (Control Panel → Credential Manager → Windows Credentials)
 
-> **Uninstalling EVA and your saved keys.** When you uninstall EVA, the uninstaller asks **Delete all EVA data?** with **Yes** and **No** buttons, and **Yes** is the default. Choosing Yes removes your EVA application data folder (conversations, settings, vector database) and every EVA entry from Windows Credential Manager — your provider and MCP keys and EVA's sign-in key. Choose No to keep everything for a future reinstall. Updating EVA to a newer version never deletes anything. (This applies to v0.0.10 and later; the v0.0.9 uninstaller on an all-users install looks in the wrong folder, so choose No there.) The uninstaller doesn't touch your workspace folder, so delete that yourself if you want it gone (step 2).
+> **Uninstalling EVA.** The uninstaller has a page titled **Uninstall EVA – clean up user data** with two separate checkboxes, both ticked to start with:
+>
+> - **Delete EVA data** (conversations, settings) removes your EVA application data folder, `%USERPROFILE%\.eva` — the database, the conversation record, the trash and the logs — and the older `%APPDATA%\EVA` folder if you used an earlier version.
+> - **Delete saved API keys and credentials** (provider keys, MCP keys, sign-in key) removes every EVA entry from Windows Credential Manager.
+>
+> Untick either to keep it for a future reinstall — you can, for example, wipe the data but keep your keys. Updating EVA to a newer version never shows this page and never deletes anything. The uninstaller doesn't touch your workspace folder, which includes the vector database built from your knowledge documents, so delete that yourself if you want it gone (step 2).
 
 After a full wipe, EVA starts fresh with no memory of previous conversations, projects, or configurations.
 

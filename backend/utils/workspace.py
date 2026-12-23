@@ -2,8 +2,9 @@ import json as _json
 import os
 import pathlib
 import shutil
+import stat
 import time
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from config.settings import WORKSPACE_ROOT
 
@@ -128,22 +129,19 @@ def get_user_skills_dir(user_id: str) -> pathlib.Path:
     return p
 
 
-def get_user_hooks_dir(user_id: str) -> pathlib.Path:
-    """~/eva_workspace/{user_id}/hooks/ — user-uploaded hook scripts (B-064)."""
-    p = get_user_root(user_id) / "hooks"
+def get_user_scripts_dir(user_id: str) -> pathlib.Path:
+    """~/eva_workspace/{user_id}/daemon_scripts/ -- scripts that script-mode daemons run (P-05a).
+
+    The folder name is deliberately unusual: it is on the protected-path list (core/security/protected_paths.py), and a project
+    may well have a folder called "scripts"."""
+    p = get_user_root(user_id) / "daemon_scripts"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
-def get_subagent_journal_dir(user_id: str, conversation_id: str) -> pathlib.Path:
-    """
-    ~/eva_workspace/{user_id}/conversations/{conversation_id}/subagents/
-
-    One JSONL file per subagent: {agent_id}.jsonl
-    Isolated from parent conversation journal (Option B) so large subagent
-    output doesn't pollute the parent's readable timeline.
-    """
-    p = get_conversation_dir(user_id, conversation_id) / "subagents"
+def get_user_hooks_dir(user_id: str) -> pathlib.Path:
+    """~/eva_workspace/{user_id}/hooks/ — user-uploaded hook scripts (B-064)."""
+    p = get_user_root(user_id) / "hooks"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -170,11 +168,14 @@ def get_user_files_dir(user_id: str, project_id: Optional[str] = None) -> pathli
 # Workspace lifecycle helpers (B-075)
 # ---------------------------------------------------------------------------
 
-def find_stale_conversation_dirs(user_id: str, ttl_days: int) -> List[str]:
+def find_stale_conversation_dirs(user_id: str, ttl_days: int, *, activity: Optional[Dict[str, float]] = None,
+                                 keep: Iterable[str] = ()) -> List[str]:
     """
-    Return a list of conversation IDs whose scratch dir has not been accessed
-    (i.e. no file mtime newer than ttl_days ago) and is therefore eligible for
-    deletion by the daily cleanup task.
+    The conversation IDs whose working folder has had no activity for ``ttl_days`` and may be expired by the daily cleanup.
+
+    "Activity" is the later of the newest file in the folder and ``activity[id]`` (epoch seconds: the chat's last message, or a
+    daemon's last run), so a chat in use keeps its older files. Never listed: an id in ``keep`` (what belongs to a project) and a
+    folder with a ``.project_link`` (a chat moved into a project: its files are under the project).
 
     Only considers ~/eva_workspace/{user_id}/conversations/{conv_id}/ subdirs.
     Never touches workspace/, projects/, rag/, memory/, skills/, or hooks/.
@@ -184,10 +185,11 @@ def find_stale_conversation_dirs(user_id: str, ttl_days: int) -> List[str]:
         return []
 
     cutoff = time.time() - (ttl_days * 86400)
+    keep = set(keep)
     stale: List[str] = []
 
     for entry in conv_root.iterdir():
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.name in keep or (entry / ".project_link").exists():
             continue
         # Scan for the most-recent file mtime inside the dir
         latest_mtime = 0.0
@@ -203,55 +205,55 @@ def find_stale_conversation_dirs(user_id: str, ttl_days: int) -> List[str]:
                 latest_mtime = entry.stat().st_mtime
             except OSError:
                 continue
-        if latest_mtime < cutoff:
+        if max(latest_mtime, (activity or {}).get(entry.name, 0.0)) < cutoff:
             stale.append(entry.name)
 
     return stale
 
 
+def _is_real_dir(path: pathlib.Path) -> bool:
+    """A folder of its own: not a symlink and not a Windows junction (going into one would act on whatever it points at)."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    reparse_point = 0x400       # FILE_ATTRIBUTE_REPARSE_POINT: Python 3.11 reports a junction as a plain folder
+    return stat.S_ISDIR(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & reparse_point)
+
+
+def _project_dirs_of(user_id: str, conversation_id: str) -> List[pathlib.Path]:
+    """Every folder this conversation has under a project (normally one; more were left by moves before 2026-12-03)."""
+    projects = get_user_root(user_id) / "projects"
+    try:
+        candidates = [p / "conversations" / conversation_id for p in projects.iterdir() if p.is_dir()]
+    except OSError:
+        return []
+    return [c for c in candidates if _is_real_dir(c)]
+
+
+def _linked_project(standard: pathlib.Path) -> Optional[str]:
+    try:
+        return _json.loads((standard / ".project_link").read_text(encoding="utf-8")).get("project_id") or None
+    except Exception:  # noqa: BLE001 -- no redirect, or one that cannot be read
+        return None
+
+
 def delete_conversation_workspace(user_id: str, conversation_id: str) -> int:
     """
-    Delete the scratch directory for a single conversation.
-
-    If the conversation was previously promoted (a ``.project_link`` redirect
-    exists at the standard path), the project-scoped directory is also deleted.
+    Delete every working folder of a single conversation: the standard one and any under a project.
 
     Returns the number of bytes freed (0 if no directories existed).
-    Uses ignore_errors=True — a partial delete is acceptable; the cleanup task
-    will retry on the next daily run.
+    Uses ignore_errors=True — a partial delete is acceptable.
     """
+    if not conversation_id or conversation_id in (".", "..") or os.path.basename(conversation_id) != conversation_id:
+        return 0                                                    # never let an odd id widen what is deleted
     standard = get_user_root(user_id) / "conversations" / conversation_id
     freed = 0
-
-    # Handle promoted conversations — delete both the project-scoped dir and
-    # the redirect stub at the standard path.
-    link_file = standard / ".project_link"
-    if standard.exists() and link_file.exists():
-        try:
-            data = _json.loads(link_file.read_text(encoding="utf-8"))
-            pid = data.get("project_id")
-            if pid:
-                promoted_dir = (
-                    get_user_root(user_id) / "projects" / pid / "conversations" / conversation_id
-                )
-                if promoted_dir.exists():
-                    freed += sum(
-                        p.stat().st_size
-                        for p in promoted_dir.rglob("*")
-                        if p.is_file()
-                    )
-                    shutil.rmtree(promoted_dir, ignore_errors=True)
-        except Exception:
-            pass
-        # Remove the redirect stub directory
-        shutil.rmtree(standard, ignore_errors=True)
-        return freed
-
-    if not standard.exists():
-        return 0
-
-    freed = sum(p.stat().st_size for p in standard.rglob("*") if p.is_file())
-    shutil.rmtree(standard, ignore_errors=True)
+    for folder in [*_project_dirs_of(user_id, conversation_id), standard]:
+        if not folder.exists():
+            continue
+        freed += sum(p.stat().st_size for p in folder.rglob("*") if p.is_file() and p.name != ".project_link")
+        shutil.rmtree(folder, ignore_errors=True)
     return freed
 
 
@@ -259,75 +261,34 @@ def move_conversation_workspace_to_project(
     user_id: str,
     conversation_id: str,
     project_id: str,
+    project_folder: Optional[str] = None,
 ) -> Dict[str, object]:
     """
-    Physically move the conversation workspace from the standard location to the
-    project-scoped location:
-
-        conversations/{conv_id}/   →   projects/{project_id}/conversations/{conv_id}/
-
-    A ``.project_link`` redirect file is left at the standard location so that
-    ``get_conversation_dir()`` — and therefore every caller (journal, shell,
-    git tool) — transparently resolves the new path without requiring changes.
-
-    Safe to call when no workspace directory exists yet (new conversation that
-    has never had any file activity): the project-scoped directory is simply
-    created so future writes land in the right place.
+    Move the conversation's files into the project's folder (``project_folder``; EVA's own folder for the project when None), where a
+    chat started in the project writes, from wherever they are now. The rules (nothing overwritten, EVA's own files kept with the
+    chat, another drive, links) are in core/storage/chat_move.py. A ``.project_link`` redirect stays at the standard location.
 
     Returns a dict with keys:
         moved        — True (always; idempotent)
-        files_moved  — number of entries relocated
+        files_moved  — number of files put into the project's folder
         old_path     — absolute string of the standard conversations/ dir
-        new_path     — absolute string of the new project-scoped dir
+        new_path     — the chat's private folder under the project (what get_conversation_dir() now returns)
+        target       — the project's folder the files went into
+        moved_names, renamed, left — what to tell the user (names relative to the project's folder)
+        repoint      — for the restore points: saved path -> where it is now, or None
     """
-    old_path = get_user_root(user_id) / "conversations" / conversation_id
-    new_path = (
-        get_user_root(user_id) / "projects" / project_id / "conversations" / conversation_id
-    )
-    new_path.mkdir(parents=True, exist_ok=True)
-
-    files_moved = 0
-    if old_path.exists() and old_path.is_dir():
-        for item in list(old_path.iterdir()):
-            if item.name == ".project_link":
-                continue  # skip any existing redirect stub
-            target = new_path / item.name
-            try:
-                shutil.move(str(item), str(target))
-                files_moved += 1
-            except (PermissionError, OSError):
-                # On Windows a file may be locked by another process (e.g. the
-                # execution worker writing conversation.jsonl).  Fall back to
-                # copy-then-delete: copy2 opens the source read-only which
-                # Windows allows even when the file is open for appending.
-                try:
-                    shutil.copy2(str(item), str(target))
-                    files_moved += 1
-                    try:
-                        item.unlink()
-                    except (PermissionError, OSError):
-                        pass  # leave original in place; redirect stub handles future access
-                except Exception:
-                    pass  # cannot read either — skip this file entirely
-
-        # Write the redirect stub so get_conversation_dir() finds the new path
-        (old_path / ".project_link").write_text(
-            _json.dumps({"project_id": project_id}),
-            encoding="utf-8",
-        )
-    else:
-        # No existing workspace — create stub so future callers redirect correctly
-        old_path.mkdir(parents=True, exist_ok=True)
-        (old_path / ".project_link").write_text(
-            _json.dumps({"project_id": project_id}),
-            encoding="utf-8",
-        )
-
+    from core.storage import chat_move  # noqa: PLC0415
+    done = chat_move.move(user_id, conversation_id, project_id, project_folder)
     return {
         "moved": True,
-        "files_moved": files_moved,
-        "old_path": str(old_path),
-        "new_path": str(new_path),
+        "files_moved": done.files_moved,
+        "old_path": str(done.flat),
+        "new_path": str(done.private),
+        "target": str(done.target),
+        "moved_names": done.moved[:chat_move.MAX_NAMES],
+        "renamed": done.renamed[:chat_move.MAX_NAMES],
+        "left": done.left[:chat_move.MAX_NAMES],
+        "repoint": chat_move.repoint(done),
     }
 
 

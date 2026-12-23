@@ -22,7 +22,7 @@ A project is EVA's builder mode — a persistent environment for a specific area
 
 ## Workspace
 
-Your workspace is the local folder on your machine where all your EVA data lives — conversations, memory, project context, uploaded documents, skills, and hook scripts. It defaults to a folder in your home directory. If you are starting a project around an existing folder or codebase, EVA can use that directory as the project's workspace instead.
+Your workspace is the local folder on your machine where EVA keeps your files — project context, uploaded documents, skills, hook scripts, daemon scripts and the files EVA creates while working. It defaults to a folder in your home directory. (Your database and the record of your conversations live in a separate application data folder; see [Privacy & Security](../16-appendix/02-privacy-and-security.md#where-your-data-lives).) If you are starting a project around an existing folder or codebase, EVA can use that directory as the project's workspace instead.
 
 ---
 
@@ -74,7 +74,7 @@ Task-scoped memory entries created during PEV executions. Where User Facts recor
 
 ## Session
 
-Your session is the personal configuration that applies to every conversation and execution — which provider and model to use, which tools are enabled, how approvals work, and fallback behaviour. You set it once and it persists across all your work.
+Your session is the personal configuration that applies to new conversations and executions — which provider and model to use, which tools are enabled, how approvals work, and fallback behaviour. You set it once, in **Settings**, and it persists across all your work.
 
 ---
 
@@ -100,7 +100,7 @@ A tool is a capability EVA can invoke during a ReAct loop — a real action beyo
 
 ## HitL (Human-in-the-Loop)
 
-HitL is EVA's approval gate — your ability to review what EVA is about to do before it does it. When enabled, EVA pauses before any action that writes, modifies, or deletes something, shows you exactly what it plans to do, and waits for your confirmation before proceeding.
+HitL is EVA's approval gate — your ability to review what EVA is about to do before it does it. Depending on your approval mode, EVA pauses before actions that write, modify or delete something, shows you exactly what it plans to do, and waits for your confirmation. Some things always ask, whatever your mode: a risky action, a protected file, a change outside your workspace.
 
 > *Example: You ask EVA to "delete all log files older than 30 days." EVA identifies the matching files and pauses: "I'm about to delete these 47 files. Approve?" You review and confirm — or cancel.*
 
@@ -138,9 +138,63 @@ MCP is an open standard for connecting AI models to external tools and data sour
 
 ---
 
+## Record
+
+The record is the complete, ordered history of a conversation — every message, tool call and result, plan, approval and question — kept on your computer. It is the only transcript: when you reopen a conversation, EVA rebuilds the screen from it. Rewind, fork and summarize all work on the record.
+
+---
+
+## Rewind, Fork and Summarize
+
+Three actions on any message you sent. **Rewind** goes back to before the message, optionally putting back the files and other changes EVA made since. **Fork** starts a new conversation from that point and leaves the original unchanged. **Summarize from here** condenses the conversation from that message onward without removing anything. See [Rewind, Fork and Summarize](../02-conversations/08-rewind-fork-and-summarize.md).
+
+---
+
+## Restore point
+
+Before a file tool changes a file, EVA saves what the file held. These saved copies — restore points — are what let a rewind put files back as they were. They are kept for as long as the conversation.
+
+---
+
+## Risk guard
+
+A set of fixed rules that rate every action that changes something as low, medium or high risk. By default EVA asks before a high-risk action, whatever your approval mode. See [Approvals](../02-conversations/04-approvals.md#risk-guard).
+
+---
+
+## Protected files
+
+Files EVA must not read or change without asking: `.env` files, private keys, credential files, EVA's own database, and any patterns you add. See [Approvals](../02-conversations/04-approvals.md#protected-files).
+
+---
+
+## Suggested task and child chat
+
+While working, EVA can offer a separate job as a **Suggested task** card. Starting it creates a **child chat** that runs on its own. A child reports back to its parent chat when it finishes, and the two can exchange messages. See [Conversations](../02-conversations/01-conversations.md#chats-that-start-other-chats).
+
+---
+
+## Scratch space
+
+A folder for throwaway working files — downloads, raw data, experiments. Each chat, helper and daemon run has its own, and it is cleared automatically. See [Storage and cleanup](../14-analytics/02-storage-and-cleanup.md).
+
+---
+
+## Alert
+
+Something that needs your attention or a decision — an approval, a question, a step limit, low disk space. It first appears as a card, then stays in the **Alerts** tab until it's dealt with. See [Activity, Alerts and the Preview Pane](../02-conversations/07-activity-and-preview.md#alerts).
+
+---
+
+## Defaults
+
+EVA's built-in agents, skills and MCP server arrive as read-only **defaults**. You change a few settings on a default (on/off, model, step limit) or **copy** it to edit freely. A default you delete stays deleted when EVA updates.
+
+---
+
 ## Subagent
 
-A subagent is a named AI persona with its own system prompt, model, provider, tool permissions, and step limit. When a task benefits from specialisation, the orchestrator delegates to the relevant subagent, which runs its own ReAct loop and returns the result to the main conversation. EVA ships 13 built-in agents; you can clone any of them or build your own from scratch.
+A subagent is a named AI persona with its own system prompt, model, provider, tool permissions, and step limit. When a task benefits from specialisation, the orchestrator delegates to the relevant subagent, which runs its own ReAct loop and returns the result to the main conversation. EVA ships 14 built-in agents; you can clone any of them or build your own from scratch.
 
 > *Example: You ask EVA to "review my code and write tests for the gaps." The orchestrator calls the code review agent, then the testing agent. Both results stream back into your conversation.*
 
@@ -148,7 +202,7 @@ A subagent is a named AI persona with its own system prompt, model, provider, to
 
 ## Daemon
 
-A daemon is an autonomous background agent that runs without you being present. You configure it once — with a trigger, a system prompt, a model, and a set of tools — and it operates on its own indefinitely. Triggers can be time-based (a schedule), event-based (reacting to internal EVA events), or webhook-based (an external system calling a URL).
+A daemon is an autonomous background agent that runs without you being present. You configure it once — with a trigger, a system prompt, a model, and a set of tools — and it operates on its own indefinitely. Triggers can be time-based (an interval, or a clock time like "weekdays at 07:45"), event-based (reacting to internal EVA events), or webhook-based (an external system calling a URL). A **script daemon** runs a saved script instead of asking a model.
 
 > *Example: "Every weekday at 7:45am, read my open task list and draft a standup summary." EVA runs this every morning on its own. You open the app and the summary is ready.*
 

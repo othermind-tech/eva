@@ -86,12 +86,13 @@ class ChatReadyContractTests(unittest.TestCase):
         from core.factory import HandlerFactory
         from core.tools.user_registry import UserToolRegistry
         from providers.handlers.litellm_handler import LiteLLMHandler
-        h = HandlerFactory.create_handler("deepseek", {
-            "api_key": "k", "model": "deepseek-chat",
+        # A provider that is still a gateway (DeepSeek and Kimi now have native handlers).
+        h = HandlerFactory.create_handler("mistral", {
+            "api_key": "k", "model": "mistral-small-latest",
             "tools": UserToolRegistry(default_tools=False, enabled_tools=[]),
         })
         self.assertIsInstance(h, LiteLLMHandler)
-        self.assertEqual(h.model, "deepseek/deepseek-chat")
+        self.assertEqual(h.model, "mistral/mistral-small-latest")
 
     def test_together_alias_resolves_to_canonical(self):
         r = resolver.resolve("together", "meta-llama/x")

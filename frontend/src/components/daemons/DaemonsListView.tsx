@@ -35,7 +35,7 @@ export default function DaemonsListView({ onEdit, onCreate }: { onEdit: (name: s
   return (
     <div className="detail">
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(0,201,255,0.1)', borderColor: 'rgba(0,201,255,0.25)', color: 'var(--eva-primary)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--accent) 10%, transparent)', borderColor: 'color-mix(in srgb, var(--accent) 25%, transparent)', color: 'var(--accent)' }}>
           <Clock size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -65,19 +65,19 @@ export default function DaemonsListView({ onEdit, onCreate }: { onEdit: (name: s
         </div>
 
         {isLoading && (
-          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            <Loader2 size={16} className="animate-spin" /> Loading…
+          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-sm)' }}>
+            <Loader2 size={16} className="u-spin" /> Loading…
           </div>
         )}
         {isError && (
-          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--danger)', fontSize: 13 }}>
+          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--bad)', fontSize: 'var(--fs-sm)' }}>
             <AlertTriangle size={14} /> Failed to load daemons
           </div>
         )}
         {!isLoading && !isError && filtered.length === 0 && (
           <div className="flex flex-col items-center gap-3 py-14 text-center">
-            <Clock size={28} style={{ color: 'var(--text-muted)' }} />
-            <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            <Clock size={28} style={{ color: 'var(--text-3)' }} />
+            <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>
               {search ? `No daemons match "${search}"` : 'No daemons configured yet.'}
             </p>
             {!search && (

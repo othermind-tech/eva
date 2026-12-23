@@ -79,6 +79,8 @@ class ScheduleWakeupArgs(BaseModel):
     summary="Pause and schedule an automatic resume later (time-based or watching another execution).",
 )
 class ScheduleWakeupTool(ToolBase):
+    effects = ("entity",)
+    effect_line = "Scheduled a wakeup"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         from config.settings import WAKEUP_MAX_DELAY_SECONDS, WAKEUP_MAX_PENDING_PER_USER
 

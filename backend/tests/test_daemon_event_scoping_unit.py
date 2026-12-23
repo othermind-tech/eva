@@ -75,6 +75,10 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
             except Exception:
                 pass
 
+    async def _subscribed(self, event_type, project_id=None):
+        """list_subscribed for this test's own user (P-05c made the user part of the match)."""
+        return await self.registry.list_subscribed(event_type, project_id=project_id, user_id=self.user_id)
+
     async def _make_daemon(self, name, project_id=None, enabled=True):
         row = await self.registry.upsert(self.user_id, {
             "name": name,
@@ -93,7 +97,7 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
 
         for triggering_project_id in (None, "pytest-proj-A", "pytest-proj-B"):
             with self.subTest(triggering_project_id=triggering_project_id):
-                matched = await self.registry.list_subscribed(
+                matched = await self._subscribed(
                     "execution.completed", project_id=triggering_project_id
                 )
                 self.assertIn("pytest-global-daemon", [d.name for d in matched])
@@ -104,17 +108,17 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
         or to no project at all."""
         await self._make_daemon("pytest-proja-daemon", project_id="pytest-proj-A")
 
-        matched_same = await self.registry.list_subscribed(
+        matched_same = await self._subscribed(
             "execution.completed", project_id="pytest-proj-A"
         )
         self.assertIn("pytest-proja-daemon", [d.name for d in matched_same])
 
-        matched_other = await self.registry.list_subscribed(
+        matched_other = await self._subscribed(
             "execution.completed", project_id="pytest-proj-B"
         )
         self.assertNotIn("pytest-proja-daemon", [d.name for d in matched_other])
 
-        matched_unlinked = await self.registry.list_subscribed(
+        matched_unlinked = await self._subscribed(
             "execution.completed", project_id=None
         )
         self.assertNotIn("pytest-proja-daemon", [d.name for d in matched_unlinked])
@@ -126,14 +130,14 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
         await self._make_daemon("pytest-proja-daemon2", project_id="pytest-proj-A")
         await self._make_daemon("pytest-projb-daemon2", project_id="pytest-proj-B")
 
-        matched_a = await self.registry.list_subscribed(
+        matched_a = await self._subscribed(
             "execution.completed", project_id="pytest-proj-A"
         )
         names_a = [d.name for d in matched_a]
         self.assertIn("pytest-proja-daemon2", names_a)
         self.assertNotIn("pytest-projb-daemon2", names_a)
 
-        matched_b = await self.registry.list_subscribed(
+        matched_b = await self._subscribed(
             "execution.completed", project_id="pytest-proj-B"
         )
         names_b = [d.name for d in matched_b]
@@ -148,7 +152,7 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
             "pytest-disabled-daemon", project_id="pytest-proj-A", enabled=False
         )
 
-        matched = await self.registry.list_subscribed(
+        matched = await self._subscribed(
             "execution.completed", project_id="pytest-proj-A"
         )
         self.assertNotIn("pytest-disabled-daemon", [d.name for d in matched])
@@ -158,7 +162,7 @@ class TestListSubscribedProjectScoping(unittest.IsolatedAsyncioTestCase):
         must not match, independent of project scoping."""
         await self._make_daemon("pytest-wrongevent-daemon", project_id="pytest-proj-A")
         # _make_daemon only subscribes to "execution.completed"
-        matched = await self.registry.list_subscribed(
+        matched = await self._subscribed(
             "execution.failed", project_id="pytest-proj-A"
         )
         self.assertNotIn("pytest-wrongevent-daemon", [d.name for d in matched])

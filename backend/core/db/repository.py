@@ -3,10 +3,13 @@ import asyncio
 import os
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, delete, func, text, and_, or_
-from .models import Conversation, Message, ToolCall, UserPreference, User, AuthSession, AuthAuditLog, ConversationSummary, ExecutionMetrics, ExecutionPlan, ScheduledWakeup, UserMemoryFact, AgentMemoryEntry, SubagentConfig, Project, Attachment, ConversationAttachment, UserHookScript, BackgroundProcess
+from .expenditure import ExpenditureRepo
+from core.memory.selection import CANDIDATE_CAP, like_escape, query_words, rank_matches
+from .models import ChatMessage, TaskSuggestion, Conversation, UserPreference, User, AuthSession, AuthAuditLog, ExecutionMetrics, ExecutionPlan, ScheduledWakeup, UserMemoryFact, AgentMemoryEntry, SubagentConfig, Project, Attachment, ConversationAttachment, UserHookScript, BackgroundProcess
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List
 from core.db.models import MCPConfig, MCPToolMeta, MCPResourceMeta, MCPPromptMeta
+from core.db.models import ProjectPolicyProposal
 
 # Per-key locks guarding critical sections that would otherwise race across
 # concurrent callers writing through *different* AsyncSession objects for the
@@ -75,6 +78,14 @@ class DBRepo:
         return convo
 
     @staticmethod
+    async def touch_conversation(db: AsyncSession, conversation_id: str) -> None:
+        """Bump ``updated_at`` (the list is newest-first): the transcript lives in the record, not in rows that bump it."""
+        convo = await db.get(Conversation, conversation_id)
+        if convo is not None:
+            convo.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+
+    @staticmethod
     async def update_conversation(
         db: AsyncSession,
         conversation_id: str,
@@ -114,137 +125,6 @@ class DBRepo:
         await db.commit()
         await db.refresh(convo)
         return convo
-
-    # -----------------------------
-    # PAGINATED MESSAGES (B-013)
-    # -----------------------------
-    @staticmethod
-    async def list_messages_paginated(
-        db: AsyncSession,
-        conversation_id: str,
-        limit: int = 100,
-        before_id: Optional[str] = None,
-    ):
-        """
-        Return up to `limit` messages for a conversation, newest-last.
-
-        Parameters
-        ----------
-        before_id : str, optional
-            Cursor — return only messages BEFORE this message_id
-            (i.e. older messages).
-
-        Returns
-        -------
-        (messages, has_more, next_cursor)
-        messages    : list of Message rows in ascending (chronological) order
-        has_more    : True if older messages exist beyond this page
-        next_cursor : id of the oldest message in this page; pass as ?before=
-                      on the next request to load the page before it.
-        """
-        limit = min(limit, 200)
-
-        base = select(Message).where(Message.conversation_id == conversation_id)
-
-        if before_id:
-            target = await db.get(Message, before_id)
-            if target is not None:
-                if target.sequence is not None:
-                    base = base.where(Message.sequence < target.sequence)
-                else:
-                    base = base.where(Message.created_at < target.created_at)
-
-        # Fetch limit+1 newest-first to detect has_more cheaply.
-        # Order priority:
-        #   1. Rows with sequence set come before NULL-sequence rows (non-NULL first).
-        #   2. sequence DESC — newest sequence number (= most recent message) first.
-        #   3. created_at DESC — timestamp tiebreaker for NULL-sequence rows.
-        #   4. rowid DESC — SQLite insertion-order tiebreaker; fixes same-created_at
-        #      ambiguity (e.g. batch-inserted messages, high-throughput tests).
-        rows_desc = list((await db.execute(
-            base.order_by(
-                Message.sequence.is_(None),   # non-NULL rows first (ASC bool)
-                Message.sequence.desc(),
-                Message.created_at.desc(),
-                text("messages.rowid DESC"),  # insertion-order tiebreaker
-            ).limit(limit + 1)
-        )).scalars().all())
-
-        has_more = len(rows_desc) > limit
-        if has_more:
-            rows_desc = rows_desc[:limit]
-
-        # Reverse into chronological (ascending) order for the client.
-        rows_asc = list(reversed(rows_desc))
-        next_cursor = rows_asc[0].id if (has_more and rows_asc) else None
-        return rows_asc, has_more, next_cursor
-
-    @staticmethod
-    async def add_message(
-        db: AsyncSession,
-        conversation_id: str,
-        role: str,
-        content: Optional[str] = None,
-        reasoning: Optional[str] = None,
-        mtype: Optional[str] = None,
-        tool_name: Optional[str] = None,
-        tool_args: Optional[Dict[str, Any]] = None,
-        tool_result: Optional[Dict[str, Any]] = None,
-        finish_reason: Optional[str] = None,
-        chunked: bool = False,
-    ) -> Message:
-        # Compute the next sequence number using MAX rather than COUNT.
-        # MAX is correct even when messages are deleted (no phantom gaps).
-        # COALESCE(-1) + 1 = 0 for empty conversations.
-        #
-        # The read-then-insert below is serialized per conversation_id via
-        # _message_sequence_locks: without it, two concurrent writers (same
-        # conversation_id, different AsyncSession objects) can both read the
-        # same MAX before either commits and both insert the same sequence
-        # number -- a real, reproduced TOCTOU race, not a theoretical one.
-        async with _keyed_lock(_message_sequence_locks, conversation_id):
-            seq_result = await db.execute(
-                select(func.coalesce(func.max(Message.sequence), -1))
-                .where(Message.conversation_id == conversation_id)
-            )
-            next_sequence: int = (seq_result.scalar() or 0) + 1
-
-            msg = Message(
-                conversation_id=conversation_id,
-                role=role,
-                content=content,
-                reasoning=reasoning,
-                type=mtype,
-                tool_name=tool_name,
-                tool_args=tool_args,
-                tool_result=tool_result,
-                finish_reason=finish_reason,
-                chunked=chunked,
-                sequence=next_sequence,
-            )
-            db.add(msg)
-            await db.commit()
-            await db.refresh(msg)
-            return msg
-
-    @staticmethod
-    async def add_tool_call(db: AsyncSession, message_id: str, name: str, args: Dict[str, Any]) -> ToolCall:
-        tc = ToolCall(
-            message_id=message_id,
-            tool_name=name,
-            arguments=args,
-        )
-        db.add(tc)
-        await db.commit()
-        await db.refresh(tc)
-        return tc
-
-    @staticmethod
-    async def get_tool_calls_for_message(db: AsyncSession, message_id: str) -> list:
-        result = await db.execute(
-            select(ToolCall).where(ToolCall.message_id == message_id).order_by(ToolCall.created_at)
-        )
-        return list(result.scalars().all())
     
     @staticmethod
     async def upsert_user_preferences(
@@ -281,88 +161,12 @@ class DBRepo:
         )
         return result.scalars().all()
 
-    # -----------------------------
-    # LIST MESSAGES FOR CONVERSATION
-    # -----------------------------
-    @staticmethod
-    async def list_messages_for_conversation(db: AsyncSession, conversation_id: str):
-        # Order priority:
-        #   1. Rows with sequence set first (sequence IS NULL sorts last).
-        #   2. sequence ASC — chronological position within the conversation.
-        #   3. created_at ASC — timestamp tiebreaker for NULL-sequence rows.
-        #   4. rowid ASC — SQLite insertion-order tiebreaker; handles same-second
-        #      timestamps and batch-inserted messages correctly.
-        result = await db.execute(
-            select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(
-                Message.sequence.is_(None),   # NULLs last (False < True)
-                Message.sequence,
-                Message.created_at,
-                text("messages.rowid"),        # insertion-order tiebreaker
-            )
-        )
-        return result.scalars().all()
 
-    # -----------------------------
-    # GET A MESSAGE
-    # -----------------------------
-    @staticmethod
-    async def get_message(db: AsyncSession, message_id: str):
-        return await db.get(Message, message_id)
-
-    # -----------------------------
-    # DELETE MESSAGES FROM A POINT ONWARDS (edit / retry)
-    # -----------------------------
-    @staticmethod
-    async def delete_messages_from(
-        db: AsyncSession, conversation_id: str, from_message_id: str
-    ) -> int:
-        """
-        Delete from_message_id and every message that follows it in
-        conversation_id (same ordering as list_messages_for_conversation).
-        Also removes child ToolCall rows (FK safety).
-        Returns the number of messages deleted.
-        """
-        result = await db.execute(
-            select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(
-                Message.sequence.is_(None),
-                Message.sequence,
-                Message.created_at,
-                text("messages.rowid"),
-            )
-        )
-        msgs = result.scalars().all()
-
-        ids_to_delete: list[str] = []
-        found = False
-        for msg in msgs:
-            if msg.id == from_message_id:
-                found = True
-            if found:
-                ids_to_delete.append(msg.id)
-
-        if not ids_to_delete:
-            return 0
-
-        await db.execute(delete(ToolCall).where(ToolCall.message_id.in_(ids_to_delete)))
-        del_result = await db.execute(
-            delete(Message).where(Message.id.in_(ids_to_delete))
-        )
-        await db.commit()
-        return del_result.rowcount
-
-
-    # DB-05 (2026-09-14): considered auto-purging orphaned attachments here
-    # (zero remaining ConversationAttachment links after a conversation
-    # delete) but decided against it -- Attachment is a shared, user-level
-    # file library (see its own docstring), and silently deleting a file the
-    # user might still want, with no confirmation, was judged worse than the
-    # disk-accumulation problem it would have solved. Deliberately left as a
-    # manual action via the existing DELETE /attachments/{id} endpoint. The
-    # decision came out of an option analysis (A/B/C/D).
+    # DB-05 (2026-09-14, built 2026-11-29): this never deletes library files on its own -- Attachment is a shared,
+    # user-level file library (see its own docstring), and silently deleting a file the user might still want was judged
+    # worse than the disk growth. The files go only when the user chooses so: the DELETE /conversations endpoints take
+    # the user's list (api/conversation_management.py, core/files/attachment_cleanup.py), and the library lists every file
+    # with the number of conversations that use it so it can be cleaned by hand (GET/DELETE /attachments).
 
     # -----------------------------
     # DELETE ALL CONVERSATIONS FOR USER + RELATED
@@ -374,13 +178,13 @@ class DBRepo:
         Returns number of conversations deleted.
 
         Deletion order (child → parent) to satisfy FK constraints:
-          ToolCall (child of Message)
           ConversationAttachment (child of Conversation)
-          Message, ConversationSummary, ExecutionPlan (children of Conversation)
+          ExecutionPlan, ScheduledWakeup (children of Conversation)
           Conversation
-        ExecutionMetrics rows are intentionally retained — they are the
-        source of truth for usage/cost reporting and must survive conversation
-        deletion. ExecutionPlan (DB-02, closed 2026-08-11) is not: its
+        (The messages are in the conversation record, which the API deletes beside this.)
+        ExecutionMetrics rows are folded into the permanent expenditure ledger
+        (expenditure_daily, DB-03) and their detail deleted: the cost history
+        survives, the per-run detail does not. ExecutionPlan (DB-02, closed 2026-08-11) is not: its
         goal/step content is as much conversation content as the messages
         themselves -- caught missing here during a Q-06 audit of the sibling
         single-conversation delete, which had already been fixed but this
@@ -392,23 +196,11 @@ class DBRepo:
         if not convo_ids:
             return 0
 
-        msg_result = await db.execute(
-            select(Message.id).where(Message.conversation_id.in_(convo_ids))
-        )
-        msg_ids = [row[0] for row in msg_result.all()]
-
-        if msg_ids:
-            await db.execute(delete(ToolCall).where(ToolCall.message_id.in_(msg_ids)))
-
+        # DB-03: the detailed metrics of these conversations are not kept; their spend goes into the permanent ledger first
+        await ExpenditureRepo.fold(db, ExecutionMetrics.conversation_id.in_(convo_ids))
         await db.execute(
             delete(ConversationAttachment).where(
                 ConversationAttachment.conversation_id.in_(convo_ids)
-            )
-        )
-        await db.execute(delete(Message).where(Message.conversation_id.in_(convo_ids)))
-        await db.execute(
-            delete(ConversationSummary).where(
-                ConversationSummary.conversation_id.in_(convo_ids)
             )
         )
         await db.execute(
@@ -419,6 +211,10 @@ class DBRepo:
         await db.execute(
             delete(ScheduledWakeup).where(ScheduledWakeup.conversation_id.in_(convo_ids))
         )
+        # Suggest a task: the cards a deleted chat offered go with it (the cards that started a chat keep their row, their link is
+        # only a text id: the child chat is a chat of its own).
+        await db.execute(delete(TaskSuggestion).where(TaskSuggestion.conversation_id.in_(convo_ids)))
+        await db.execute(delete(ChatMessage).where(ChatMessage.user_id == user_id))          # P-30: the messages between them go too
         res = await db.execute(delete(Conversation).where(Conversation.user_id == user_id))
         await db.commit()
         return res.rowcount
@@ -432,33 +228,20 @@ class DBRepo:
         Deletes a single conversation and all child rows.
 
         Deletion order (child → parent):
-          ToolCall → Message → ConversationAttachment, ConversationSummary,
-          ExecutionPlan → Conversation
-        ExecutionMetrics rows are intentionally retained for usage/cost history --
-        aggregate numbers only (tokens, duration, status), no conversation content.
+          ConversationAttachment, ExecutionPlan, ScheduledWakeup → Conversation
+        ExecutionMetrics rows are folded into the permanent expenditure ledger
+        (expenditure_daily, DB-03) and their detail deleted: the cost history
+        survives, the per-run detail does not.
         ExecutionPlan (DB-02, closed 2026-08-11) is different: goal/step
         descriptions/result_summary/verification_notes are actual content, as
         much a part of "the conversation" as the messages themselves, so it's
-        deleted here rather than following ExecutionMetrics' retain-for-audit
-        precedent -- a user deleting a conversation expects that content gone.
+        deleted here, like the detail of ExecutionMetrics (DB-03) -- a user deleting a conversation expects that content gone.
         """
-        msg_result = await db.execute(
-            select(Message.id).where(Message.conversation_id == conversation_id)
-        )
-        msg_ids = [row[0] for row in msg_result.all()]
-
-        if msg_ids:
-            await db.execute(delete(ToolCall).where(ToolCall.message_id.in_(msg_ids)))
-
+        # DB-03: the detailed metrics of this conversation are not kept; its spend goes into the permanent ledger first
+        await ExpenditureRepo.fold(db, ExecutionMetrics.conversation_id == conversation_id)
         await db.execute(
             delete(ConversationAttachment).where(
                 ConversationAttachment.conversation_id == conversation_id
-            )
-        )
-        await db.execute(delete(Message).where(Message.conversation_id == conversation_id))
-        await db.execute(
-            delete(ConversationSummary).where(
-                ConversationSummary.conversation_id == conversation_id
             )
         )
         await db.execute(
@@ -472,6 +255,10 @@ class DBRepo:
         await db.execute(
             delete(ScheduledWakeup).where(ScheduledWakeup.conversation_id == conversation_id)
         )
+        await db.execute(delete(TaskSuggestion).where(TaskSuggestion.conversation_id == conversation_id))
+        # P-30: the messages it sent or was sent go with it (both records keep their text; a pending one can no longer be delivered)
+        await db.execute(delete(ChatMessage).where(or_(ChatMessage.sender_conversation_id == conversation_id,
+                                                       ChatMessage.receiver_conversation_id == conversation_id)))
         await db.execute(delete(Conversation).where(Conversation.id == conversation_id))
         await db.commit()
 
@@ -720,36 +507,6 @@ class AuthRepo:
             .order_by(Conversation.updated_at.desc(), Conversation.created_at.desc())
         )
         return result.scalars().all()
-
-    # -----------------------------
-    # LIST MESSAGES FOR CONVERSATION
-    # -----------------------------
-    @staticmethod
-    async def list_messages_for_conversation(db: AsyncSession, conversation_id: str):
-        # Order priority:
-        #   1. Rows with sequence set first (sequence IS NULL sorts last).
-        #   2. sequence ASC — chronological position within the conversation.
-        #   3. created_at ASC — timestamp tiebreaker for NULL-sequence rows.
-        #   4. rowid ASC — SQLite insertion-order tiebreaker; handles same-second
-        #      timestamps and batch-inserted messages correctly.
-        result = await db.execute(
-            select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(
-                Message.sequence.is_(None),   # NULLs last (False < True)
-                Message.sequence,
-                Message.created_at,
-                text("messages.rowid"),        # insertion-order tiebreaker
-            )
-        )
-        return result.scalars().all()
-
-    # -----------------------------
-    # GET A MESSAGE
-    # -----------------------------
-    @staticmethod
-    async def get_message(db: AsyncSession, message_id: str):
-        return await db.get(Message, message_id)
 
 
 # ==============================
@@ -1204,7 +961,7 @@ class ExecutionMetricsRepo:
 
         cutoff = datetime.now(_tz.utc) - timedelta(minutes=5)
         non_terminal = ("pending", "running", "planning", "verifying",
-                        "awaiting_approval", "awaiting_plan_approval")
+                        "awaiting_approval", "awaiting_plan_approval", "awaiting_input")
 
         result = await db.execute(
             select(ExecutionMetrics.execution_id)
@@ -1278,13 +1035,11 @@ class ExecutionMetricsRepo:
         if not to_delete:
             return 0
 
-        await db.execute(
-            ExecutionMetrics.__table__.delete().where(
-                ExecutionMetrics.execution_id.in_(to_delete)
-            )
-        )
+        # DB-03: fold into the permanent expenditure ledger instead of just deleting: a daemon's spend must stay in the totals.
+        # A run that is not finished yet is left (fold only takes finished ones) and is pruned by a later call.
+        folded = await ExpenditureRepo.fold(db, ExecutionMetrics.execution_id.in_(to_delete))
         await db.commit()
-        return len(to_delete)
+        return folded
 
     @staticmethod
     async def aggregate_for_conversation(
@@ -1439,7 +1194,7 @@ class ExecutionMetricsRepo:
         pt = row.prompt_tokens or 0
         ct = row.completion_tokens or 0
         rt = row.reasoning_tokens or 0
-        return {
+        result = {
             "execution_count":   exec_count,
             "prompt_tokens":     pt,
             "completion_tokens": ct,
@@ -1452,6 +1207,12 @@ class ExecutionMetricsRepo:
             "duration_total_ms": row.duration_total_ms,
             "provider_breakdown": providers,
         }
+        # DB-03: add what was folded into the permanent ledger (whole days; the live part above is exact)
+        ledger = await ExpenditureRepo.rows(db, user_id=user_id, start=start, end=end)
+        if ledger:
+            result = ExpenditureRepo.merge_totals(result, ledger, live_with_cost=with_cost)
+            result["provider_breakdown"] = ExpenditureRepo.merge_providers(providers, ledger)
+        return result
 
     @staticmethod
     async def aggregate_for_project(
@@ -1545,7 +1306,7 @@ class ExecutionMetricsRepo:
         rt = row.reasoning_tokens or 0
         successful = status_counts.get("completed", 0)
 
-        return {
+        result = {
             "total_executions":   total,
             "status_counts":      status_counts,
             "successful":         successful,
@@ -1563,6 +1324,25 @@ class ExecutionMetricsRepo:
             "last_active_at":     row.last_active_at,
             "provider_breakdown": provider_breakdown,
         }
+        # DB-03: add what was folded into the permanent ledger
+        ledger = await ExpenditureRepo.rows(db, project_id=project_id)
+        if ledger:
+            result = ExpenditureRepo.merge_totals(result, ledger, live_with_cost=with_cost, runs_key="total_executions")
+            for r in ledger:
+                result["status_counts"][r.status] = result["status_counts"].get(r.status, 0) + (r.runs or 0)
+                result["trigger_counts"][r.trigger] = result["trigger_counts"].get(r.trigger, 0) + (r.runs or 0)
+            total = result["total_executions"]
+            result["successful"] = result["status_counts"].get("completed", 0)
+            result["success_rate"] = round(result["successful"] / total, 3) if total > 0 else None
+            latest = [r.last_completed_at for r in ledger if r.last_completed_at is not None]
+            if latest:
+                newest = max(m if m.tzinfo else m.replace(tzinfo=timezone.utc) for m in latest)
+                current = result["last_active_at"]
+                if current is None or (current if current.tzinfo else current.replace(tzinfo=timezone.utc)) < newest:
+                    result["last_active_at"] = newest
+            result["provider_breakdown"] = ExpenditureRepo.merge_providers(
+                provider_breakdown, ledger, by_model=True, count_key="executions", cost_key="cost_usd", token_key="total_tokens")
+        return result
 
     @staticmethod
     async def get_token_usage_summary(
@@ -1608,7 +1388,7 @@ class ExecutionMetricsRepo:
 
         result = await db.execute(query)
         rows = result.all()
-        return [
+        out = [
             {
                 "provider_used":          row.provider_used,
                 "model_used":             row.model_used,
@@ -1620,6 +1400,25 @@ class ExecutionMetricsRepo:
             }
             for row in rows
         ]
+        # DB-03: add what was folded into the permanent ledger (whole days)
+        ledger = await ExpenditureRepo.rows(db, user_id=user_id, provider=provider, start=from_date, end=to_date)
+        if not ledger:
+            return out
+        index = {(r["provider_used"], r["model_used"]): r for r in out}
+        for r in ledger:
+            key = (r.source if r.source != "unknown" else None, r.item if r.item != "unknown" else None)
+            entry = index.get(key)
+            if entry is None:
+                entry = {"provider_used": key[0], "model_used": key[1], "total_executions": 0, "total_prompt_tokens": 0,
+                         "total_completion_tokens": 0, "total_tokens": 0, "total_cost_usd": None}
+                index[key] = entry
+            entry["total_executions"] += r.runs or 0
+            entry["total_prompt_tokens"] += r.prompt_tokens or 0
+            entry["total_completion_tokens"] += r.completion_tokens or 0
+            entry["total_tokens"] += (r.prompt_tokens or 0) + (r.completion_tokens or 0)
+            if entry["total_cost_usd"] is not None or r.cost_known_count:
+                entry["total_cost_usd"] = (entry["total_cost_usd"] or 0.0) + (r.cost_usd or 0.0)
+        return sorted(index.values(), key=lambda e: (e["provider_used"] or "", e["model_used"] or ""))
 
 
 # ===========================================================================
@@ -1788,8 +1587,10 @@ class ProcessRepo:
         execution_id: Optional[str] = None,
         pid_create_time: Optional[float] = None,
         keep_alive_on_app_shutdown: bool = False,
+        process_id: Optional[str] = None,
     ) -> BackgroundProcess:
         row = BackgroundProcess(
+            **({"id": process_id} if process_id else {}),       # P-29: named in advance when the process has its own scratch folder
             user_id=user_id,
             conversation_id=conversation_id,
             project_id=project_id,
@@ -1939,6 +1740,11 @@ class ProcessRepo:
                 os.remove(row.log_path)
             except OSError:
                 pass  # already missing/deleted -- not an error
+            # P-29: a process with its own scratch folder (<starter's scratch>/processes/<id>/) has that folder go with its log
+            folder = os.path.dirname(row.log_path or "")
+            if row.id and os.path.basename(folder) == row.id and os.path.basename(os.path.dirname(folder)) == "processes":
+                import shutil as _shutil  # noqa: PLC0415
+                _shutil.rmtree(folder, ignore_errors=True)
 
         ids = [row.id for row in rows]
         await db.execute(delete(BackgroundProcess).where(BackgroundProcess.id.in_(ids)))
@@ -2086,6 +1892,19 @@ class PlanRepo:
 # Long-Term Memory Repository (V3.0)
 # ===========================================================================
 
+def _matches_any_word(column, query: str):
+    """A SQL condition: ``column`` holds any word of ``query`` (the words of core/memory/selection.py), or, when the query has
+    no usable word (only short or common words), the query as one phrase."""
+    words = query_words(query) or [query.strip().lower()]
+    return or_(*[column.ilike(f"%{like_escape(word)}%", escape="\\") for word in words])
+
+
+def _not_expired(model):
+    """DB-04: a memory row counts only until its own expires_at (NULL = permanent). The daily cleanup deletes the expired rows;
+    this keeps one that is past its time but not yet deleted from being recalled, searched, counted or blocking a slot."""
+    return or_(model.expires_at.is_(None), model.expires_at > datetime.now(timezone.utc))
+
+
 class MemoryRepo:
     """
     CRUD operations for the three long-term memory scopes:
@@ -2093,31 +1912,6 @@ class MemoryRepo:
       Scope 2 — User  : UserMemoryFact — facts about the person
       Scope 3 — Agent : AgentMemoryEntry — shared scope across conversations
     """
-
-    # ── Scope 1: Chat ────────────────────────────────────────────────────────
-
-    @staticmethod
-    async def get_recent_chat_summaries(
-        db: AsyncSession,
-        user_id: str,
-        exclude_conversation_id: Optional[str] = None,
-        limit: int = 5,
-    ) -> List[ConversationSummary]:
-        """
-        Return the most recent ConversationSummary rows for a user,
-        newest first, optionally excluding the active conversation.
-        """
-        stmt = (
-            select(ConversationSummary)
-            .where(ConversationSummary.user_id == user_id)
-        )
-        if exclude_conversation_id:
-            stmt = stmt.where(
-                ConversationSummary.conversation_id != exclude_conversation_id
-            )
-        stmt = stmt.order_by(ConversationSummary.updated_at.desc()).limit(limit)
-        result = await db.execute(stmt)
-        return list(result.scalars().all())
 
     # ── Scope 2: User facts ──────────────────────────────────────────────────
 
@@ -2129,13 +1923,17 @@ class MemoryRepo:
         limit: int = 10,
     ) -> List[UserMemoryFact]:
         """
-        Case-insensitive substring search over user memory facts (B-001).
+        Search over user memory facts (B-001): a fact matches if it holds ANY word of the query (case-insensitive); the facts
+        that hold the whole phrase come first, then by how many words they hold, then newest first (core/memory/selection.py).
 
         If ``query`` is empty or blank, returns the most recent ``limit`` facts.
         """
-        stmt = select(UserMemoryFact).where(UserMemoryFact.user_id == user_id)
+        stmt = select(UserMemoryFact).where(UserMemoryFact.user_id == user_id, _not_expired(UserMemoryFact))
         if query and query.strip():
-            stmt = stmt.where(UserMemoryFact.fact.ilike(f"%{query.strip()}%"))
+            stmt = stmt.where(_matches_any_word(UserMemoryFact.fact, query))
+            stmt = stmt.order_by(UserMemoryFact.created_at.desc()).limit(CANDIDATE_CAP)
+            rows = list((await db.execute(stmt)).scalars().all())
+            return rank_matches(rows, query, lambda f: f.fact, limit)
         stmt = stmt.order_by(UserMemoryFact.created_at.desc()).limit(limit)
         result = await db.execute(stmt)
         return list(result.scalars().all())
@@ -2146,16 +1944,24 @@ class MemoryRepo:
         user_id: str,
         query: str,
         limit: int = 10,
+        scope_key: Optional[str] = None,
     ) -> List[AgentMemoryEntry]:
         """
         Case-insensitive substring search across all agent memory entries for a
-        user (across all scope_key values) (B-001).
+        user (across all scope_key values, or only ``scope_key`` when given) (B-001). An entry matches if it holds ANY word of
+        the query (case-insensitive); the entries that hold the whole phrase come first, then by how many words they hold, then
+        newest first (core/memory/selection.py).
 
         If ``query`` is empty or blank, returns the most recent ``limit`` entries.
         """
-        stmt = select(AgentMemoryEntry).where(AgentMemoryEntry.user_id == user_id)
+        stmt = select(AgentMemoryEntry).where(AgentMemoryEntry.user_id == user_id, _not_expired(AgentMemoryEntry))
+        if scope_key:
+            stmt = stmt.where(AgentMemoryEntry.agent_scope_key == scope_key)
         if query and query.strip():
-            stmt = stmt.where(AgentMemoryEntry.content.ilike(f"%{query.strip()}%"))
+            stmt = stmt.where(_matches_any_word(AgentMemoryEntry.content, query))
+            stmt = stmt.order_by(AgentMemoryEntry.created_at.desc()).limit(CANDIDATE_CAP)
+            rows = list((await db.execute(stmt)).scalars().all())
+            return rank_matches(rows, query, lambda e: e.content, limit)
         stmt = stmt.order_by(AgentMemoryEntry.created_at.desc()).limit(limit)
         result = await db.execute(stmt)
         return list(result.scalars().all())
@@ -2168,7 +1974,7 @@ class MemoryRepo:
         limit: int = 50,
     ) -> List[UserMemoryFact]:
         """List user-level memory facts, newest first."""
-        stmt = select(UserMemoryFact).where(UserMemoryFact.user_id == user_id)
+        stmt = select(UserMemoryFact).where(UserMemoryFact.user_id == user_id, _not_expired(UserMemoryFact))
         if category:
             stmt = stmt.where(UserMemoryFact.category == category)
         stmt = stmt.order_by(UserMemoryFact.created_at.desc()).limit(limit)
@@ -2205,6 +2011,7 @@ class MemoryRepo:
             select(UserMemoryFact).where(
                 UserMemoryFact.user_id == user_id,
                 UserMemoryFact.slot_key == slot_key,
+                _not_expired(UserMemoryFact),
             ).limit(1)
         )
         return result.scalar_one_or_none()
@@ -2253,8 +2060,10 @@ class MemoryRepo:
         slot_key: Optional[str] = None,
         source: str = "manual",
         confidence: float = 1.0,
+        source_conversation_id: Optional[str] = None,
+        source_execution_id: Optional[str] = None,
     ) -> UserMemoryFact:
-        """Insert a new user-level fact."""
+        """Insert a new user-level fact. source_* say where it was learned (TR-08: a rewind lists the facts of the removed turns)."""
         row = UserMemoryFact(
             user_id=user_id,
             fact=fact,
@@ -2262,6 +2071,8 @@ class MemoryRepo:
             slot_key=slot_key,
             source=source,
             confidence=confidence,
+            source_conversation_id=source_conversation_id,
+            source_execution_id=source_execution_id,
         )
         db.add(row)
         await db.commit()
@@ -2328,7 +2139,7 @@ class MemoryRepo:
                 AgentMemoryEntry.agent_scope_key,
                 func.count().label("entry_count"),
             )
-            .where(AgentMemoryEntry.user_id == user_id)
+            .where(AgentMemoryEntry.user_id == user_id, _not_expired(AgentMemoryEntry))
             .group_by(AgentMemoryEntry.agent_scope_key)
             .order_by(AgentMemoryEntry.agent_scope_key)
         )
@@ -2348,6 +2159,7 @@ class MemoryRepo:
         stmt = select(AgentMemoryEntry).where(
             AgentMemoryEntry.user_id == user_id,
             AgentMemoryEntry.agent_scope_key == scope_key,
+            _not_expired(AgentMemoryEntry),
         )
         if entry_type:
             stmt = stmt.where(AgentMemoryEntry.entry_type == entry_type)
@@ -2499,24 +2311,21 @@ class MemoryRepo:
         """
         from sqlalchemy import distinct as sa_distinct
 
-        chat_count_result = await db.execute(
-            select(func.count()).where(ConversationSummary.user_id == user_id)
-        )
-        chat_count = chat_count_result.scalar() or 0
+        chat_count = 0          # chat summaries are not stored per conversation any more (the record holds the conversation)
 
         user_count_result = await db.execute(
-            select(func.count()).where(UserMemoryFact.user_id == user_id)
+            select(func.count()).where(UserMemoryFact.user_id == user_id, _not_expired(UserMemoryFact))
         )
         user_fact_count = user_count_result.scalar() or 0
 
         agent_count_result = await db.execute(
-            select(func.count()).where(AgentMemoryEntry.user_id == user_id)
+            select(func.count()).where(AgentMemoryEntry.user_id == user_id, _not_expired(AgentMemoryEntry))
         )
         agent_entry_count = agent_count_result.scalar() or 0
 
         scope_result = await db.execute(
             select(sa_distinct(AgentMemoryEntry.agent_scope_key))
-            .where(AgentMemoryEntry.user_id == user_id)
+            .where(AgentMemoryEntry.user_id == user_id, _not_expired(AgentMemoryEntry))
         )
         scope_keys = [r[0] for r in scope_result.all()]
 
@@ -2709,6 +2518,18 @@ class AttachmentRepo:
         return list(result.scalars().all())
 
     @staticmethod
+    async def link_counts(db: AsyncSession, attachment_ids: List[str]) -> Dict[str, int]:
+        """How many conversations link to each of the given library files (a file nobody links to is absent)."""
+        if not attachment_ids:
+            return {}
+        result = await db.execute(
+            select(ConversationAttachment.attachment_id, func.count(func.distinct(ConversationAttachment.conversation_id)))
+            .where(ConversationAttachment.attachment_id.in_(attachment_ids))
+            .group_by(ConversationAttachment.attachment_id)
+        )
+        return {aid: n for aid, n in result.all()}
+
+    @staticmethod
     async def delete(db: AsyncSession, attachment_id: str) -> bool:
         att = await db.get(Attachment, attachment_id)
         if not att:
@@ -2793,3 +2614,78 @@ class ConversationAttachmentRepo:
             )
         )
         return result.scalar_one_or_none()
+
+
+class PolicyProposalRepo:
+    """Changes to a project's policies.eva waiting for the user's decision (see ProjectPolicyProposal)."""
+
+    @staticmethod
+    async def create(
+        db: AsyncSession,
+        *,
+        user_id: str,
+        project_id: str,
+        conversation_id: Optional[str],
+        source: str,
+        instruction: Dict[str, Any],
+        summary: str,
+        expires_at: datetime,
+    ) -> ProjectPolicyProposal:
+        row = ProjectPolicyProposal(
+            user_id=user_id, project_id=project_id, conversation_id=conversation_id, source=source,
+            instruction=instruction, summary=summary, status="pending", expires_at=expires_at,
+        )
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        return row
+
+    @staticmethod
+    async def get(db: AsyncSession, *, user_id: str, project_id: str, proposal_id: str) -> Optional[ProjectPolicyProposal]:
+        result = await db.execute(
+            select(ProjectPolicyProposal).where(
+                ProjectPolicyProposal.id == proposal_id,
+                ProjectPolicyProposal.user_id == user_id,
+                ProjectPolicyProposal.project_id == project_id,
+            )
+        )
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    async def list(
+        db: AsyncSession, *, user_id: str, project_id: str, status: Optional[str] = None,
+    ) -> List[ProjectPolicyProposal]:
+        query = select(ProjectPolicyProposal).where(
+            ProjectPolicyProposal.user_id == user_id, ProjectPolicyProposal.project_id == project_id,
+        )
+        if status:
+            query = query.where(ProjectPolicyProposal.status == status)
+        result = await db.execute(query.order_by(ProjectPolicyProposal.created_at.desc()))
+        return list(result.scalars().all())
+
+    @staticmethod
+    async def expire_overdue(db: AsyncSession, *, user_id: str, project_id: str, now: datetime) -> List[ProjectPolicyProposal]:
+        """Mark every pending proposal past its expiry as expired; returns the ones that were just expired."""
+        result = await db.execute(
+            select(ProjectPolicyProposal).where(
+                ProjectPolicyProposal.user_id == user_id,
+                ProjectPolicyProposal.project_id == project_id,
+                ProjectPolicyProposal.status == "pending",
+            )
+        )
+        expired = []
+        for row in result.scalars().all():
+            expires = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+            if expires <= now:
+                row.status, row.decided_at = "expired", now
+                expired.append(row)
+        if expired:
+            await db.commit()
+        return expired
+
+    @staticmethod
+    async def set_status(db: AsyncSession, row: ProjectPolicyProposal, status: str, now: datetime) -> ProjectPolicyProposal:
+        row.status, row.decided_at = status, now
+        await db.commit()
+        await db.refresh(row)
+        return row

@@ -1,6 +1,6 @@
 # EVA vs Competitors
 
-*Last checked 22 October 2026, against each vendor's public documentation and announcements (sources listed at the bottom). This is a fast-moving space — products change monthly, so re-verify anything that matters to your decision.*
+*Competitor details were last checked on 22 October 2026, against each vendor's public documentation and announcements (sources listed at the bottom); EVA's own column describes EVA as of December 2026. This is a fast-moving space — products change monthly, so re-verify anything that matters to your decision.*
 
 ---
 
@@ -41,17 +41,18 @@ The AI assistant landscape changed substantially between late 2025 and late 2026
 | Where work runs | Your machine | Anthropic's cloud; local files through the desktop app | OpenAI's cloud | Perplexity's cloud | Local, worktrees, cloud and SSH | Your editor, CLI, or GitHub's cloud | Google Cloud VMs |
 | Conversations and memory stored | Locally, in your workspace and database | Vendor account | Vendor account | Vendor account | Vendor account; code stays in your repo | Vendor account; code stays in your repo | Vendor account |
 | Platforms | Windows 10/11 (64-bit) only | macOS, Windows (desktop app) | Web and apps | Web and apps | Desktop app | Editors, CLI, GitHub | Google surfaces; beta for AI Ultra subscribers |
-| Open source | ❌ Not yet. A public repository is planned | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Open source | ✅ Apache-2.0, public repository | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
 
 ### Agents and automation
 
 | | EVA | Claude Cowork | ChatGPT (Work) | Perplexity | Cursor 3 | GitHub Copilot | Gemini Spark |
 |---|-----|--------------|----------------|------------|----------|----------------|--------------|
 | Background work | ✅ Daemons, while EVA is running | ✅ Cloud | ✅ | 🟡 In Computer | ✅ Cloud agents | ✅ Coding agent (code only) | ✅ Cloud, 24/7 |
-| Scheduled tasks | ✅ | ✅ `/schedule`, runs in the cloud | ✅ Scheduled Tasks | 🟡 Documented under Computer | ❔ | ❔ | ❔ Not described |
+| Scheduled tasks | ✅ Intervals or clock times, with a time zone | ✅ `/schedule`, runs in the cloud | ✅ Scheduled Tasks | 🟡 Documented under Computer | ❔ | ❔ | ❔ Not described |
 | Event or webhook triggers | ✅ Internal events and public webhooks | ❔ | 🟡 "Schedule or trigger" — details not confirmed | ❔ | ❔ | 🟡 GitHub events | ❔ Email address as a way in |
-| Parallel / multi-agent | ✅ 13 built-in agents plus your own | ❔ | ❔ | ❔ | ✅ Many agents in parallel | ✅ `/fleet` | ❔ |
-| Structured plan → execute → verify | ✅ With adaptive re-planning | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Parallel / multi-agent | ✅ 14 built-in agents plus your own, with a live view and a Stop button per helper | ❔ | ❔ | ❔ | ✅ Many agents in parallel | ✅ `/fleet` | ❔ |
+| Structured plan → execute → verify | ✅ With adaptive re-planning and a goal check | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Rewind the conversation *and* put files back | ✅ With restore points, undo and fork | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
 
 ### Models and providers
 
@@ -69,7 +70,7 @@ The AI assistant landscape changed substantially between late 2025 and late 2026
 | Ask-before-acting approvals | ✅ Auto / Ask / Trust, plus per-tool authority levels | ✅ Approval modes for connectors | ❔ | ❔ | ✅ Approval for MCP tools by default | 🟡 Configured MCP tools run autonomously; allow-listing recommended | 🟡 Opt-in; payment limits via AP2 |
 | User hook scripts | ✅ Shell or HTTP, before and after tools and runs | ❔ | ❌ | ❌ | ❔ | ❔ | ❌ |
 | Skills you can install or build | ✅ | 🟡 Plugins | 🟡 Apps and GPTs | ❔ | ❔ | 🟡 Extensions | ❔ |
-| Per-run cost tracking in the app | ✅ | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
+| Per-run cost tracking in the app | ✅ Including cached tokens, with partial totals marked | ❔ | ❔ | ❔ | ❔ | ❔ | ❔ |
 
 *Where this table says "None found" or "❔", we looked and either found nothing or found only third-party material. It doesn't mean the feature definitely doesn't exist.*
 
@@ -82,11 +83,14 @@ These are the capabilities we couldn't find in a comparable form in the products
 ### Plan-Execute-Verify with adaptive re-planning
 EVA has a formal three-phase pipeline: a Planner generates a structured step plan, each step runs through a full tool loop, a Verifier checks the result, and a failure triggers an adaptive re-planner. You can review and approve the plan before anything runs. Other products have agentic loops, and several show plans; we didn't find one that exposes a discrete plan, verify and re-plan cycle with a user approval gate.
 
-### Fine-grained tool authority
-EVA lets you set a maximum authority level (read, mutating, all) and an approval mode (auto, ask, trust). You can require confirmation before any file write, shell command or external call. The approval pauses the stream, waits for your decision, and cancels the execution on rejection. Other products do ask before using tools — Cursor and Cowork do by default for connectors — but we didn't find the same per-tool authority tiers.
+### Fine-grained tool authority and a risk guard
+EVA lets you set a maximum authority level (read, mutating, all) and an approval mode (auto, ask, trust). Independently of the mode, a risk guard rates every action that changes something and asks first about the risky ones; protected files such as `.env` and private keys ask before they're read or changed; and changes to a project's rules need your approval. The approval pauses the run, waits for your decision, and doesn't proceed without it. Other products do ask before using tools — Cursor and Cowork do by default for connectors — but we didn't find the same per-tool authority tiers.
 
 ### Daemons with an event bus and webhook triggers
 EVA daemons go beyond a schedule. They can fire on a timer, on an internal EVA event (such as a task reaching a particular state), or from a public webhook that a CI system or monitoring tool calls. Several products offer scheduled background work; we didn't find an equivalent of triggering from EVA's own internal events.
+
+### Rewind, restore and fork
+At any message you sent you can rewind the conversation — and, if you choose, put back the files and other changes EVA made since — with a preview of exactly what will change, conflicts listed, and an **Undo** until your next message. You can also fork the conversation from any point, or summarize a long detour without removing it. We didn't find the same combination of a conversation rewind and a file restore in the products above, though some offer checkpoints of their own.
 
 ### Provider fallback without a visible break
 You can configure an ordered fallback chain across any of EVA's 18 providers. If a provider fails before the first token, the next takes over and the stream continues; the usage record shows which provider actually answered. A provider that can't currently be used — for example after you remove its key — is skipped rather than failing the run.

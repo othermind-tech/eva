@@ -44,7 +44,7 @@ The key insight is that the orchestrator chooses which agent to delegate to base
 
 ## Creating an agent from scratch
 
-Open the **Subagents** panel via the nav rail. Click **New** in the top-right.
+Open **Capabilities → Sub-agents** (account menu → Capabilities). Click **New** in the top-right.
 
 Fill in at minimum:
 
@@ -68,27 +68,29 @@ The clone appears under **My Custom Agents** with `is_default = false` — fully
 
 ---
 
-## Editing a built-in agent
+## Changing a built-in (default) agent
 
-Built-in agents can be edited directly — except for the tool list, which is locked. You can change the system prompt, description, model, and max steps freely.
+EVA's built-in agents are **read-only defaults**: you can't edit a default's system prompt, description or tool list. You can change a few settings on it — turn it **on or off**, and choose its **model**, **provider** and **step limit** — and press **Restore EVA's version** to clear those choices.
 
-If you edit a built-in's system prompt and later want to undo all changes, click **Reset** on the agent card. This restores the full original definition from EVA's shipped YAML, including the tool list. Edits to fields other than tools are also restored by reset.
+To change anything else, **make a copy** (the copy button on the agent card, *Make a copy of your own, to change it*). Give it a name that is lowercase letters, numbers, hyphens or underscores, doesn't start with `eva-` and isn't a default's name. The copy is a custom agent: every field, including the tools, is yours to edit.
+
+If you edited a built-in agent in an earlier version, that version was kept as a copy named `<name>-edited`, and the default was put back as EVA ships it.
 
 ---
 
-## Syncing built-in agents
+## Updates and your defaults
 
-When EVA ships an update that changes a built-in agent's tool list or system prompt, your local copies are not automatically updated (to preserve any edits you made). The **Sync defaults** button in the Subagents panel header re-seeds all built-in agents from the latest EVA definitions, overwriting your edits to default agents.
+Defaults arrive with EVA releases. When an update changes a default agent, the new version is installed for you and the settings you chose on it (on/off, model, provider, step limit) are kept. The **Sync defaults** button in the list header checks for the latest definitions on demand. A default you **deleted** stays deleted until you restore it from **Deleted defaults** — an update never brings it back. Custom agents, including your copies, are never touched.
 
-Use this after an EVA update if you want the latest built-in definitions. Custom agents are never touched by sync.
+If you've made an agent of your own and a later EVA release adds a default with the same name, your agent is kept, the default isn't installed for you, and EVA tells you.
 
 ---
 
 ## Project-scoping
 
-An agent scoped to a project is available only within that project's conversations. It does not appear in the global Subagents panel — you create, edit, and manage it from the project browser under the **Agents** tab.
+An agent scoped to a project is available only within that project's conversations. It does not appear in the global list — you create, edit and manage it from the project's **Agents** section.
 
-There is one constraint: EVA's built-in agents cannot be project-scoped directly. If you want a built-in agent associated with a project, clone it first, then assign the clone to the project.
+There is one constraint: EVA's built-in agents cannot be project-scoped directly. If you want a built-in agent associated with a project, make a copy first, then assign the copy to the project.
 
 Agents linked to a project are automatically disabled if the project is paused or archived.
 

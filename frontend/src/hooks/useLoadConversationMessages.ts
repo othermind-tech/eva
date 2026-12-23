@@ -3,8 +3,9 @@
 // same load, not a second, slightly-different copy of it.
 import { useCallback } from 'react'
 import { conversationsApi } from '@/api/conversations'
-import { useChatStore, apiMessageToUI } from '@/store/chatStore'
+import { useChatStore, apiMessagesToUI } from '@/store/chatStore'
 import { extractErrorDetail, isUnreachableError } from '@/lib/errors'
+import { attachIfRunning } from './attachRunning'
 
 export function useLoadConversationMessages() {
   const clearMessages        = useChatStore(s => s.clearMessages)
@@ -20,7 +21,9 @@ export function useLoadConversationMessages() {
     setActiveExecution(null)
     try {
       const { messages: msgs, has_more, next_cursor } = await conversationsApi.getMessages(conversationId, { limit: 100 })
-      loadMessages(msgs.map(apiMessageToUI), has_more, next_cursor)
+      if (useChatStore.getState().activeConversationId !== conversationId) return    // another chat was opened meanwhile
+      loadMessages(apiMessagesToUI(msgs), has_more, next_cursor)
+      await attachIfRunning(conversationId)
     } catch (err) {
       if (import.meta.env.DEV) console.error('[useLoadConversationMessages] load failed', err)
       if (isUnreachableError(err)) {

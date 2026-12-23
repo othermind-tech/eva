@@ -146,6 +146,7 @@ class MCPConfigOut(BaseModel):
     headers: Optional[Dict[str, str]]
     created_at: datetime
     updated_at: Optional[datetime] = None
+    is_default: bool = False                 # ORG-01: one of EVA's defaults (read-only except its on/off switch)
 
     class Config:
         from_attributes = True
@@ -258,6 +259,11 @@ async def create_mcp_config(
     auth = Depends(get_current_auth),
 ):
     user_id = auth["user_id"]
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    try:
+        _rules.check_own_name("mcp", payload.name)          # ORG-01: eva-... and the defaults' names are EVA's
+    except _rules.DefaultsError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
     async with AsyncSessionLocal() as db:
         # Validate project scope: project must exist and belong to this user
         if payload.project_id:
@@ -422,6 +428,21 @@ async def update_mcp_config(
             raise HTTPException(status_code=404, detail="MCP config not found")
 
         update_data = payload.model_dump(exclude_unset=True)
+        from core.defaults import rules as _rules  # noqa: PLC0415
+        if getattr(cfg, "is_default", False):
+            # ORG-01: one of EVA's defaults is read-only: only its on/off switch may change
+            current = {"name": cfg.name, "enabled": cfg.enabled, "project_id": cfg.project_id, "command": cfg.command, "args": cfg.args,
+                       "env": cfg.env, "cwd": cfg.cwd, "env_file": cfg.env_file, "url": cfg.url, "headers": cfg.headers}
+            try:
+                _changes = _rules.settings_changes("mcp", update_data, current)
+            except _rules.DefaultsError as exc:
+                raise HTTPException(status_code=400, detail=str(exc) + " Add your own MCP under another name to change it.")
+            _rules.remember_settings(user_id, "mcp", cfg.name, _changes)
+        elif update_data.get("name") and update_data["name"] != cfg.name:
+            try:
+                _rules.check_own_name("mcp", update_data["name"])
+            except _rules.DefaultsError as exc:
+                raise HTTPException(status_code=exc.status, detail=str(exc))
         # S-11: only touch a field's keyring entries when the client
         # actually included that field in the request (exclude_unset) --
         # three distinct cases per field, not two:
@@ -514,6 +535,10 @@ async def delete_mcp_config(
         cfg = await MCPRepo.get_config(db, user_id, config_id)
         if not cfg:
             raise HTTPException(status_code=404, detail="MCP config not found")
+        if getattr(cfg, "is_default", False):
+            from core.defaults import state as _dstate  # noqa: PLC0415
+            from core.defaults.pack import item_id as _item_id  # noqa: PLC0415
+            _dstate.update(user_id, _item_id("mcp", cfg.name), state=_dstate.DELETED)   # ORG-01: stays deleted until restored
         await MCPRepo.delete_tools_for_config(db, cfg.id)
         # DB-07: resource/prompt metadata caches were never cleaned up here --
         # delete_tools_for_config's siblings for the other two MCP metadata

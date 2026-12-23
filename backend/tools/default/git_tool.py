@@ -26,6 +26,7 @@ from typing import List, Optional
 from pydantic import BaseModel, Field
 
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
 from utils.workspace import get_user_workspace, get_conversation_dir
 
@@ -265,6 +266,8 @@ class GitLogTool(ToolBase):
     summary="Stage files for the next commit; use all=true to stage everything.",
 )
 class GitAddTool(ToolBase):
+    effects = ("external",)
+    effect_line = "Staged changes in git"
     async def run(self, args: dict) -> ToolResult:
         cwd = _get_cwd(args.get("cwd"), getattr(self, "execution", None))
         cmd = ["git", "add"]
@@ -292,6 +295,9 @@ class GitAddTool(ToolBase):
     summary="Create a commit from staged changes with a message.",
 )
 class GitCommitTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("external",)
+    effect_line = "Committed to git with the message {message}"
     async def run(self, args: dict) -> ToolResult:
         cwd = _get_cwd(args.get("cwd"), getattr(self, "execution", None))
         message = args.get("message", "").strip()
@@ -317,6 +323,8 @@ class GitCommitTool(ToolBase):
     summary="Switch to a branch, tag, or commit; create=true makes a new branch.",
 )
 class GitCheckoutTool(ToolBase):
+    effects = ("external", "shell")
+    effect_line = "Switched git to {ref}"
     async def run(self, args: dict) -> ToolResult:
         cwd = _get_cwd(args.get("cwd"), getattr(self, "execution", None))
         ref = args.get("ref", "").strip()
@@ -344,6 +352,8 @@ class GitCheckoutTool(ToolBase):
     summary="List, create, or delete branches (action: list | create | delete).",
 )
 class GitBranchTool(ToolBase):
+    effects = ("external",)
+    effect_line = "Ran git branch {action} {name}"
     async def run(self, args: dict) -> ToolResult:
         cwd = _get_cwd(args.get("cwd"), getattr(self, "execution", None))
         action = args.get("action", "list")
@@ -383,6 +393,8 @@ class GitBranchTool(ToolBase):
     summary="Push local commits to a remote; force=true uses --force-with-lease.",
 )
 class GitPushTool(ToolBase):
+    effects = ("external",)
+    effect_line = "Pushed to the git remote {remote}"
     async def run(self, args: dict) -> ToolResult:
         cwd = _get_cwd(args.get("cwd"), getattr(self, "execution", None))
         remote = args.get("remote", "origin") or "origin"

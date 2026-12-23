@@ -8,6 +8,10 @@ import { Loader2, Clock, PauseCircle, Square, Pin, PinOff } from 'lucide-react'
 import { wakeupsApi } from '@/api/wakeups'
 import { executionsApi } from '@/api/executions'
 import { processesApi } from '@/api/processes'
+import { helperFallback, needsAlert, useReviewApproval, useWaitDetails } from '@/hooks/useDaemonApprovals'
+import { useDaemonWaits } from '@/store/daemonWaitStore'
+import { serverTime } from '@/lib/serverTime'
+import { Button } from '@/ui'
 import type { WakeupSummary, RunningExecutionSummary, APIError } from '@/types/api'
 
 const POLL_MS = 20_000
@@ -26,7 +30,7 @@ function formatWakeAt(iso: string | null): string {
 
 function relativeStarted(iso: string | null): string {
   if (!iso) return ''
-  const diffSec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
+  const diffSec = Math.floor((Date.now() - serverTime(iso).getTime()) / 1000)
   if (diffSec < 60) return `${diffSec}s ago`
   const mins = Math.floor(diffSec / 60)
   if (mins < 60) return `${mins}m ago`
@@ -36,8 +40,7 @@ function relativeStarted(iso: string | null): string {
 // Section 90 — GET /executions/running only ever sends the raw execution_mode
 // enum, never a command/label for background_process rows (that field isn't
 // in the API response, even though BackgroundProcess.command exists in the
-// DB — see the Section 90 Frontend Implementation note in
-// frontend_changes_needed.md for the backend ask). PID is the only
+// DB). PID is the only
 // per-process detail actually available today, so surface that instead of
 // pretending we have a real name.
 function modeLabel(mode: string): string {
@@ -49,6 +52,13 @@ function modeLabel(mode: string): string {
     case 'background_process':    return 'Background process'
     default:                      return mode
   }
+}
+
+/** By `execution_mode`, never by the name: a background helper has a `daemon_name` too. */
+function rowTitle(e: RunningExecutionSummary): string {
+  if (e.daemon_name && e.execution_mode === 'daemon') return `Daemon · ${e.daemon_name}`
+  if (e.daemon_name && e.execution_mode === 'subagent_background') return `Background helper · ${e.daemon_name}`
+  return modeLabel(e.execution_mode)
 }
 
 function WakeupRow({ wakeup }: { wakeup: WakeupSummary }) {
@@ -79,17 +89,17 @@ function WakeupRow({ wakeup }: { wakeup: WakeupSummary }) {
     : `wakes ${formatWakeAt(wakeup.wake_at)}`
 
   return (
-    <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-dim)' }}>
+    <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-        <PauseCircle size={14} style={{ color: 'var(--amber)', flexShrink: 0, marginTop: 2 }} />
+        <PauseCircle size={14} style={{ color: 'var(--warn)', flexShrink: 0, marginTop: 2 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ margin: 0, fontWeight: 600, fontSize: 12.5, color: 'var(--text-primary)' }}>
+          <p style={{ margin: 0, fontWeight: 600, fontSize: 'var(--fs-sm)', color: 'var(--text)' }}>
             {wakeup.conversation_title ?? 'Untitled conversation'}
           </p>
-          <p style={{ margin: '3px 0 0', fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+          <p style={{ margin: '3px 0 0', fontSize: 'var(--fs-xs)', color: 'var(--text-2)', lineHeight: 1.4 }}>
             {wakeup.reason}
           </p>
-          <p style={{ margin: '4px 0 0', fontSize: 10.5, color: 'var(--text-muted)' }}>
+          <p style={{ margin: '4px 0 0', fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
             {watchLine}
           </p>
         </div>
@@ -99,24 +109,24 @@ function WakeupRow({ wakeup }: { wakeup: WakeupSummary }) {
           onClick={() => resume()}
           disabled={busy}
           style={{
-            fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 6,
-            background: 'rgba(0,201,255,0.12)', border: '1px solid rgba(0,201,255,0.3)',
-            color: 'var(--eva-primary)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
+            fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '4px 10px', borderRadius: 6,
+            background: 'color-mix(in srgb, var(--accent) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+            color: 'var(--accent)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
           }}
         >
-          {resuming ? <Loader2 size={10} className="animate-spin" style={{ display: 'inline', marginRight: 4 }} /> : null}
+          {resuming ? <Loader2 size={10} className="u-spin" style={{ display: 'inline', marginRight: 4 }} /> : null}
           Resume now
         </button>
         <button
           onClick={() => cancel()}
           disabled={busy}
           style={{
-            fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 6,
-            background: 'transparent', border: '1px solid var(--border-mid)',
-            color: 'var(--text-muted)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
+            fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '4px 10px', borderRadius: 6,
+            background: 'transparent', border: '1px solid var(--border)',
+            color: 'var(--text-3)', cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1,
           }}
         >
-          {cancelling ? <Loader2 size={10} className="animate-spin" style={{ display: 'inline', marginRight: 4 }} /> : null}
+          {cancelling ? <Loader2 size={10} className="u-spin" style={{ display: 'inline', marginRight: 4 }} /> : null}
           Cancel
         </button>
       </div>
@@ -127,6 +137,11 @@ function WakeupRow({ wakeup }: { wakeup: WakeupSummary }) {
 function RunningRow({ execution }: { execution: RunningExecutionSummary }) {
   const qc = useQueryClient()
   const [note, setNote] = useState<string | null>(null)
+  // Q-15 — a daemon run or a background helper that waits for the user's answer says so and opens its question
+  const waiting = needsAlert(execution)
+  const wait = useWaitDetails(waiting ? execution : undefined)
+  const known = useDaemonWaits(s => s.waits[execution.execution_id])
+  const { review, busy } = useReviewApproval()
 
   // Section 90 (V6.49 Phase 3) — pid is only ever set on background_process
   // rows; every other execution_mode has no direct stop primitive here.
@@ -166,18 +181,19 @@ function RunningRow({ execution }: { execution: RunningExecutionSummary }) {
   })
 
   return (
-    <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border-dim)' }}>
+    <div style={{ padding: '10px 16px', borderBottom: '1px solid var(--border)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--success)', boxShadow: '0 0 6px rgba(0,212,160,0.5)', flexShrink: 0 }} />
+        <span style={{ width: 6, height: 6, borderRadius: '50%', background: waiting ? 'var(--warn)' : 'var(--ok)', flexShrink: 0 }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-primary)' }}>
-            {modeLabel(execution.execution_mode)}
+          <p style={{ margin: 0, fontSize: 'var(--fs-xs)', color: 'var(--text)' }}>
+            {rowTitle(execution)}
           </p>
+          {waiting && <p className="u-act-wait">Waiting for your approval{wait?.toolName ? ` to use ${wait.toolName}` : ''}</p>}
           {execution.pid != null && (
             <p
               title={execution.command ?? undefined}
               style={{
-                margin: '2px 0 0', fontSize: 10.5, color: 'var(--text-muted)', fontFamily: '"JetBrains Mono", monospace',
+                margin: '2px 0 0', fontSize: 'var(--fs-xs)', color: 'var(--text-3)', fontFamily: 'var(--font-mono)',
                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
               }}
             >
@@ -185,9 +201,13 @@ function RunningRow({ execution }: { execution: RunningExecutionSummary }) {
             </p>
           )}
         </div>
-        <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>
+        <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', flexShrink: 0 }}>
           {relativeStarted(execution.started_at ?? null)}
         </span>
+        {waiting && (
+          <Button size="sm" variant="primary" loading={busy === execution.execution_id}
+            onClick={() => { void review({ executionId: execution.execution_id, conversationId: execution.conversation_id, token: wait?.token, fallback: wait ? helperFallback(execution, wait, known) : undefined }) }}>Review</Button>
+        )}
         {isBackgroundProcess && (
           <button
             onClick={() => setKeepAlive(!execution.keep_alive_on_app_shutdown)}
@@ -196,14 +216,14 @@ function RunningRow({ execution }: { execution: RunningExecutionSummary }) {
             style={{
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               width: 22, height: 22, borderRadius: 6, flexShrink: 0,
-              background: execution.keep_alive_on_app_shutdown ? 'rgba(0,201,255,0.1)' : 'transparent',
-              border: execution.keep_alive_on_app_shutdown ? '1px solid rgba(0,201,255,0.28)' : '1px solid var(--border-dim)',
-              color: execution.keep_alive_on_app_shutdown ? 'var(--eva-primary)' : 'var(--text-muted)',
+              background: execution.keep_alive_on_app_shutdown ? 'color-mix(in srgb, var(--accent) 10%, transparent)' : 'transparent',
+              border: execution.keep_alive_on_app_shutdown ? '1px solid color-mix(in srgb, var(--accent) 28%, transparent)' : '1px solid var(--border)',
+              color: execution.keep_alive_on_app_shutdown ? 'var(--accent)' : 'var(--text-3)',
               cursor: pinning ? 'default' : 'pointer', opacity: pinning ? 0.6 : 1,
             }}
           >
             {pinning
-              ? <Loader2 size={10} className="animate-spin" />
+              ? <Loader2 size={10} className="u-spin" />
               : execution.keep_alive_on_app_shutdown ? <Pin size={11} /> : <PinOff size={11} />}
           </button>
         )}
@@ -213,18 +233,18 @@ function RunningRow({ execution }: { execution: RunningExecutionSummary }) {
             disabled={stopping}
             style={{
               display: 'flex', alignItems: 'center', gap: 4,
-              fontSize: 11, fontWeight: 600, padding: '4px 8px', borderRadius: 6,
-              background: 'rgba(255,77,109,0.1)', border: '1px solid rgba(255,77,109,0.28)',
-              color: 'var(--danger)', cursor: stopping ? 'default' : 'pointer', opacity: stopping ? 0.6 : 1, flexShrink: 0,
+              fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '4px 8px', borderRadius: 6,
+              background: 'color-mix(in srgb, var(--bad) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--bad) 28%, transparent)',
+              color: 'var(--bad)', cursor: stopping ? 'default' : 'pointer', opacity: stopping ? 0.6 : 1, flexShrink: 0,
             }}
           >
-            {stopping ? <Loader2 size={10} className="animate-spin" /> : <Square size={10} />}
+            {stopping ? <Loader2 size={10} className="u-spin" /> : <Square size={10} />}
             Stop
           </button>
         )}
       </div>
       {note && (
-        <p style={{ margin: '6px 0 0 14px', fontSize: 10.5, color: 'var(--text-muted)' }}>
+        <p style={{ margin: '6px 0 0 14px', fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
           {note}
         </p>
       )}
@@ -254,15 +274,15 @@ export default function ActivityTab() {
   return (
     <div style={{ flex: 1, overflowY: 'auto' }}>
       {empty ? (
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 12, color: 'var(--text-muted)' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 12, color: 'var(--text-3)' }}>
           <Clock size={36} style={{ opacity: 0.4 }} />
-          <span style={{ fontSize: 13 }}>Nothing running or paused right now</span>
+          <span style={{ fontSize: 'var(--fs-sm)' }}>Nothing running or paused right now</span>
         </div>
       ) : (
         <>
           {wakeups.length > 0 && (
             <>
-              <p style={{ margin: 0, padding: '10px 16px 4px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-faint)' }}>
+              <p style={{ margin: 0, padding: '10px 16px 4px', fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-3)' }}>
                 Paused · {wakeups.length}
               </p>
               {wakeups.map(w => <WakeupRow key={w.id} wakeup={w} />)}
@@ -270,7 +290,7 @@ export default function ActivityTab() {
           )}
           {runningOnly.length > 0 && (
             <>
-              <p style={{ margin: 0, padding: '10px 16px 4px', fontSize: 10.5, fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-faint)' }}>
+              <p style={{ margin: 0, padding: '10px 16px 4px', fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-3)' }}>
                 Running · {runningOnly.length}
               </p>
               {runningOnly.map(e => <RunningRow key={e.execution_id} execution={e} />)}

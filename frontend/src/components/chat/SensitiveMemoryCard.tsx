@@ -62,15 +62,15 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
         display:      'flex',
         alignItems:   'center',
         gap:          10,
-        background:   'rgba(0,212,160,0.08)',
-        border:       '1px solid rgba(0,212,160,0.2)',
-        borderRadius: 10,
+        background:   'color-mix(in srgb, var(--ok) 8%, transparent)',
+        border:       '1px solid color-mix(in srgb, var(--ok) 20%, transparent)',
+        borderRadius: 'var(--r-ctl)',
         padding:      '10px 14px',
         marginTop:    2,
         marginBottom: 2,
       }}>
-        <CheckCircle2 size={14} style={{ color: 'var(--success)', flexShrink: 0 }} />
-        <span style={{ fontSize: 13, color: 'var(--success)', flex: 1 }}>
+        <CheckCircle2 size={14} style={{ color: 'var(--ok)', flexShrink: 0 }} />
+        <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--ok)', flex: 1 }}>
           Access granted for 1 hour. Send another message to retry.
         </span>
         <button
@@ -78,7 +78,7 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
           disabled={loading}
           style={{
             fontSize:   11,
-            color:      'var(--text-muted)',
+            color:      'var(--text-3)',
             background: 'none',
             border:     'none',
             cursor:     loading ? 'default' : 'pointer',
@@ -92,7 +92,7 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
           title="Revoke access immediately"
         >
           {loading
-            ? <Loader2 size={10} className="animate-spin" />
+            ? <Loader2 size={10} className="u-spin" />
             : 'Revoke'}
         </button>
       </div>
@@ -102,30 +102,30 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
   // ── Idle state (default) ──────────────────────────────────────────────────
   return (
     <div style={{
-      background:   'rgba(245,158,11,0.06)',
-      border:       '1px solid rgba(245,158,11,0.25)',
-      borderRadius: 12,
+      background:   'color-mix(in srgb, var(--warn) 6%, transparent)',
+      border:       '1px solid color-mix(in srgb, var(--warn) 25%, transparent)',
+      borderRadius: 'var(--r-surf)',
       padding:      '14px 16px',
       marginTop:    4,
       marginBottom: 4,
     }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-        <Lock size={14} style={{ color: 'var(--amber)', flexShrink: 0 }} />
-        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--amber)' }}>
+        <Lock size={14} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+        <span style={{ fontSize: 'var(--fs-sm)', fontWeight: 600, color: 'var(--warn)' }}>
           Sensitive Memory — Access Restricted
         </span>
       </div>
 
       {/* Description */}
-      <p style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 12 }}>
+      <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-2)', lineHeight: 1.6, marginBottom: 12 }}>
         The agent tried to read a sensitive memory entry but doesn't have access yet.
         Granting access allows the agent to use this entry for the next hour.
       </p>
 
       {/* Inline error */}
       {error && (
-        <p style={{ fontSize: 11, color: 'var(--danger)', marginBottom: 10, lineHeight: 1.5 }}>
+        <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginBottom: 10, lineHeight: 1.5 }}>
           {error}
         </p>
       )}
@@ -136,15 +136,15 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
           onClick={handleGrant}
           disabled={loading}
           className="btn primary"
-          style={{ fontSize: 12, padding: '6px 14px', display: 'flex', alignItems: 'center', gap: 6 }}
+          style={{ fontSize: 'var(--fs-xs)', padding: '6px 14px', display: 'flex', alignItems: 'center', gap: 6 }}
         >
-          {loading && <Loader2 size={11} className="animate-spin" />}
+          {loading && <Loader2 size={11} className="u-spin" />}
           Allow Access for 1 hour
         </button>
         <button
           onClick={() => setState('dismissed')}
           className="btn ghost"
-          style={{ fontSize: 12, padding: '6px 12px' }}
+          style={{ fontSize: 'var(--fs-xs)', padding: '6px 12px' }}
         >
           Dismiss
         </button>
@@ -153,7 +153,7 @@ export default function SensitiveMemoryCard({ entryId, scopeKey }: Props) {
       {/* Entry reference (JetBrains Mono — mirrors Memory panel style) */}
       <p style={{
         fontSize:    10,
-        color:       'var(--text-dim)',
+        color:       'var(--text-3)',
         marginTop:   10,
         fontFamily:  "'JetBrains Mono', monospace",
         lineHeight:  1.5,

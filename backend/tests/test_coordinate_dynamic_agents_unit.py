@@ -1,6 +1,6 @@
 # tests/test_coordinate_dynamic_agents_unit.py
 """
-Unit tests for A-05 (gap report): the coordinate tool's planning prompt used
+Unit tests for A-05: the coordinate tool's planning prompt used
 to forbid inventing agent names outright ("Use ONLY agent names from the
 provided subagent list -- never invent or assume names"), a restriction that
 predates delegate_to_agent's dynamic-subagent mechanism (V5.0 Sprint 3,

@@ -30,14 +30,14 @@ export default function ProjectDaemonsTab({ projectId }: { projectId: string }) 
   const goToDaemon = (name: string) => { setViewDaemons(); setViewDaemonDetail(name) }
 
   if (isLoading) return (
-    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading…
+    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading…
     </div>
   )
   if (daemons.length === 0) return (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
-      <Clock size={24} style={{ color: 'var(--text-muted)' }} />
-      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No daemons scoped to this project yet.</p>
+      <Clock size={24} style={{ color: 'var(--text-3)' }} />
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No daemons scoped to this project yet.</p>
       <button className="btn ghost" onClick={() => goToDaemon('__new__')}>
         <Plus size={12} /> Create daemon
       </button>

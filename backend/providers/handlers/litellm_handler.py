@@ -2,7 +2,7 @@
 
 import logging
 from typing import List, Dict, Any, AsyncGenerator, Optional
-from utils.tool_normalizer import normalize_tool_arguments
+from utils.tool_normalizer import build_tool_calls
 import litellm
 
 from core.types import (
@@ -10,11 +10,11 @@ from core.types import (
     ReasoningChunk,
     ErrorChunk,
     UsageChunk,
-    ToolCallChunk,
     StreamChunk,
 )
 from core.error_handling import classify_error
 from providers.usage import make_usage_chunk
+from providers.replay import policy_for, prepare_outgoing
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,8 @@ class LiteLLMHandler:
     def __init__(self, config: Dict[str, Any]):
         self.api_key = config["api_key"]
         self.model = config["model"]
+        # TR-01: which provider this gateway call is for ("deepseek", "moonshot", ...); decides the replay policy.
+        self._replay_provider = config.get("provider")
 
         self.provider_tools = config.get("provider_tools", [])
         self.tool_classes = config.get("tool_classes", {})
@@ -70,6 +72,8 @@ class LiteLLMHandler:
         max_tokens/temperature.
         """
         reasoning_enabled = reasoning not in (None, "off")
+
+        messages = prepare_outgoing(messages, policy_for(self._replay_provider))   # TR-01
 
         if system_prompt:
             messages = [{"role": "system", "content": system_prompt}] + messages
@@ -136,12 +140,9 @@ class LiteLLMHandler:
 
                 # tool call?
                 if getattr(msg, "tool_calls", None):
-                    for c in msg.tool_calls:
-                        yield ToolCallChunk(
-                            call_id=c.id,
-                            tool_name=c.function.name,
-                            arguments=normalize_tool_arguments(c.function.arguments),
-                        )
+                    for chunk in build_tool_calls(
+                            [(c.id, c.function.name, c.function.arguments) for c in msg.tool_calls], choice.finish_reason):
+                        yield chunk
                     return
 
                 yield TextChunk(
@@ -203,15 +204,12 @@ class LiteLLMHandler:
 
                 # finish
                 if choice.finish_reason is not None:
-                    if choice.finish_reason == "tool_calls" and _tc_acc:
-                        # Yield complete, fully-assembled tool calls
-                        for idx in sorted(_tc_acc.keys()):
-                            tc_data = _tc_acc[idx]
-                            yield ToolCallChunk(
-                                call_id=tc_data["id"],
-                                tool_name=tc_data["name"],
-                                arguments=normalize_tool_arguments(tc_data["arguments"]),
-                            )
+                    if _tc_acc and choice.finish_reason in ("tool_calls", "length"):
+                        # Yield the assembled tool calls -- also when cut off ("length"), never drop them
+                        for call_chunk in build_tool_calls(
+                                [(_tc_acc[i]["id"], _tc_acc[i]["name"], _tc_acc[i]["arguments"]) for i in sorted(_tc_acc)],
+                                choice.finish_reason):
+                            yield call_chunk
                     else:
                         yield TextChunk(content="", finish_reason=choice.finish_reason)
 

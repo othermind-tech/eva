@@ -122,7 +122,7 @@ export default function RAGBrowseCard() {
 
       {/* Header */}
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(0,201,255,0.08)', borderColor: 'rgba(0,201,255,0.2)', color: 'var(--eva-primary)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--accent) 8%, transparent)', borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)', color: 'var(--accent)' }}>
           <BookOpen size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -134,11 +134,11 @@ export default function RAGBrowseCard() {
         <div className="detail-actions">
           <button
             className="btn primary"
-            style={{ fontSize: 12, gap: 5 }}
+            style={{ fontSize: 'var(--fs-xs)', gap: 5 }}
             onClick={() => !uploading && fileRef.current?.click()}
             disabled={uploading}
           >
-            {uploading ? <Loader2 size={12} className="animate-spin" /> : <Upload size={12} />}
+            {uploading ? <Loader2 size={12} className="u-spin" /> : <Upload size={12} />}
             Upload
           </button>
         </div>
@@ -156,7 +156,7 @@ export default function RAGBrowseCard() {
       {openToast && (
         <div
           className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl text-xs whitespace-nowrap"
-          style={{ background: 'var(--bg-surface3)', border: '1px solid var(--border-mid)', color: 'var(--text-secondary)', boxShadow: '0 4px 20px rgba(0,0,0,0.5)' }}
+          style={{ background: 'var(--surface-3)', border: '1px solid var(--border)', color: 'var(--text-2)', boxShadow: 'var(--shadow-pop)' }}
         >
           {openToast}
         </div>
@@ -186,37 +186,37 @@ export default function RAGBrowseCard() {
             <div
               className="rounded-xl p-3 flex flex-col gap-2"
               style={{
-                background: 'var(--bg-surface2)',
+                background: 'var(--surface-2)',
                 border: `1px solid ${
-                  uploadJob.status === 'completed' ? 'rgba(0,212,160,0.3)'
-                  : uploadJob.status === 'failed'  ? 'rgba(255,77,109,0.3)'
-                  : 'var(--border-mid)'
+                  uploadJob.status === 'completed' ? 'color-mix(in srgb, var(--ok) 30%, transparent)'
+                  : uploadJob.status === 'failed'  ? 'color-mix(in srgb, var(--bad) 30%, transparent)'
+                  : 'var(--border)'
                 }`,
               }}
             >
               <div className="flex items-center gap-2">
                 {uploadJob.status === 'completed' ? (
-                  <CheckCircle2 size={13} style={{ color: 'var(--success)', flexShrink: 0 }} />
+                  <CheckCircle2 size={13} style={{ color: 'var(--ok)', flexShrink: 0 }} />
                 ) : uploadJob.status === 'failed' ? (
-                  <AlertCircle size={13} style={{ color: 'var(--danger)', flexShrink: 0 }} />
+                  <AlertCircle size={13} style={{ color: 'var(--bad)', flexShrink: 0 }} />
                 ) : (
-                  <Loader2 size={13} className="animate-spin shrink-0" style={{ color: 'var(--eva-primary)' }} />
+                  <Loader2 size={13} className="u-spin shrink-0" style={{ color: 'var(--accent)' }} />
                 )}
-                <p className="text-xs font-medium truncate flex-1" style={{ color: 'var(--text-primary)' }}>
+                <p className="text-xs font-medium truncate flex-1" style={{ color: 'var(--text)' }}>
                   {uploadJob.filename}
                 </p>
                 {(uploadJob.status === 'completed' || uploadJob.status === 'failed') && (
-                  <button onClick={() => setUploadJob(null)} style={{ color: 'var(--text-muted)' }}>
+                  <button onClick={() => setUploadJob(null)} style={{ color: 'var(--text-3)' }}>
                     <X size={11} />
                   </button>
                 )}
               </div>
-              <p className="text-xs" style={{ color: uploadJob.status === 'failed' ? 'var(--danger)' : 'var(--text-muted)' }}>
+              <p className="text-xs" style={{ color: uploadJob.status === 'failed' ? 'var(--bad)' : 'var(--text-3)' }}>
                 {uploadLabel}
               </p>
               {uploadJob.status === 'processing' && uploadJob.totalChunks > 0 && (
-                <div className="w-full rounded-full h-1.5 overflow-hidden" style={{ background: 'var(--bg-surface3)' }}>
-                  <div className="h-full rounded-full transition-all duration-500" style={{ width: `${uploadPct}%`, background: 'var(--eva-primary)' }} />
+                <div className="w-full rounded-full h-1.5 overflow-hidden" style={{ background: 'var(--surface-3)' }}>
+                  <div className="h-full rounded-full transition-all duration-500" style={{ width: `${uploadPct}%`, background: 'var(--accent)' }} />
                 </div>
               )}
             </div>
@@ -224,20 +224,20 @@ export default function RAGBrowseCard() {
 
           {/* Loading */}
           {isLoading && (
-            <div className="flex items-center justify-center py-16 gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-              <Loader2 size={14} className="animate-spin" /> Loading files…
+            <div className="flex items-center justify-center py-16 gap-2 text-xs" style={{ color: 'var(--text-3)' }}>
+              <Loader2 size={14} className="u-spin" /> Loading files…
             </div>
           )}
 
           {/* Empty state */}
           {!isLoading && filteredFiles.length === 0 && (
             <div className="flex flex-col items-center justify-center py-16 gap-3 text-center">
-              <BookOpen size={32} style={{ color: 'var(--text-muted)', opacity: 0.4 }} />
-              <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
+              <BookOpen size={32} style={{ color: 'var(--text-3)', opacity: 0.4 }} />
+              <p className="text-sm" style={{ color: 'var(--text-3)' }}>
                 {search ? `No files match "${search}"` : 'No files ingested yet.'}
               </p>
               {!search && (
-                <p className="text-xs max-w-xs" style={{ color: 'var(--text-dim)', lineHeight: 1.6 }}>
+                <p className="text-xs max-w-xs" style={{ color: 'var(--text-3)', lineHeight: 1.6 }}>
                   Click Upload to add PDFs, DOCX, TXT, or Markdown files.
                 </p>
               )}
@@ -263,18 +263,18 @@ export default function RAGBrowseCard() {
                 onClick={toggleSection}
               >
                 <span style={{
-                  fontSize: 10.5, fontWeight: 700, letterSpacing: '0.1em',
-                  textTransform: 'uppercase', color: 'var(--text-muted)',
+                  fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.1em',
+                  textTransform: 'uppercase', color: 'var(--text-3)',
                   whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6,
                 }}>
                   {isCollapsed
-                    ? <ChevronRight size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
-                    : <ChevronDown  size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                    ? <ChevronRight size={12} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
+                    : <ChevronDown  size={12} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
                   }
                   {RAG_SECTION_NAME[label] ?? label}
                   <span style={{ color: style.color }}>{groupFiles.length}</span>
                 </span>
-                <div style={{ flex: 1, height: 1, background: 'var(--border-dim)' }} />
+                <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
               </button>
 
               {/* Icon card grid */}
@@ -294,14 +294,14 @@ export default function RAGBrowseCard() {
                       key={f.file_name}
                       className="group relative flex flex-col items-center gap-2 rounded-xl p-3"
                       style={{
-                        background: 'var(--bg-surface2)',
-                        border: '1px solid var(--border-dim)',
+                        background: 'var(--surface-2)',
+                        border: '1px solid var(--border)',
                         transition: 'border-color 0.15s, background 0.15s',
                         overflow: 'hidden',
                         cursor: f.storage_path && !isConfirming ? 'pointer' : 'default',
                       }}
-                      onMouseEnter={e => { e.currentTarget.style.borderColor = style.color + '44'; e.currentTarget.style.background = 'var(--bg-surface3)' }}
-                      onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border-dim)'; e.currentTarget.style.background = 'var(--bg-surface2)' }}
+                      onMouseEnter={e => { e.currentTarget.style.borderColor = style.color + '44'; e.currentTarget.style.background = 'var(--surface-3)' }}
+                      onMouseLeave={e => { e.currentTarget.style.borderColor = 'var(--border)'; e.currentTarget.style.background = 'var(--surface-2)' }}
                       onClick={async () => {
                         if (!f.storage_path || isConfirming) return
                         const msg = await openFile(f.storage_path)
@@ -313,10 +313,10 @@ export default function RAGBrowseCard() {
                       {f.source === 'library' && !isConfirming && (
                         <span className="absolute" style={{
                           top: 7, left: 7,
-                          fontSize: 8, fontWeight: 700, letterSpacing: '0.06em',
-                          padding: '1px 5px', borderRadius: 99,
-                          background: 'rgba(124,108,243,0.15)', color: 'var(--neural)',
-                          border: '1px solid rgba(124,108,243,0.3)',
+                          fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.06em',
+                          padding: '1px 5px', borderRadius: '999px',
+                          background: 'color-mix(in srgb, var(--neural) 15%, transparent)', color: 'var(--neural)',
+                          border: '1px solid color-mix(in srgb, var(--neural) 30%, transparent)',
                         }}>lib</span>
                       )}
 
@@ -334,22 +334,22 @@ export default function RAGBrowseCard() {
                       {isConfirming && (
                         <div
                           className="absolute inset-0 flex flex-col items-center justify-center gap-2.5"
-                          style={{ background: 'rgba(30,36,50,0.97)', backdropFilter: 'blur(3px)', zIndex: 10 }}
+                          style={{ background: 'color-mix(in srgb, var(--surface-3) 97%, transparent)', backdropFilter: 'blur(3px)', zIndex: 10 }}
                           onClick={e => e.stopPropagation()}
                         >
-                          <Trash2 size={16} style={{ color: 'var(--danger)' }} />
-                          <p style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>Delete file?</p>
+                          <Trash2 size={16} style={{ color: 'var(--bad)' }} />
+                          <p style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, color: 'var(--text)', margin: 0 }}>Delete file?</p>
                           <div className="flex gap-2">
                             <button
                               type="button"
                               className="btn danger"
-                              style={{ fontSize: 11, padding: '4px 12px' }}
+                              style={{ fontSize: 'var(--fs-xs)', padding: '4px 12px' }}
                               onClick={e => { e.stopPropagation(); setConfirmFile(null); deleteFile(f.file_name) }}
                             >Yes</button>
                             <button
                               type="button"
                               className="btn ghost"
-                              style={{ fontSize: 11, padding: '4px 12px' }}
+                              style={{ fontSize: 'var(--fs-xs)', padding: '4px 12px' }}
                               onClick={e => { e.stopPropagation(); setConfirmFile(null) }}
                             >No</button>
                           </div>
@@ -366,7 +366,7 @@ export default function RAGBrowseCard() {
                         {ext && (
                           <span style={{
                             position: 'absolute', bottom: 5, right: 5,
-                            fontSize: 7, fontWeight: 800, lineHeight: 1,
+                            fontSize: 'var(--fs-xs)', fontWeight: 600, lineHeight: 1,
                             background: style.color + '28', color: style.color,
                             padding: '2px 3px', borderRadius: 3, letterSpacing: '0.03em',
                           }}>{ext}</span>
@@ -374,15 +374,15 @@ export default function RAGBrowseCard() {
                         {/* Deletion in-progress spinner */}
                         {isDeleting && deletingName === f.file_name && (
                           <div className="absolute inset-0 flex items-center justify-center rounded-2xl"
-                            style={{ background: 'rgba(6,9,15,0.72)' }}>
-                            <Loader2 size={22} className="animate-spin" style={{ color: 'var(--danger)' }} />
+                            style={{ background: 'color-mix(in srgb, var(--bg) 72%, transparent)' }}>
+                            <Loader2 size={22} className="u-spin" style={{ color: 'var(--bad)' }} />
                           </div>
                         )}
                       </div>
 
                       {/* Filename — 2-line clamp */}
                       <p style={{
-                        fontSize: 11.5, fontWeight: 500, color: 'var(--text-primary)',
+                        fontSize: 'var(--fs-xs)', fontWeight: 500, color: 'var(--text)',
                         textAlign: 'center', lineHeight: 1.4, margin: 0,
                         overflow: 'hidden', display: '-webkit-box',
                         WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
@@ -394,7 +394,7 @@ export default function RAGBrowseCard() {
                       {/* Meta — size · chunks */}
                       {(sizeStr || f.chunk_count != null) && (
                         <p style={{
-                          fontSize: 10, color: 'var(--text-muted)',
+                          fontSize: 'var(--fs-xs)', color: 'var(--text-3)',
                           textAlign: 'center', lineHeight: 1.3, margin: 0,
                         }}>
                           {[sizeStr, f.chunk_count != null ? `${f.chunk_count} chunks` : null].filter(Boolean).join(' · ')}

@@ -3,6 +3,7 @@ import os
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel, model_validator
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
 from core.rag.retriever import search_vectors
 from core.rag.embed import embed_text
@@ -124,6 +125,10 @@ class RagIngestArgs(BaseModel):
     summary="Index a file or text into the RAG knowledge base for later retrieval.",
 )
 class RagIngestTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("entity",)
+    effect_line = "Indexed a document into the knowledge base"
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
     async def run(self, args: dict) -> ToolResult:
         execution = getattr(self, "execution", None)
         user_id = getattr(execution, "user_id", None)

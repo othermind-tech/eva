@@ -141,10 +141,10 @@ class HandlersGetExplicitKeysTests(unittest.TestCase):
         self.assertEqual(self._make("ollama_cloud").api_key, "oc-stored")
 
     def test_gateway_handler(self):
-        credentials.set_api_key("deepseek", "ds-stored")
-        h = self._make("deepseek", "deepseek-chat")
-        self.assertEqual(h.api_key, "ds-stored")
-        self.assertEqual(h.model, "deepseek/deepseek-chat")
+        credentials.set_api_key("mistral", "ms-stored")
+        h = self._make("mistral", "mistral-small-latest")
+        self.assertEqual(h.api_key, "ms-stored")
+        self.assertEqual(h.model, "mistral/mistral-small-latest")
 
     def test_explicit_key_still_wins(self):
         from core.factory import HandlerFactory

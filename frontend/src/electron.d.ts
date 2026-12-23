@@ -13,6 +13,8 @@ interface Window {
     openPath:         (filePath: string) => Promise<void>
     getVersion:       () => Promise<string>
     platform:         string
+    // A packaged (MSIX) install: the system updates it, so the page shows no update prompt. Absent (= false) otherwise.
+    isStoreBuild?:    boolean
     minimizeWindow:   () => Promise<void>
     maximizeWindow:   () => Promise<void>
     closeWindow:      () => Promise<void>
@@ -35,6 +37,10 @@ interface Window {
     onPreviewUrlChanged:  (cb: (url: string) => void) => void
     offPreviewUrlChanged: (cb: (url: string) => void) => void
     readImageFile:     (filePath: string) => Promise<string>   // resolves a data: URL
+    // Start with Windows (P-24). Absent in a desktop build from before it existed, so call sites guard with `?.`. `supported` is false outside the
+    // packaged Windows app. The registry is the store: the desktop app reads the state back from Windows, so the answer is the truth.
+    getLoginItem?:     () => Promise<{ supported: boolean; enabled: boolean }>
+    setLoginItem?:     (enabled: boolean) => Promise<{ supported: boolean; enabled: boolean }>
   }
   // Read directly from the page's own window via webContents.executeJavaScript()
   // in main.js — not routed through the contextBridge/preload isolated world,

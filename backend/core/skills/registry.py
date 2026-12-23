@@ -27,21 +27,50 @@ _registries: Dict[str, "SkillRegistry"] = {}
 class SkillRegistry:
     """Holds all loaded skills for a single user in memory."""
 
-    def __init__(self, skills_dir: Path) -> None:
+    def __init__(self, skills_dir: Path, user_id: Optional[str] = None) -> None:
         self.skills_dir = Path(skills_dir)
+        self.user_id = user_id                     # ORG-01: with a user, EVA's default skills are loaded too (from the pack)
         self._skills: Dict[str, SkillMeta] = {}
         self._loader = SkillLoader(self.skills_dir)
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
     def load(self) -> None:
-        """(Re)load all skills from disk.  Safe to call multiple times."""
-        self._skills = self._loader.load_all()
+        """
+        (Re)load all skills from disk.  Safe to call multiple times.
+
+        ORG-01 (2026-12-08): EVA's default skills are read from the pack (core/defaults/pack.py), never copied into the user's folder;
+        those the user deleted, or whose name a skill of the user's own already has, are left out (core/defaults/state.py). A default the
+        user turned off is loaded (it is listed, marked off) but never offered to the model. The user's own skills are loaded last.
+        """
+        skills: Dict[str, SkillMeta] = self._load_defaults() if self.user_id else {}
+        skills.update(self._loader.load_all())
+        self._skills = skills
         logger.info(
             "[SKILLS] Registry loaded — %d skill(s): %s",
             len(self._skills),
             list(self._skills.keys()),
         )
+
+    def _load_defaults(self) -> Dict[str, SkillMeta]:
+        out: Dict[str, SkillMeta] = {}
+        try:
+            from core.defaults import pack as _pack, state as _state  # noqa: PLC0415
+            entries = _state.read(self.user_id)
+            for item in _pack.current().of("skill"):
+                e = entries.get(item.id) or {}
+                if e.get("state") in (_state.DELETED, _state.CLASH):
+                    continue
+                folder = _pack.skill_folder(item)
+                meta = self._loader.parse_skill_md(folder / "SKILL.md", folder)
+                if meta is None:
+                    continue
+                meta.metadata = {**(meta.metadata or {}), "eva_default": True,
+                                 "enabled": (e.get("settings") or {}).get("enabled", True) is not False}
+                out[meta.name] = meta
+        except Exception:  # noqa: BLE001 -- the user's own skills still load
+            logger.warning("[SKILLS] EVA's default skills could not be loaded", exc_info=True)
+        return out
 
     # ── Read operations ────────────────────────────────────────────────────────
 
@@ -102,8 +131,8 @@ class SkillRegistry:
           caller that doesn't pass it degrades to "keyword skills excluded"
           rather than crashing or silently reverting to always-listed.
         - PathTrigger -> never listed here. It's a file-touch trigger with no
-          message-time signal to filter on; matches OpenHands' own choice to
-          keep path-scoped skills out of the general advertised list. See
+          message-time signal to filter on; path-scoped skills are kept out of the
+          general advertised list. See
           SkillMeta.matches_path() for the (currently unwired) per-file check.
 
         Returns an empty string if no skills are registered or none pass
@@ -123,6 +152,8 @@ class SkillRegistry:
 
         matched_any = False
         for meta in self.list_skills():
+            if not is_enabled(meta):                    # ORG-01: a default the user turned off is never offered
+                continue
             if meta.trigger is not None and not meta.matches_message(user_message):
                 continue
             matched_any = True
@@ -137,6 +168,15 @@ class SkillRegistry:
         return "\n".join(lines)
 
 
+def is_default(meta: Optional[SkillMeta]) -> bool:
+    """One of EVA's default skills (read-only; read from the pack)."""
+    return bool(meta is not None and (getattr(meta, "metadata", None) or {}).get("eva_default"))
+
+
+def is_enabled(meta: SkillMeta) -> bool:
+    return (getattr(meta, "metadata", None) or {}).get("enabled", True) is not False
+
+
 # ── Module-level factory ───────────────────────────────────────────────────────
 
 def get_skill_registry(user_id: str) -> SkillRegistry:
@@ -148,7 +188,7 @@ def get_skill_registry(user_id: str) -> SkillRegistry:
     if user_id not in _registries:
         from utils.workspace import get_user_skills_dir  # noqa: PLC0415
         skills_dir = get_user_skills_dir(user_id)
-        reg = SkillRegistry(skills_dir)
+        reg = SkillRegistry(skills_dir, user_id)
         reg.load()
         _registries[user_id] = reg
     return _registries[user_id]

@@ -1,6 +1,6 @@
 {
   "name": "eva",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "EVA - AI Assistant Desktop App",
   "author": "Anand Balagopalan",
   "license": "Apache-2.0",
@@ -8,41 +8,41 @@
   "repository": { "type": "git", "url": "https://github.com/othermind-tech/eva.git" },
   "main": "main.js",
   "scripts": {
-    "start":      "electron .",
-    "build:win":  "electron-builder --win --publish never",
-    "obfuscate":  "node obfuscate-renderer.js"
+    "start": "electron .",
+    "build:win": "electron-builder --win --publish never",
+    "obfuscate": "node obfuscate-renderer.js"
   },
   "dependencies": {
     "electron-updater": "^6.8.10",
-    "ws":               "^8.22.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
-    "@electron/fuses":    "^1.8.0",
-    "electron":           "^44.9.3",
-    "electron-builder":   "^25.1.8",
+    "@electron/fuses": "^1.8.0",
+    "electron": "^44.9.3",
+    "electron-builder": "^26.18.0",
     "javascript-obfuscator": "^4.1.1",
-    "playwright":         "^1.64.0"
+    "playwright": "^1.64.0"
   },
   "overrides": {
     "js-yaml": "^4.3.2"
   },
   "build": {
     "appId":           "tech.othermind.eva",
-    "productName":     "EVA",
+    "productName": "EVA",
     "copyright":       "Copyright © 2026 Anand Balagopalan",
     "forceCodeSigning": false,
-    "asar":            true,
+    "asar": true,
     "directories": {
       "output": "../installer"
     },
     "extraResources": [
       {
-        "from":   "../backend/backend-dist/eva-backend/",
-        "to":     "backend/"
+        "from": "../backend/backend-dist/eva-backend/",
+        "to": "backend/"
       },
       {
-        "from":   "../frontend/dist/",
-        "to":     "frontend_dist/"
+        "from": "../frontend/dist/",
+        "to": "frontend_dist/"
       }
     ],
     "afterPack": "./after-pack.js",
@@ -52,19 +52,26 @@
       "repo":     "eva"
     },
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }],
-      "icon":   "assets/icon.ico"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
     },
     "nsis": {
-      "oneClick":                           false,
+      "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut":              true,
-      "createStartMenuShortcut":            true,
-      "artifactName":                       "EVA-Setup.exe",
-      "installerIcon":                      "assets/icon.ico",
-      "uninstallerIcon":                    "assets/icon.ico",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "EVA-Setup.exe",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
       "uninstallDisplayName":              "EVA",
-      "include":                            "custom.nsh"
+      "include": "custom.nsh"
     }
   }
 }

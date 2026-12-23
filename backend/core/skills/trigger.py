@@ -56,9 +56,7 @@ class PathTrigger(BaseTrigger):
     entirely, not conditionally shown -- EVA has no per-tool-call file-touch
     hook feeding back into skill selection yet (that reactive wiring is a
     separate future step), so a path-triggered skill has no message-time
-    signal to filter on. Matches OpenHands' own design choice here: their
-    Skill._path_rules_are_trigger_only forces disable_model_invocation for
-    path rules, keeping them out of the normal advertised list too.
+    signal to filter on, so it is kept out of the normal advertised list.
     """
 
     type: Literal["path"] = "path"

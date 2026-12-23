@@ -1,6 +1,6 @@
 # EVA — Local-first AI Agent Harness
 
-EVA is an open-source AI agent harness and desktop app that runs on your own machine. Bring your own model (Anthropic, OpenAI, Gemini, DeepSeek, Ollama and more) and EVA runs it through Plan-Execute-Verify orchestration, with long-term memory, RAG, subagents, background daemons, skills, MCP servers and human-in-the-loop approvals. Your conversations, memory and files stay in a local database, and no cloud infrastructure is required.
+EVA is an open-source AI agent harness and desktop app that runs on your own machine. Bring your own model (Anthropic, OpenAI, Gemini, DeepSeek, Ollama and more) and EVA runs it through Plan-Execute-Verify orchestration, with long-term memory, RAG, subagents, background daemons, skills, MCP servers and human-in-the-loop approvals. Your conversations, memory and files stay on your computer, and no cloud infrastructure is required.
 
 > **Status:** EVA is pre-1.0 and under active development (current version in [`docs/CHANGELOG.md`](docs/CHANGELOG.md)). Expect rough edges. It is developed and tested primarily on Windows; the backend and frontend are plain Python and Node.js, and the packaged installer currently targets Windows.
 

@@ -1,8 +1,8 @@
 ﻿# Managing Your Skill Library
 
-The **Skills** panel gives you full control over your skill library — creating, installing, browsing, editing, and deleting skills. Open it from the nav rail.
+The **Skills** screen gives you full control over your skill library — creating, installing, browsing, editing, and deleting skills. Open it from **Capabilities → Skills** (account menu → Capabilities).
 
-The panel has three levels you navigate through:
+The screen has three levels you navigate through:
 
 1. **Skills list** — all your skills, search, and entry points to create or install
 2. **Skill folder view** — the file tree for a single skill
@@ -68,6 +68,18 @@ You can also structure a multi-file skill by uploading an updated ZIP bundle und
 
 ---
 
+## EVA's default skills: read-only, copy, turn off, delete
+
+EVA's default skills are marked **default** in the list and can't be edited. Open one to see what you can do:
+
+- **Turn this skill off** — it stays listed but is never offered to the model. Turn it on again the same way.
+- **Make a copy** — makes a skill of your own with a new name (lowercase letters, numbers, hyphens and underscores; not starting with `eva-`, and not a default's name). Edit the copy freely.
+- **Delete** — removes the default for you, and it stays deleted when EVA updates. Find it under **Deleted defaults** at the bottom of the list and press **Restore** to bring it back.
+
+If you edited a default skill in an earlier version, your edited version was kept as your own copy (named `<name>-edited`) and EVA's original was put back.
+
+---
+
 ## Reloading from disk
 
 The **Reload** button in the Skills list header forces EVA to re-scan the entire skills directory and rebuild the registry from disk. Use this after:
@@ -97,7 +109,7 @@ All skills live at:
 ~/eva_workspace/{your_username}/skills/{skill-name}/
 ```
 
-Each user's skill library is fully isolated — skills you create are only visible to your account. The default skills shipped with EVA are copied into this directory on your first login and can be freely edited. Your edits are never overwritten by EVA updates.
+Each user's skill library is fully isolated — skills you create are only visible to your account. These are **your own** skills — ones you create, copy or upload. EVA's **default skills** are not stored here: they are read-only and are read from EVA's own install, so updates reach everyone. A default skill you want to change is **copied** into this folder first (see below).
 
 ---
 

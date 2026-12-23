@@ -4,12 +4,13 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { projectsApi } from '@/api/projects'
 import type { ProjectStatus, ArtifactType } from '@/api/projects'
 import { conversationsApi } from '@/api/conversations'
-import { useChatStore, apiMessageToUI } from '@/store/chatStore'
+import { useChatStore, apiMessagesToUI } from '@/store/chatStore'
 import { useSessionStore } from '@/store/sessionStore'
 import { useProjectSync } from '@/hooks/useProjectSync'
 import { extractErrorDetail, isUnreachableError } from '@/lib/errors'
 import ProjectCreateView from './ProjectCreateView'
 import { ProjectOverviewBody } from './ProjectOverviewBody'
+import { attachIfRunning } from '@/hooks/attachRunning'
 import ProjectConvList from './ProjectConvList'
 import ProjectAgentsTab from './ProjectAgentsTab'
 import ProjectDaemonsTab from './ProjectDaemonsTab'
@@ -17,6 +18,7 @@ import ProjectMCPTab from './ProjectMCPTab'
 import ProjectFilesTab from './ProjectFilesTab'
 import ProjectKnowledgeTab from './ProjectKnowledgeTab'
 import ProjectArtifactTab from './ProjectArtifactTab'
+import PolicyProposalsBanner from './PolicyProposalsBanner'
 import ProjectConvView from '@/components/chat/ProjectConvView'
 
 // ── Projects ──────────────────────────────────────────────────────────────────
@@ -42,7 +44,7 @@ export default function ProjectsBrowseCard() {
     setActiveConvInPlace(id)
     try {
       const { messages: msgs } = await conversationsApi.getMessages(id, { limit: 100 })
-      loadMessages(msgs.map(apiMessageToUI))
+      loadMessages(apiMessagesToUI(msgs))
     } catch (err) {
       // Section 95 — same gap as ChatTab.tsx's handleSelect, project-scoped
       // path. ProjectConvView.tsx renders messagesLoadError instead of its
@@ -56,6 +58,7 @@ export default function ProjectsBrowseCard() {
     }
     setProjectConvId(id, title)
     setLoadingConv(false)
+    void attachIfRunning(id)
   }
 
   const handleConvBack = () => {
@@ -99,25 +102,25 @@ export default function ProjectsBrowseCard() {
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4 px-6 select-none">
         <div
           className="w-16 h-16 rounded-2xl flex items-center justify-center mb-2"
-          style={{ background: 'rgba(0,212,160,0.1)', border: '1px solid rgba(0,212,160,0.25)', boxShadow: '0 0 32px rgba(0,212,160,0.1)' }}
+          style={{ background: 'color-mix(in srgb, var(--ok) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--ok) 25%, transparent)', boxShadow: 'none' }}
         >
-          <FolderOpen size={30} style={{ color: 'var(--success)' }} />
+          <FolderOpen size={30} style={{ color: 'var(--ok)' }} />
         </div>
         <div className="text-center">
-          <p className="font-semibold tracking-tight" style={{ fontSize: '1.75rem', color: 'var(--text-primary)', lineHeight: 1.15 }}>
+          <p className="font-semibold tracking-tight" style={{ fontSize: 'var(--fs-display)', color: 'var(--text)', lineHeight: 1.15 }}>
             Projects
           </p>
-          <p className="mt-2" style={{ fontSize: '0.9rem', color: 'var(--text-muted)', letterSpacing: '0.01em' }}>
+          <p className="mt-2" style={{ fontSize: 'var(--fs-md)', color: 'var(--text-3)', letterSpacing: '0.01em' }}>
             Organise work into projects
           </p>
         </div>
-        <p className="text-center max-w-xs" style={{ fontSize: '0.75rem', color: 'var(--text-dim)', lineHeight: 1.65, marginTop: '0.5rem' }}>
+        <p className="text-center max-w-xs" style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', lineHeight: 1.65, marginTop: '0.5rem' }}>
           Click a project in the sidebar to view its workspace — tasks, knowledge, policies, files, agents, and linked conversations.
         </p>
         <button
           onClick={() => setViewProject('__new__')}
           className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold transition-all"
-          style={{ background: 'var(--eva-primary-dim)', border: '1px solid var(--border-mid)', color: 'var(--eva-primary)' }}
+          style={{ background: 'var(--accent-bg)', border: '1px solid var(--border)', color: 'var(--accent)' }}
         >
           <Plus size={13} /> New Project
         </button>
@@ -126,12 +129,12 @@ export default function ProjectsBrowseCard() {
   }
 
   if (isLoading) return (
-    <div className="flex items-center justify-center h-full gap-2" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={16} className="animate-spin" /> Loading project…
+    <div className="flex items-center justify-center h-full gap-2" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={16} className="u-spin" /> Loading project…
     </div>
   )
   if (isError || !project) return (
-    <div className="flex items-center justify-center h-full gap-2" style={{ color: 'var(--danger)' }}>
+    <div className="flex items-center justify-center h-full gap-2" style={{ color: 'var(--bad)' }}>
       Failed to load project
     </div>
   )
@@ -141,7 +144,7 @@ export default function ProjectsBrowseCard() {
     <div className="workspace">
       {/* ── Project overview header — hidden when a conversation is drilled into ── */}
       {!projectConvId && <div style={{
-        background: 'var(--bg-base)',
+        background: 'var(--bg)',
         padding: '32px 36px',
         display: 'flex', flexDirection: 'column', gap: 22,
       }}>
@@ -151,38 +154,38 @@ export default function ProjectsBrowseCard() {
 
           {/* Folder icon */}
           <div style={{
-            width: 44, height: 44, borderRadius: 12, flexShrink: 0,
-            background: 'rgba(0,212,160,0.1)', border: '1px solid rgba(0,212,160,0.2)',
+            width: 44, height: 44, borderRadius: 'var(--r-surf)', flexShrink: 0,
+            background: 'color-mix(in srgb, var(--ok) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--ok) 20%, transparent)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           }}>
-            <FolderOpen size={20} style={{ color: 'var(--success)' }} />
+            <FolderOpen size={20} style={{ color: 'var(--ok)' }} />
           </div>
 
           {/* Name + status badge + description */}
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h1 style={{ fontSize: 22, fontWeight: 700, color: 'var(--text-primary)', margin: 0, lineHeight: 1.2 }}>
+              <h1 style={{ fontSize: 'var(--fs-xl)', fontWeight: 600, color: 'var(--text)', margin: 0, lineHeight: 1.2 }}>
                 {project.name}
               </h1>
               <span style={{
                 display: 'inline-flex', alignItems: 'center', gap: 5,
-                fontSize: 11, fontWeight: 600, padding: '3px 9px', borderRadius: 999,
-                background: project.status === 'active' ? 'rgba(0,212,160,0.12)'
-                          : project.status === 'paused' ? 'rgba(245,158,11,0.12)'
-                          : 'rgba(255,255,255,0.06)',
-                color:      project.status === 'active' ? 'var(--success)'
-                          : project.status === 'paused' ? 'var(--amber)'
-                          : 'var(--text-muted)',
+                fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '3px 9px', borderRadius: '999px',
+                background: project.status === 'active' ? 'color-mix(in srgb, var(--ok) 12%, transparent)'
+                          : project.status === 'paused' ? 'color-mix(in srgb, var(--warn) 12%, transparent)'
+                          : 'color-mix(in srgb, var(--text) 6%, transparent)',
+                color:      project.status === 'active' ? 'var(--ok)'
+                          : project.status === 'paused' ? 'var(--warn)'
+                          : 'var(--text-3)',
                 border: `1px solid ${
-                          project.status === 'active' ? 'rgba(0,212,160,0.25)'
-                          : project.status === 'paused' ? 'rgba(245,158,11,0.25)'
-                          : 'var(--border-dim)'}`,
+                          project.status === 'active' ? 'color-mix(in srgb, var(--ok) 25%, transparent)'
+                          : project.status === 'paused' ? 'color-mix(in srgb, var(--warn) 25%, transparent)'
+                          : 'var(--border)'}`,
               }}>
                 {project.status === 'active' ? '● Active' : project.status === 'paused' ? '⏸ Paused' : '◻ Archived'}
               </span>
             </div>
             {project.description && (
-              <p style={{ fontSize: 13, color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
+              <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)', margin: 0, lineHeight: 1.5 }}>
                 {project.description}
               </p>
             )}
@@ -191,25 +194,25 @@ export default function ProjectsBrowseCard() {
           {/* Right: action buttons + memory chip */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginTop: 2 }}>
             {project.status === 'active' && (
-              <button className="btn ghost" style={{ fontSize: 11, padding: '3px 10px' }}
+              <button className="btn ghost" style={{ fontSize: 'var(--fs-xs)', padding: '3px 10px' }}
                 disabled={projectSyncing} title={syncError ?? 'Re-run this project\'s sync daemon now'}
                 onClick={() => syncProject()}>
-                <RefreshCw size={10} className={projectSyncing ? 'animate-spin' : ''} /> {projectSyncing ? 'Syncing…' : 'Sync'}
+                <RefreshCw size={10} className={projectSyncing ? 'u-spin' : ''} /> {projectSyncing ? 'Syncing…' : 'Sync'}
               </button>
             )}
             {project.status === 'active' && (
-              <button className="btn ghost" style={{ fontSize: 11, padding: '3px 10px' }}
+              <button className="btn ghost" style={{ fontSize: 'var(--fs-xs)', padding: '3px 10px' }}
                 disabled={settingStatus} onClick={() => setProjectStatus('paused')}>
                 <Pause size={10} /> Pause
               </button>
             )}
             {project.status === 'paused' && (
               <>
-                <button className="btn primary" style={{ fontSize: 11, padding: '3px 10px' }}
+                <button className="btn primary" style={{ fontSize: 'var(--fs-xs)', padding: '3px 10px' }}
                   disabled={settingStatus} onClick={() => setProjectStatus('active')}>
                   <Play size={10} /> Resume
                 </button>
-                <button className="btn ghost" style={{ fontSize: 11, padding: '3px 10px', color: 'var(--text-muted)' }}
+                <button className="btn ghost" style={{ fontSize: 'var(--fs-xs)', padding: '3px 10px', color: 'var(--text-3)' }}
                   disabled={settingStatus} onClick={() => setProjectStatus('archived')}>
                   <Archive size={10} /> Archive
                 </button>
@@ -226,10 +229,10 @@ export default function ProjectsBrowseCard() {
               return (
                 <span title={tipText} style={{
                   display: 'inline-flex', alignItems: 'center', gap: 4,
-                  fontSize: 9, fontWeight: 600, padding: '2px 7px', borderRadius: 4,
-                  background: memOn ? 'rgba(124,108,243,0.1)' : 'rgba(255,255,255,0.04)',
-                  border: `1px solid ${memOn ? 'rgba(124,108,243,0.25)' : 'var(--border-dim)'}`,
-                  color: memOn ? 'var(--neural)' : 'var(--text-muted)', cursor: 'default',
+                  fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '2px 7px', borderRadius: 4,
+                  background: memOn ? 'color-mix(in srgb, var(--neural) 10%, transparent)' : 'color-mix(in srgb, var(--text) 4%, transparent)',
+                  border: `1px solid ${memOn ? 'color-mix(in srgb, var(--neural) 25%, transparent)' : 'var(--border)'}`,
+                  color: memOn ? 'var(--neural)' : 'var(--text-3)', cursor: 'default',
                 }}>
                   Memory: {memOn ? 'Accumulating' : agentMemEnabled ? 'Paused' : 'Disabled'}
                 </span>
@@ -238,7 +241,7 @@ export default function ProjectsBrowseCard() {
             {/* Back-to-conversations chip */}
             {projectConvId && (
               <button onClick={handleConvBack} className="chip"
-                style={{ fontSize: 11, cursor: 'pointer' }} title="Back to conversations list">
+                style={{ fontSize: 'var(--fs-xs)', cursor: 'pointer' }} title="Back to conversations list">
                 <MessageSquare size={9} /> Conversations <X size={9} />
               </button>
             )}
@@ -246,6 +249,9 @@ export default function ProjectsBrowseCard() {
         </div>
 
       </div>}{/* ── end header ── */}
+
+      {/* S-17 — changes to the project's rules that wait for the user's decision */}
+      {!projectConvId && <PolicyProposalsBanner projectId={project.id} />}
 
       {/* Tab content — shown when no conversation is drilled into */}
       {!projectConvId && (
@@ -282,8 +288,8 @@ export default function ProjectsBrowseCard() {
       {/* Conversation drill-in */}
       {projectConvId && (
         loadingConv ? (
-          <div className="flex items-center justify-center flex-1 gap-2" style={{ color: 'var(--text-muted)' }}>
-            <Loader2 size={14} className="animate-spin" /> Loading conversation…
+          <div className="flex items-center justify-center flex-1 gap-2" style={{ color: 'var(--text-3)' }}>
+            <Loader2 size={14} className="u-spin" /> Loading conversation…
           </div>
         ) : (
           <ProjectConvView onBack={handleConvBack} />

@@ -76,21 +76,24 @@ from typing import Any, AsyncGenerator, Callable, Dict, List, NamedTuple, Option
 from uuid import uuid4
 
 from core.stream_buffer import BufferedStream
+from core.progress import user_stops as _user_stops
+from prompts import user_stops as _user_stops_prompts
 from core.execution.gate_markers import (
     GATE_KIND_PLAN_APPROVAL, delete_gate_marker, write_gate_marker,
 )
 from core.execution.models import ConversationExecution, ExecutionStatus
 from core.execution.redis_registry import redis_execution_registry
 from core.execution.state_machine import ExecutionStateMachine
+from core.execution.transitions import ended_before_start
 from core.execution.planner import (
     planner_engine,
     validate_plan_shape,
     PlanValidationError,
 )
-from core.execution.verifier import verifier_engine
+from core.execution.verifier import VerificationResult, verifier_engine
 from core.execution.plan_verifier import plan_verifier_engine
 from core.types import (
-    TextChunk, ErrorChunk, UsageChunk, StepProgressChunk, ToolCallChunk, ToolResultChunk,
+    TextChunk, ErrorChunk, UsageChunk, StepProgressChunk, ToolCallChunk, ToolResultChunk, TasksChunk,
 )
 from core.execution.step_record import (
     StepRecord, StepToolLedger, active_tool_names, build_active_tools_line,
@@ -111,6 +114,7 @@ from config.settings import (
     PLAN_REVISION_MAX_ROUNDS,
     PEV_PLAN_VERIFIER_TRAIL_MAX_CHARS,
     PEV_LOOKAHEAD_MAX_SKIP,
+    PEV_MAX_CONSECUTIVE_STEP_ERRORS,
     get_user_session,
 )
 from core.db.session import AsyncSessionLocal
@@ -122,6 +126,9 @@ logger = logging.getLogger(__name__)
 _PLAN_APPROVAL_TIMEOUT   = PLAN_APPROVAL_TIMEOUT_SECONDS
 _PLAN_APPROVAL_HEARTBEAT = PLAN_APPROVAL_HEARTBEAT_SECONDS
 _MAX_REPLAN_ATTEMPTS     = MAX_REPLAN_ATTEMPTS
+
+# Model-call errors that no later step can get past: the key or account is refused, or the model does not exist.
+_PLAN_ENDING_ERRORS = frozenset({"auth", "invalid_model"})
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +180,7 @@ def _build_step_messages(
     step_number: Optional[int] = None,
     active_tools_line: str = "",
     is_last_step: bool = False,
+    user_stops_block: str = "",
 ) -> List[Dict[str, Any]]:
     """
     Build the message list the AgentEngine should use when executing a step.
@@ -192,6 +200,8 @@ def _build_step_messages(
     one's, plus the closing verifier's message on a non-"success" verdict).
     """
     prior = f"{prior_steps_block}\n\n" if prior_steps_block else ""
+    if user_stops_block:          # what the user stopped, and that it is not to be done again (core/progress/user_stops.py)
+        prior += f"{user_stops_block}\n\n"
     if active_tools_line:
         prior += f"{active_tools_line}\n\n"
     if is_last_step:
@@ -217,6 +227,12 @@ def _build_step_messages(
         f"{closing_instruction}"
     )
     return list(base_messages) + [{"role": "user", "content": step_instruction}]
+
+
+def _stops_kwarg(execution, audience: str) -> Dict[str, str]:
+    """{"user_stops_block": ...} for a prompt when the user has stopped something in this run, else nothing."""
+    text = _user_stops_prompts.block(_user_stops.of(execution), audience)
+    return {"user_stops_block": text} if text else {}
 
 
 def _plan_steps_payload(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -359,7 +375,17 @@ async def _gate_plan_approval(
 
     # Push SSE event so client can show an approval UI.
     await _push_plan_approval_event(execution_id, plan, plan_token)
+    from core.record.context import record_event  # noqa: PLC0415  (TR-07, shadow mode)
+    await record_event(execution, "plan", {"event": "proposed", "plan": plan})
+    # The app-wide feed too (/events/stream): a user on another screen has no stream of this chat open.
+    from core.execution.gate_wait import wait_for_decision  # noqa: PLC0415
+    from core.tools.approval import _publish_gate_event  # noqa: PLC0415
+    await _publish_gate_event(
+        execution, "execution.awaiting_plan_approval", summary="A plan is waiting for your approval.",
+        plan_approval_token=plan_token, expires_at=int(time.time() + timeout_seconds),
+    )
 
+    cancelled     = False
     timed_out     = False
     decision      = "reject"
     modified_plan = None
@@ -370,11 +396,10 @@ async def _gate_plan_approval(
     )
 
     try:
-        result = await client.blpop(
-            _plan_decision_key(plan_token),
-            timeout=timeout_seconds,
-        )
-        if result is None:
+        result, cancelled = await wait_for_decision(execution, client, _plan_decision_key(plan_token), timeout_seconds)
+        if cancelled:
+            pass                                        # stays "reject": the run ends as a rejected plan does
+        elif result is None:
             timed_out = True
         else:
             raw_value = result[1] if isinstance(result, (list, tuple)) else result
@@ -426,11 +451,24 @@ async def _gate_plan_approval(
         decision = "reject"
         modified_plan = None
         reject_reason = None
+        from core.execution.gate_wait import note_approval_timeout  # noqa: PLC0415
+        await note_approval_timeout(execution, "plan")
         logger.warning(
             "[PEV] Plan approval timed out",
             extra={"execution_id": execution_id, "timeout_seconds": timeout_seconds},
         )
 
+    await record_event(execution, "plan", {
+        "event": "decided", "decision": decision, "plan": modified_plan, "reason": reject_reason,
+        "timed_out": timed_out, "cancelled": cancelled,
+    })
+    outcome = "cancelled" if cancelled else "timed_out" if timed_out else {"approve": "approved", "edit": "edited"}.get(decision, "rejected")
+    await _publish_gate_event(
+        execution, "execution.plan_approval_resolved",
+        summary={"approved": "The plan was approved.", "edited": "The plan was edited and approved.", "rejected": "The plan was rejected.",
+                 "timed_out": "The plan was not approved in time.", "cancelled": "The run was stopped while its plan waited."}[outcome],
+        plan_approval_token=plan_token, decision=outcome,
+    )
     return PlanApprovalResult(decision=decision, plan=modified_plan, reason=reject_reason)
 
 
@@ -500,7 +538,7 @@ async def resolve_plan_approval(
 # Composite stream generator
 # ---------------------------------------------------------------------------
 
-async def _pev_stream(
+async def _pev_stream_inner(
     *,
     execution: ConversationExecution,
     agent,
@@ -629,7 +667,7 @@ async def _pev_stream(
                     )
                     continue
 
-                # No reason given, or revision rounds exhausted -- cancel,
+                # No reason given, revision rounds exhausted, or the run was stopped -- cancel,
                 # identical to the pre-Phase-2 behaviour.
                 # Signal the outer run_pev_execution() loop to transition → CANCELLED
                 # (from AWAITING_PLAN_APPROVAL) rather than → COMPLETED.
@@ -743,6 +781,10 @@ async def _pev_stream(
         execution.status = ExecutionStatus.RUNNING
         await redis_execution_registry.mark_execution_running(execution_id)
 
+    # TR-07: the plan that is about to be carried out goes on the record, whether or not the user was asked to approve
+    # it (an edit at the gate is what is recorded). The model reads it back on later turns (core/record/history.py).
+    await _record_executing_plan(execution, plan)
+
     # ------------------------------------------------------------------
     # Phase 2 + 3: EXECUTE each step, then VERIFY (with adaptive replanning)
     # ------------------------------------------------------------------
@@ -768,6 +810,7 @@ async def _pev_stream(
     # never returns an empty plan (planner._ensure_executable_plan), this is the
     # backstop for any other path that reaches the loop with nothing to run.
     step_output = ""
+    errored_steps_in_a_row = 0      # failed steps whose model call ended in an error
 
     step_idx = 0
     while step_idx < len(steps):
@@ -823,6 +866,12 @@ async def _pev_stream(
                 status="executing",
             )
 
+        # What an approval prompt during this step says the call is for, when the tool gives no reason of its own (2026-12-07)
+        try:
+            execution.current_step_title = step.get("title") or None
+        except Exception:  # noqa: BLE001
+            pass
+
         # Build focused messages for this step
         # A-16: the same block is reused for the verifier below, so it and the
         # step's own execution prompt never disagree about what earlier steps did.
@@ -835,6 +884,7 @@ async def _pev_stream(
                 _baseline_active_tools,
             ),
             is_last_step=is_last_step,
+            **_stops_kwarg(execution, "step"),
         )
 
         # --- Run AgentEngine for this step ---
@@ -844,6 +894,7 @@ async def _pev_stream(
         step_ledger = StepToolLedger()
 
         step_exception_detail: Optional[str] = None
+        step_error: Optional[ErrorChunk] = None      # the model call of this step ended in an error
 
         try:
             async for chunk in agent.call(step_messages, stream=True):
@@ -876,6 +927,8 @@ async def _pev_stream(
                     step_ledger.add_call(chunk.tool_name, chunk.arguments, chunk.call_id)
                 elif isinstance(chunk, ToolResultChunk):
                     step_ledger.add_result(chunk.tool_name, chunk.result, chunk.call_id)
+                elif isinstance(chunk, ErrorChunk) and chunk.error_type != "cancelled":
+                    step_error = chunk
 
                 yield chunk
 
@@ -940,6 +993,16 @@ async def _pev_stream(
             # One choke point, not two.
             return
 
+        # A step whose model call failed: the verifier and the later steps are told why. The note is kept out of
+        # step_output, which can become the answer the user reads.
+        step_report = step_output
+        if step_error is None:
+            errored_steps_in_a_row = 0
+        else:
+            error_text = (step_error.message or step_error.error_type or "the model call failed")[:500]
+            step_exception_detail = f"Step ended with an error: {error_text}"
+            step_report = f"[This step ended with an error before it finished: {error_text}]\n\n{step_output}".strip()
+
         # ------------------------------------------------------------------
         # Phase 3 (per-step): VERIFYING
         # ------------------------------------------------------------------
@@ -967,20 +1030,29 @@ async def _pev_stream(
 
         verification = await verifier_engine.verify(
             step=step,
-            execution_output=step_output,
+            execution_output=step_report,
             user_id=user_id,
             tool_activity=step_ledger.render(),
             prior_steps_block=prior_steps_block,
             remaining_steps=lookahead_candidates or None,
+            **_stops_kwarg(execution, "verifier"),
         )
 
         # is_last_step computed once near the top of this iteration (A-19/A-20).
+
+        # A broken verifier is no evidence against a step -- but a step that ended in an error is not
+        # "completed" just because nothing could check it.
+        if step_error is not None and verification.infra_error:
+            verification = VerificationResult(
+                passed=False, summary="The step ended with an error and could not be verified.",
+                issues=step_exception_detail,
+            )
 
         # A-14: remember what this step did for the steps after it.
         step_records.append(make_record(
             step,
             number=step_idx + 1,
-            output_text=step_output,
+            output_text=step_report,
             ledger=step_ledger,
             verdict=(
                 "unverified" if verification.infra_error
@@ -1046,6 +1118,62 @@ async def _pev_stream(
             verification_summary=verification.summary,
             verification_issues=verification.issues,
         )
+
+        # ------------------------------------------------------------------
+        # The plan ends on a model error when going on cannot help: the key or model is refused, too many failed
+        # steps in a row ended in errors, or the last step failed with nothing to show.
+        # ------------------------------------------------------------------
+        if step_error is not None and not verification.passed:
+            errored_steps_in_a_row += 1
+            if (
+                step_error.error_type in _PLAN_ENDING_ERRORS
+                or errored_steps_in_a_row >= PEV_MAX_CONSECUTIVE_STEP_ERRORS
+                or (is_last_step and not step_output.strip())
+            ):
+                reason = f"The plan stopped: {(step_error.message or step_error.error_type or 'the model call failed')[:500]}"
+                not_run = range(step_idx + 1, len(steps))
+                for i in not_run:
+                    steps[i]["status"] = "skipped"
+                    steps[i]["result_summary"] = "Not run: the plan stopped after a model error."
+                logger.warning(
+                    "[PEV] Plan stopped on a model error",
+                    extra={
+                        "execution_id": execution_id, "step_index": step_idx,
+                        "error_type": step_error.error_type, "errored_steps_in_a_row": errored_steps_in_a_row,
+                    },
+                )
+                # Written before the yields -- see B-099 above.
+                async with AsyncSessionLocal() as db:
+                    await PlanRepo.update_steps(
+                        db, execution_id=execution_id, steps=steps,
+                        current_step_index=len(steps), status="failed",
+                    )
+                    await PlanRepo.update_goal_verification(
+                        db, execution_id=execution_id, goal_verdict="not_successful",
+                        goal_verification_message=reason, goal_criteria_results=None,
+                    )
+                for i in not_run:
+                    yield StepProgressChunk(
+                        step_index=i, total_steps=len(steps), step_title=steps[i]["title"],
+                        step_status="skipped", goal=plan.get("goal", ""),
+                        verification_summary=steps[i]["result_summary"],
+                    )
+                yield StepProgressChunk(
+                    total_steps=len(steps), step_status="plan_complete", goal=plan.get("goal", ""),
+                    steps_completed=sum(1 for s in steps if s.get("status") == "completed"),
+                    steps_failed=sum(
+                        1 for i, s in enumerate(steps)
+                        if s.get("status") == "failed" and i not in superseded_failed_indices
+                    ),
+                    steps_skipped=sum(1 for s in steps if s.get("status") == "skipped"),
+                    replan_count=replanned_count,
+                    goal_verdict="not_successful", goal_verification_message=reason,
+                )
+                # No final_answer_override: with no text at all the run is FAILED with this error
+                # (run_pev_execution), and no further model call is made.
+                return
+        else:
+            errored_steps_in_a_row = 0
 
         # Defaults; the look-ahead skip below is the only thing that ever
         # changes next_step_idx away from a plain +1 advance.
@@ -1136,6 +1264,7 @@ async def _pev_stream(
                     continue
 
                 replanned_count += 1
+                execution.plan_replans = replanned_count      # the closing plan record carries the count the live view showed
                 # A-08 item 4: this step's "failed" status is about to be
                 # patched over by a replan -- exclude it from the final
                 # plan-level failure tally below (it stays "failed" in the
@@ -1143,6 +1272,7 @@ async def _pev_stream(
                 # read as an unresolved overall-plan failure once the replan
                 # actually carries the goal forward).
                 superseded_failed_indices.add(step_idx)
+                execution.plan_replaced_steps = sorted(superseded_failed_indices)
 
                 # --- StepProgressChunk: replanning started ---
                 yield StepProgressChunk(
@@ -1164,6 +1294,7 @@ async def _pev_stream(
                     failed_step=steps[step_idx],
                     remaining_steps=original_remaining,
                     user_id=user_id,
+                    **_stops_kwarg(execution, "replan"),
                 )
 
                 # Replace the failed step + all remaining steps with the new plan
@@ -1262,13 +1393,14 @@ async def _pev_stream(
     # (A-22: not quite -- a plan with no steps never enters the loop; step_output is
     # now initialised to "" before it, and the planner no longer returns empty plans.)
     success_criteria = plan.get("success_criteria") or [plan.get("goal", "")]
-    full_step_trail = build_prior_steps_block(step_records, max_chars=PEV_PLAN_VERIFIER_TRAIL_MAX_CHARS)
+    full_step_trail = build_prior_steps_block(step_records, max_chars=PEV_PLAN_VERIFIER_TRAIL_MAX_CHARS, with_results=True)  # A-20 option B
     plan_verification = await plan_verifier_engine.verify_plan(
         goal=plan.get("goal", ""),
         success_criteria=success_criteria,
         step_record_trail=full_step_trail,
         draft_closing_summary=step_output,
         user_id=user_id,
+        **_stops_kwarg(execution, "plan_verifier"),
     )
     final_answer_text = step_output
     if plan_verification.verdict != "success" and plan_verification.message:
@@ -1331,6 +1463,87 @@ async def _pev_stream(
 # Public entry-point: run_pev_execution
 # ---------------------------------------------------------------------------
 
+_RECORD_STEP_FIELDS = ("index", "title", "description", "tool_hint", "status", "result_summary", "verified", "verification_notes")
+
+
+def _plan_for_record(goal, success_criteria, steps, replaced=()) -> Dict[str, Any]:
+    """The plan as the record keeps it. ``replaced``: positions of steps that failed and were then replaced by a revised plan."""
+    out_steps = []
+    for position, s in enumerate(steps or []):
+        step = {k: s.get(k) for k in _RECORD_STEP_FIELDS if s.get(k) is not None}
+        if position in replaced:
+            step["replaced"] = True
+        out_steps.append(step)
+    return {"goal": goal, "success_criteria": success_criteria, "steps": out_steps}
+
+
+async def _record_executing_plan(execution, plan: Dict[str, Any]) -> None:
+    """The plan that starts running now (best effort: the plan table already holds it)."""
+    from core.record.context import record_event  # noqa: PLC0415
+    await record_event(execution, "plan", {
+        "event": "executing", **_plan_for_record(plan.get("goal"), plan.get("success_criteria"), plan.get("steps")),
+    })
+
+
+async def _record_final_plan(execution) -> None:
+    """The plan as it ended, read from the plan table (the authority for step statuses). Best effort, never raises."""
+    try:
+        async with AsyncSessionLocal() as db:
+            row = await PlanRepo.get_by_execution(db, execution.execution_id)
+        if row is None:
+            return
+        from core.record.context import record_event  # noqa: PLC0415
+        replaced = getattr(execution, "plan_replaced_steps", None)
+        await record_event(execution, "plan", {
+            "event": "final", "status": row.status, "replans": int(getattr(execution, "plan_replans", 0) or 0),
+            # A-20: the independent check of the finished plan (None when it did not run), so a reload shows what the live view did
+            "goal_verdict": getattr(row, "goal_verdict", None),
+            "goal_verification_message": getattr(row, "goal_verification_message", None),
+            "goal_criteria_results": getattr(row, "goal_criteria_results", None),
+            **_plan_for_record(row.goal, row.success_criteria, row.steps,
+                               replaced=set(replaced) if isinstance(replaced, (list, tuple, set)) else ()),
+        })
+    except Exception:
+        logger.debug("Could not record the final plan", exc_info=True)
+
+
+async def _pev_stream(
+    *,
+    execution: ConversationExecution,
+    agent,
+    base_messages: List[Dict[str, Any]],
+    user_id: str,
+    require_plan_approval: bool,
+    lookahead_skip_enabled: bool = True,
+) -> AsyncGenerator[Any, None]:
+    """
+    The plan-and-execute stream (``_pev_stream_inner``) plus the closing plan record: however the run ends (completed,
+    failed, cancelled, rejected), the plan with each step's final status is written to the conversation record.
+    """
+    from core.progress.tasks import PlanTaskTracker  # noqa: PLC0415  (T-04: the plan's steps are the run's checklist)
+    tracker = PlanTaskTracker()
+    try:
+        async for chunk in _pev_stream_inner(
+            execution=execution, agent=agent, base_messages=base_messages, user_id=user_id,
+            require_plan_approval=require_plan_approval, lookahead_skip_enabled=lookahead_skip_enabled,
+        ):
+            yield chunk
+            if isinstance(chunk, StepProgressChunk):
+                try:
+                    tasks = tracker.feed(chunk)
+                except Exception:  # noqa: BLE001 -- the checklist is a display; it never stops a plan
+                    logger.debug("Plan checklist could not follow a step event", exc_info=True)
+                    tasks = None
+                if tasks is not None:
+                    yield TasksChunk(agent="orchestrator", tasks=tasks, source="plan",
+                                     final=chunk.step_status in ("plan_complete", "cancelled"))
+    finally:
+        await _record_final_plan(execution)
+        from core.progress.tasks import finish_run as _finish_tasks, record_list as _record_list  # noqa: PLC0415  (T-04)
+        await _record_list(execution, "orchestrator", None, tracker.finish() or tracker.items, source="plan")
+        await _finish_tasks(execution)
+
+
 async def run_pev_execution(
     *,
     execution: ConversationExecution,
@@ -1387,6 +1600,14 @@ async def run_pev_execution(
         },
     )
 
+    # A cancel that arrived before this first move has already ended the run: nothing to start (core/execution/transitions.py).
+    if ended_before_start(execution):
+        logger.info(
+            "[PEV] Execution was cancelled before it started — nothing to run",
+            extra={"execution_id": execution.execution_id, "status": getattr(execution.status, "value", execution.status)},
+        )
+        return
+
     # ------------------------------------------------------------------
     # Transition → PLANNING
     # ------------------------------------------------------------------
@@ -1402,6 +1623,7 @@ async def run_pev_execution(
             execution_id=execution.execution_id,
             conversation_id=execution.conversation_id,
             user_id=execution.user_id,
+            fingerprint=getattr(execution, "run_fingerprint", None),   # P-07
         )
     )
 
@@ -1416,6 +1638,9 @@ async def run_pev_execution(
 
     from core.broker import local_broker as _broker
     shadow = _broker.get_shadow_buffer(execution.execution_id)
+    # Expose the stream to tool instances, as core/execution/runner.py does (G-003): without it a subagent started from a plan step
+    # (delegate_to_agent, parallel_delegate) had no stream to push its `subagent` events and its checklist to, and they were dropped.
+    execution.shadow = shadow
     last_heartbeat     = time.monotonic()
     last_cancel_check  = time.monotonic()
     _CANCEL_CHECK_SECS = 2
@@ -1459,6 +1684,13 @@ async def run_pev_execution(
             transition(ExecutionStatus.CANCELLED)
             execution.completed_at = time.time()
 
+            # Close the plan stream here. Left to the garbage collector, its closing records (the plan and its checklist)
+            # could be written after the run was finalized and cut from the record (core/record/stopped.py).
+            try:
+                await raw_stream.aclose()
+            except Exception:  # noqa: BLE001 -- closing must not stop the cancel
+                logger.warning("[PEV] Could not close the plan stream", exc_info=True)
+
             # V6.15.3: recover partial usage before buffered.clear() wipes it
             # -- see the matching comment in core/execution/runner.py's
             # cancellation branch for the full rationale. Persisted to the
@@ -1483,14 +1715,15 @@ async def run_pev_execution(
 
             buffered.clear()
             await shadow.clear()
+            from core.execution.gate_wait import cancel_reason_of  # noqa: PLC0415
             await redis_execution_registry.mark_execution_cancelled(
-                execution.execution_id, reason="user"
+                execution.execution_id, reason=cancel_reason_of(execution)
             )
             event_bus.publish(
                 ExecutionCancelled(
                     execution_id=execution.execution_id,
                     duration_ms=int((time.monotonic() - start_monotonic) * 1000),
-                    cancel_reason="user",
+                    cancel_reason=cancel_reason_of(execution),
                 )
             )
 
@@ -1597,6 +1830,10 @@ async def run_pev_execution(
         # a generic "I wasn't able to generate a response" message. Same rule here:
         # an error and no text at all means the run produced nothing but the error.
         final_error = final.get("error")
+        if final_error:
+            from core.record.context import record_error  # noqa: PLC0415  (a reload shows what the live view showed)
+            await record_error(execution, final_error.get("message") or "Execution ended in an unrecoverable error.",
+                               error_type=final_error.get("error_type"), provider=final_error.get("provider"))
         if final_error and not (final.get("text") or "").strip():
             error_message = final_error.get("message") or "Execution ended in an unrecoverable error."
             logger.warning(
@@ -1622,6 +1859,7 @@ async def run_pev_execution(
                     error_type=final_error.get("error_type") or "unknown",
                     error_message=error_message,
                     project_id=execution.parent_project_id,
+                    user_id=execution.user_id,
                 )
             )
             try:
@@ -1646,6 +1884,7 @@ async def run_pev_execution(
                 execution_id=execution.execution_id,
                 duration_ms=int((time.monotonic() - start_monotonic) * 1000),
                 project_id=execution.parent_project_id,
+                user_id=execution.user_id,
             )
         )
 
@@ -1679,6 +1918,8 @@ async def run_pev_execution(
         transition(ExecutionStatus.FAILED)
         execution.error = {"message": str(exc)}
         execution.completed_at = time.time()
+        from core.record.context import record_error  # noqa: PLC0415
+        await record_error(execution, str(exc)[:500], error_type=type(exc).__name__)
         if execution.buffer:
             execution.buffer.clear()
         await shadow.clear()
@@ -1692,5 +1933,6 @@ async def run_pev_execution(
                 error_type=type(exc).__name__,
                 error_message=str(exc),
                 project_id=execution.parent_project_id,
+                user_id=execution.user_id,
             )
         )

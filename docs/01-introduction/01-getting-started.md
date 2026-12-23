@@ -4,19 +4,39 @@ You have EVA installed and you are logged in. This guide walks you through the f
 
 > **Supported platform:** EVA is built and tested for **Windows 10 and 11 (64-bit)**. Other platforms aren't supported yet.
 
+New to the layout? [Finding Your Way Around](04-finding-your-way-around.md) is a one-page tour of the sidebar, the top bar and the panels.
+
 ---
 
-## 1. Session settings
+## Opening Settings
 
-Session settings control how EVA behaves across every conversation. Start here so EVA is configured the way you want it before you add providers and start chatting.
+Everything in this guide is in **Settings**. Click your name at the bottom of the sidebar (the **account menu**) and choose **Settings**. A window opens with a list of pages on the left and a **Search settings** box above it:
 
-Click the **Settings icon** (the sliders/gear icon) in the left NavRail. A panel opens on the right side of the screen with two sections: **Behaviour** and **Tools**.
+| Page | What it covers |
+|------|---------------|
+| **Account** | Your name, password, language, location and time zone |
+| **Usage and cost** | Tokens and spend |
+| **Appearance** | Theme, accent colour, density and text size |
+| **Models and providers** | Which providers are ready, your default model, the fallback chain |
+| **API keys** | Provider keys and the local Ollama address |
+| **Behaviour** | How EVA plans, uses skills and reasons |
+| **Permissions and safety** | When EVA asks first, how far it may go, what it must never touch |
+| **Memory** | What EVA remembers between chats |
+| **About** | Version, release notes, documentation, and in the Windows app a **Start EVA when I sign in** switch |
+
+Settings **save automatically** — there is no Save button. A small *Saving…* / *Saved* note at the top of a page shows what is happening. Most settings on the Behaviour, Permissions and Memory pages are marked **New chats**: they set the default for chats you start from then on. The **modes button** beside the message box changes them for the conversation you are in.
+
+---
+
+## 1. Behaviour and permissions
+
+Start here so EVA works the way you want before you add providers and start chatting.
 
 ### Behaviour
 
-The Behaviour section has six cards. Each saves automatically when you change it — there is no save button.
+**Settings → Behaviour** sets how EVA approaches your messages.
 
-**Agent Mode**
+**Agent mode**
 Controls how EVA approaches your messages.
 
 | Option | When to use |
@@ -27,7 +47,7 @@ Controls how EVA approaches your messages.
 
 Leave this on **Auto** if you are unsure — EVA makes good decisions about which mode to use.
 
-**Skill Mode**
+**Skill mode**
 Whether EVA is aware of your skill library during executions.
 
 | Option | Behaviour |
@@ -36,19 +56,31 @@ Whether EVA is aware of your skill library during executions.
 | **On** | Skills always loaded |
 | **Off** | Skills ignored entirely |
 
-**Tool Approval**
-How cautious EVA is before taking actions on your machine.
+**Reasoning level** — how much EVA thinks before answering. The control adapts to what the selected model supports: a level picker (Off / Minimal / Low / Medium / High / Xhigh) when the model supports several depths; an on/off switch when only that is meaningful; hidden entirely when the model has no reasoning capability. Some of the newest Claude models always reason and cannot be turned off — those show the picker without an Off option. The level is snapped to the nearest one the model supports if you switch to a model with a smaller range.
+
+**Plan approval** — pause multi-step tasks so you can review, edit or reject the plan before EVA runs it. Off by default. See [Approvals](../02-conversations/04-approvals.md#plan-approval).
+
+**Skip completed steps** — in multi-step tasks, skip a later step when an earlier one already did its work. On by default. See [Plan-Execute-Verify](../04-plan-execute-verify/01-what-is-pev.md).
+
+**Step extensions** — how many times you can grant EVA more steps when it reaches its step limit (0 means EVA stops at the limit and gives its best answer).
+
+**When a task reaches its step limit** — *Ask me* (the default) or *Keep going*. With Keep going, EVA passes the limit without asking, up to a safety ceiling of 300 tool calls per task. See [Approvals](../02-conversations/04-approvals.md#when-eva-reaches-its-step-limit).
+
+### Permissions and safety
+
+**Settings → Permissions and safety** decides when EVA asks before acting. The two controls to know first:
+
+**Tool approval**
 
 | Option | Behaviour |
 |--------|-----------|
-| **Auto** | EVA runs safe read-only tools without asking; pauses for write/delete actions |
-| **Ask** | EVA asks before every single tool call |
-| **Trust** | EVA runs all tools without pausing |
+| **Auto** *(default)* | EVA doesn't ask before ordinary tool calls. It still asks about risky actions, protected files and changes outside your workspace |
+| **Ask** | EVA asks before every tool call that changes something |
+| **Trust** | EVA asks the first time it wants to change something in a conversation, then runs further ordinary calls in that conversation without asking |
 
 Start with **Auto**. Move to **Ask** if you want more oversight while you are learning what EVA can do.
 
-**Allowed Authority**
-Sets the maximum permission level for tools EVA can call.
+**Allowed authority**
 
 | Option | What EVA can do |
 |--------|----------------|
@@ -58,25 +90,20 @@ Sets the maximum permission level for tools EVA can call.
 
 Start with **Mutating**. Raise to **All** only when you explicitly need EVA to delete or overwrite things.
 
-**Memory**
-Two toggles in one card:
-- *Chat memory* — EVA references your conversation history to personalise responses over time
-- *Agent memory* — EVA maintains and reads its personal fact store about you
+Also on this page: **Ask before risky actions**, **Protected files**, **Shell safety**, **PII redaction** and what happens to files **when you delete a conversation**. They are all explained on the [Approvals](../02-conversations/04-approvals.md) page; the defaults are sensible. PII redaction replaces emails, phone numbers, card numbers and similar in your messages with placeholders before they're stored or sent to a model. It is off by default — see [Privacy & Security](../16-appendix/02-privacy-and-security.md#redacting-personal-information).
 
-Both are recommended on for the best experience.
+### Memory
 
-**Output & Safety**
-Controls for how deep EVA thinks and how carefully it works:
-- *Reasoning* — sets the reasoning depth for supported models. The control adapts to what the selected model actually supports: a level picker (Off / Minimal / Low / Medium / High / Xhigh) when the model supports multiple depths; a binary toggle when only on/off is meaningful; hidden entirely when the model has no reasoning capability. Some of the newest Claude models (Fable 5, Mythos 5) always reason and cannot be turned off — those show the picker without an Off option. The level is snapped to the nearest one the model supports if you switch to a model with a smaller range.
-- *Shell safety* — when on, shell commands run in read-only mode by default
-- *Plan approval* — pause multi-step tasks so you can review, edit or reject the plan before EVA runs it. See [Approvals](../02-conversations/04-approvals.md#plan-approval)
-- *PII redaction* — replace emails, phone numbers, card numbers and similar in your messages with placeholders before they're stored or sent to a model. Off by default. See [Privacy & Security](../16-appendix/02-privacy-and-security.md#redacting-personal-information)
-- *Skip completed steps* — in multi-step tasks, skip a later step when an earlier one already did its work. On by default. See [Plan-Execute-Verify](../04-plan-execute-verify/01-what-is-pev.md)
-- *Step extensions* — how many times you can grant EVA more steps when it reaches its step limit (0 turns the prompt off)
+**Settings → Memory** has two switches, both recommended on for the best experience:
+
+- **Chat memory** — EVA remembers facts about you across conversations.
+- **Agent memory** — EVA keeps notes on what it learns while working, for the project the chat belongs to.
+
+A third section, **Rewind**, chooses what a rewind does with facts EVA learned in the turns you rewind.
 
 ### Tools
 
-The Tools section shows all available tools in three groups: **Default**, **Custom**, and **MCP**. Use the search bar to find specific tools. Toggle any tool off to hide it from EVA entirely — a hidden tool is invisible to the model, not just restricted.
+Which tools EVA can use is under **Capabilities → Tools** (account menu → **Capabilities**). The list has three groups — **Default**, **Custom** and **MCP** — and a search bar. Built-in tools are always on — limit them with **Allowed authority** — while custom and MCP tools can each be switched **Allowed** or **Disabled**. A disabled tool is invisible to the model, not just restricted.
 
 ---
 
@@ -86,13 +113,12 @@ EVA needs at least one AI provider key to function. Keys are stored in Windows C
 
 **To add a key:**
 
-1. Click the **user pill** at the bottom-left of the workspace panel (your username)
-2. The profile modal opens. Click the **Account** tab
-3. Under *Provider Keys*, select a provider from the dropdown
-4. Paste your API key into the key field. Click **Save Key**
-5. EVA validates the key against the provider's live API and shows a green "Validated" badge if it was accepted
+1. Open **Settings → API keys**
+2. Under *Provider keys*, choose a **Provider** from the dropdown (providers that already have a key are marked *key saved*)
+3. Paste your API key into the **API Key** field. Click **Save Key**
+4. EVA checks the key against the provider and shows a green **Validated** badge if it was accepted
 
-Keys are **write-only** — once saved, there is no way to read the key back. This is by design. You can remove a key at any time with **Remove key** in the same tab.
+Keys are **write-only** — once saved, there is no way to read the key back. This is by design. You can remove a key at any time with **Remove key** on the same page.
 
 **Which provider to start with?**
 
@@ -112,17 +138,16 @@ If you are not sure, add a Groq key to get started without spending anything. Yo
 
 ## 3. Setting your provider and model
 
-Once you have at least one key saved, select which provider and model EVA should use by default.
+Once you have at least one key saved, choose which provider and model EVA should use by default.
 
-1. Click the **user pill** again
-2. Click the **Providers** tab
-3. The *Configured Providers* grid at the top shows every provider with its status: a green checkmark means ready to use, a key icon means a key is still needed, a warning mark means a key is saved but that service can't be used for chat — typically a key saved in an earlier version for a service that needs more than a single key, or hasn't been verified to work with EVA's tools (nothing is wrong with your key; see [Services EVA doesn't support for chat](../13-providers/01-configuring-providers.md#services-eva-doesnt-support-for-chat)), and "local" labels appear on Ollama
+1. Open **Settings → Models and providers**
+2. The *Configured providers* section at the top shows every provider with its status: a green checkmark means ready to use, a key icon means a key is still needed, a warning mark means a key is saved but that service can't be used for chat — typically a key saved in an earlier version for a service that needs more than a single key, or hasn't been verified to work with EVA's tools (nothing is wrong with your key; see [Services EVA doesn't support for chat](../13-providers/01-configuring-providers.md#services-eva-doesnt-support-for-chat)) — and "local" labels appear on Ollama
 
-Under *Provider & Model*:
-- Select your **provider** from the left dropdown. It lists only providers you can actually use. EVA loads the available models live from that provider
-- Select your **model** from the right dropdown. Capability badges appear below — these show whether the selected model supports tool calls, vision, streaming, file uploads, and reasoning
+Under *Default provider and model*:
+- Choose your **Provider**. It lists only providers you can actually use. EVA loads the available models live from that provider
+- Choose your **Model**. Capability badges appear below it — these show whether the model supports tool calls, vision, streaming, file uploads and reasoning
 
-Click **Save changes** in the modal footer. This becomes your default for all new conversations.
+This becomes your default for all new conversations. You can still change the model for a single chat with the **model chip** beside the message box.
 
 > If you try to send a message before this step is done, EVA stops you with a prompt to configure a provider first, rather than silently failing or guessing one on your behalf.
 
@@ -132,11 +157,11 @@ Click **Save changes** in the modal footer. This becomes your default for all ne
 
 The fallback chain is a list of backup providers EVA will try automatically if your primary provider fails — due to a rate limit, outage, or quota exhaustion.
 
-Still in the **Providers tab**, scroll to *Fallback Chain*:
+Still on **Models and providers**, scroll to *Fallback chain*:
 
 1. Click **Add Fallback**
-2. Select a provider and then a model for that row
-3. Add as many fallback steps as you want — EVA tries them in order
+2. Choose a provider and then a model for that row
+3. Add as many fallback steps as you want, up to five — EVA tries them in order
 
 A typical setup: primary Anthropic → fallback OpenAI → fallback Groq. If Anthropic hits a rate limit, EVA switches to OpenAI silently and continues. If OpenAI also fails, it moves to Groq.
 
@@ -146,19 +171,18 @@ If you only have one provider, skip this section and come back later.
 
 ## 5. Ollama (local models)
 
-If you want to run models entirely on your machine with no API costs and no data leaving your device, EVA supports Ollama.
+If you want to run models entirely on your machine with no API costs, EVA supports Ollama.
 
 **Prerequisites:** [Ollama](https://ollama.com) must be installed and running on your machine, with at least one model pulled (e.g. `ollama pull llama3.2`).
 
 **To configure:**
 
-1. Click the **user pill** and go to the **Account tab**
-2. Scroll down to *Local Models — Ollama*
-3. The reachability indicator shows whether EVA can currently reach your Ollama server
-4. If the default URL (`http://localhost:11434`) is correct, click **Save URL** — EVA will probe and confirm
-5. If Ollama is running on a different host or port (e.g. in a Docker container), update the URL first then save
+1. Open **Settings → API keys** and scroll to *Local models — Ollama*
+2. The reachability note shows whether EVA can currently reach your Ollama server
+3. If the default address (`http://localhost:11434`) is correct, save it — EVA will probe and confirm
+4. If Ollama is running on a different host or port (e.g. in a Docker container), enter that address first, then save
 
-Once saved, go to the **Providers tab** and select **Ollama** as your provider. EVA will load the models you have pulled locally.
+Once saved, go to **Models and providers** and choose **Ollama** as your provider. EVA will load the models you have pulled locally.
 
 > **Your messages stay on your machine** — Ollama is the only mode where no message content is sent to an external AI service. If data privacy is a priority, Ollama is the right choice. (Web search and other internet tools still reach the internet if you use them; see [Privacy & Security](../16-appendix/02-privacy-and-security.md#network-activity-what-eva-contacts-on-its-own).)
 
@@ -166,20 +190,26 @@ Once saved, go to the **Providers tab** and select **Ollama** as your provider. 
 
 ## You are ready
 
-With session settings configured, at least one provider key saved, and a provider and model selected, EVA is ready for your first conversation.
+With your behaviour and permissions set, at least one provider key saved, and a provider and model selected, EVA is ready for your first conversation.
 
-Start a new chat by clicking **New chat** at the top of the workspace panel (or pressing `⌘N` / `Ctrl+N`). Type a message and press Enter.
+Start a new chat with **New chat** at the top of the sidebar. Type a message and press **Enter** (**Shift+Enter** starts a new line).
 
-Building a web app? Turn on the Playwright browser in the MCP Servers panel and open the **Preview** pane from the left rail — EVA can then run your app and test it in a browser you can watch. See [Activity and the Preview Pane](../02-conversations/07-activity-and-preview.md).
+Building a web app? Turn on the Playwright browser in **Capabilities → MCP servers** and open the **Preview** panel from the top bar — EVA can then run your app and test it in a browser you can watch. See [Activity, Alerts and the Preview Pane](../02-conversations/07-activity-and-preview.md).
 
 ---
 
 ## Quitting EVA
 
-Closing EVA — from the tray icon's **Quit EVA** or the in-app Quit button — checks first whether anything is still running, across every conversation and every daemon, not just what's currently open. If something's active, you're asked to **Stop and Quit**, **Keep Running** (minimizes instead of closing), or **Cancel** (stays open, nothing touched). The window's own **×** button is unaffected by any of this — it always just minimizes EVA to the tray.
+There are two ways to quit EVA: the **×** at the right of EVA's own title bar, and **Quit EVA** in the menu of the tray icon. Either one checks first whether anything is still running, across every conversation and every daemon, not just what's currently open. If nothing is, EVA quits at once. If something's active, a **Task in Progress** prompt asks you to choose **Stop and Quit**, **Keep Running (minimize instead)** (EVA hides to the tray and carries on) or **Cancel** (stays open, nothing touched).
+
+Closing the window another way — from the taskbar, or with **Alt+F4** — does *not* quit EVA: it hides to the system tray and keeps running, so daemons and background work continue. Click the tray icon, or **Open EVA** in its menu, to bring the window back.
 
 Choosing **Stop and Quit** also stops every background process (such as a dev server EVA started) along with EVA itself — except any you've pinned to keep running from the [Activity tab](../02-conversations/07-activity-and-preview.md#running), which survive the quit untouched.
 
+Only one copy of EVA can use your data at a time. Starting EVA again while it is already running — even when it is only in the tray — just brings the running window forward.
+
+**Start EVA when I sign in.** In **Settings → About**, this switch (off by default) makes EVA start in the tray whenever you sign in to Windows, with no window or splash screen, so scheduled daemons can run without you opening the app. Daemons run only while EVA is running, so if EVA is not in the tray after you sign in, open it yourself. Click the tray icon to open the window.
+
 ---
 
-> **Next:** [What is EVA?](02-what-is-eva.md) — what EVA is, how it differs from a chat app, and what it can do.
+> **Next:** [Finding Your Way Around](04-finding-your-way-around.md) — a one-page tour of the sidebar, top bar and panels.

@@ -62,7 +62,7 @@ Uploading is not the only way content gets indexed. During a conversation, EVA c
 
 Documents in the Knowledge Base can exist at two scopes.
 
-**Global** — documents you upload from the main Knowledge Base panel are accessible in any conversation. Use this for reference material that is relevant across different work: your company's style guide, a technical spec you consult regularly, a reference manual for a library you use often.
+**Global** — documents you upload from **Capabilities → Knowledge base** are accessible in any conversation. Use this for reference material that is relevant across different work: your company's style guide, a technical spec you consult regularly, a reference manual for a library you use often.
 
 **Project-scoped** — documents uploaded to a project's Knowledge section are only searched in conversations within that project. When EVA searches in a project conversation, it automatically limits its search to that project's documents. Use this for material that belongs specifically to a piece of work: the codebase's architecture document, a client brief, research collected for that project.
 
@@ -70,7 +70,7 @@ Documents in the Knowledge Base can exist at two scopes.
 
 ## Managing your Knowledge Base
 
-**Viewing indexed files** — the Knowledge Base panel lists all your indexed documents with their file sizes and upload dates. A search bar lets you filter the list by filename. Project-scoped documents appear under their respective project's Knowledge tab.
+**Viewing indexed files** — the Knowledge base screen lists all your indexed documents with their file sizes and upload dates. A search bar lets you filter the list by filename. Project-scoped documents appear under their respective project's Knowledge tab.
 
 **Deleting a document** — removing a document from the Knowledge Base deletes both the stored file and all its indexed content. Once deleted, EVA can no longer search it. This cannot be undone.
 

@@ -57,8 +57,9 @@ _secrets_rate_limiter = SlidingWindowRateLimiter(
     message="Too many provider key requests. Please wait before trying again.",
 )
 
-# eva.env file in the project root (one level up from this api/ directory)
-_ENV_FILE = Path(__file__).parent.parent / "eva.env"
+# eva.env: the user's data folder when EVA_CONFIG_DIR is set (a packaged (MSIX) install's program folder is read-only), else the project root
+from config.env_file import eva_env_path as _eva_env_path
+_ENV_FILE = _eva_env_path()
 
 # Cloud providers — those that require an API key (all except ollama)
 _CLOUD_PROVIDERS: frozenset = frozenset(
@@ -444,6 +445,12 @@ async def _validate_key(provider: str, api_key: str) -> bool:
             return await validate_api_key(api_key=api_key)
         elif provider == "groq":
             from providers.capability.groq.provider_api import validate_api_key
+            return await validate_api_key(api_key=api_key)
+        elif provider == "moonshot":
+            from providers.capability.moonshot.provider_api import validate_api_key
+            return await validate_api_key(api_key=api_key)
+        elif provider == "deepseek":
+            from providers.capability.deepseek.provider_api import validate_api_key
             return await validate_api_key(api_key=api_key)
         else:
             # For providers without a dedicated validate_api_key() (cohere, mistral,

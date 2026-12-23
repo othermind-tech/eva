@@ -186,3 +186,13 @@ class TestPlanVerifierRealCall(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMissingProofIsPendingNotFailed(unittest.TestCase):
+    """A-20 (2026-12-07): "ok" without a shown result is not a failure; the prompt says so (found live: a removal judged not successful)."""
+
+    def test_the_rule_is_in_the_prompt(self):
+        from prompts.plan_verifier import PLAN_VERIFIER_SYSTEM_PROMPT as P
+        self.assertIn('says only "ok" shows the call ran without an error, not what it', P)
+        self.assertIn("mark it null, never false", P)
+        self.assertIn("ok (removed: Removed 1 chat)", P)

@@ -23,13 +23,13 @@ By default EVA decides for itself whether any skill is relevant to your request.
 | Mode | What it does |
 |------|-------------|
 | **Auto** (default) | EVA receives the catalogue and decides independently whether to load a skill. Most tasks that don't match any skill description run without any skill overhead. |
-| **Enabled** | Same injection behaviour as Auto — explicitly opts in. Useful when you want to make clear that skills should always be considered, even if Auto would already do the same thing. |
-| **Disabled** | The skills catalogue is never injected. Skills have zero token cost and EVA runs on pure model behaviour. Use this when you want predictable, unshaped responses or are debugging a prompt. |
+| **On** | Same injection behaviour as Auto — explicitly opts in. Useful when you want to make clear that skills should always be considered, even if Auto would already do the same thing. |
+| **Off** | The skills catalogue is never injected. Skills have zero token cost and EVA runs on pure model behaviour. Use this when you want predictable, unshaped responses or are debugging a prompt. |
 
 **Where to change it:**
 
-- **Modes button** in the chat toolbar (the button that shows the current mode summary) — opens a quick popover with a three-way segmented control labelled Auto / Enabled / Disabled under the "Skill" row.
-- **Session Panel** → "Skill mode" — the same three-way control, persistent in the panel alongside memory and agent settings.
+- **Modes button** beside the message box — opens a quick popover with a three-way control labelled *Auto / On / Off* under the **Skill mode** row. It applies to the conversation you are in.
+- **Settings → Behaviour → Skill mode** — the same control (the same three names), as the default for new chats.
 
 Changes take effect on the next message sent. The setting is stored in your session config and persists across conversations until you change it.
 
@@ -161,7 +161,9 @@ Keep the description under 1024 characters. Avoid `<` or `>` — these are rejec
 
 ## Default skills
 
-EVA ships 16 skills that are copied into your workspace on first launch (new ones added in later releases are added to existing accounts automatically, without touching anything you've edited). They cover common software development workflows and can be edited freely — your edits are never overwritten by EVA updates.
+EVA ships 19 skills as **EVA's defaults**. Default skills are **read-only** and are read from one place on your computer, not copied into your folder, so an EVA update can improve them and every account gets the same version. You can turn a default skill **on or off**, or **make a copy** of your own to edit freely (a copy lives in your skills folder and is never touched by updates). A default you delete stays deleted through updates and can be restored from **Deleted defaults**.
+
+They cover common software development workflows plus a few for working with EVA itself.
 
 | Skill | Purpose |
 |-------|---------|
@@ -180,7 +182,10 @@ EVA ships 16 skills that are copied into your workspace on first launch (new one
 | `project-context` | Explore an unfamiliar project of any kind — code, documents, data — and record what it is and how it's organised. Used by the automatic [project sync](../05-projects/01-what-are-projects.md#automatic-project-sync) |
 | `playwright-browser-testing` | Look at a web page in a real browser, read console errors and failed requests, fix the code and confirm the fix. Needs the [Playwright MCP](../12-mcp/01-what-are-mcp-servers.md#default-mcp-browser-automation) turned on. Uses a keyword trigger, so it only appears for browser-related messages |
 | `agent-builder` | Creates, edits and deletes subagents through conversation — gathers requirements, shows a draft, saves only after you confirm |
-| `daemon-builder` | The same, for daemons |
+| `daemon-builder` | The same, for daemons — including the choice between interval and clock-time schedules, and when a script daemon is the better fit |
+| `adversarial-review` | Challenge a set of findings: briefs the read-only `critic` agent to try to prove each claim wrong, then acts on its verdicts |
+| `debug-orchestrator` | Debug a hard problem by splitting the investigation between helper agents and combining what they find |
+| `pr-review-orchestrator` | Review a pull request by splitting it between helper agents and combining their findings |
 
 The `sdlc-orchestrator` is a multi-file skill — it has phase files, checklists, and templates in subdirectories. The rest are single-file skills.
 

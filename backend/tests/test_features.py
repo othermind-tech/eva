@@ -10,11 +10,11 @@ Merges:
   - tests/test_shell_session.py  (B-049 shell session + executor)
 
 Plus new tests for all fixes applied in this session:
-  - Fix 1 : MemoryEngine ordering (sequence/created_at, not UUID)
+  - Fix 1 : (removed in TR-07 phase 2 with MemoryEngine)
   - Fix 4 : _timed_stream first-chunk + inter-chunk idle timeouts
   - Fix 5 : FALLBACK_ERROR_TYPES includes "timeout"
   - Fix 6 : classify_error returns typed enum with .value
-  - Fix 8 : message_logger empty-response placeholder vs overflow
+  - Fix 8 : (removed in TR-07 phase 2 with MessageLogger)
   - Fix 9 : extractor mode gating (Scope 3 only on plan_execute)
   - Fix 10: pev_runner cancel check includes "aborted"
   - Fix 11: cancel_token wired to AgentEngine
@@ -991,60 +991,6 @@ class TestProjectStatusField(unittest.TestCase):
 
 
 # ===========================================================================
-# Edit/Retry Truncation — DELETE /conversations/{id}/messages
-# ===========================================================================
-
-class TestDeleteMessagesFromRepo(unittest.IsolatedAsyncioTestCase):
-
-    def _make_msg(self, msg_id, seq=None, created_offset=0):
-        msg = MagicMock()
-        msg.id = msg_id
-        msg.conversation_id = "conv-1"
-        msg.sequence = seq
-        msg.created_at = datetime.now(timezone.utc) + timedelta(seconds=created_offset)
-        return msg
-
-    async def test_returns_zero_when_message_id_not_found(self):
-        msg_a = self._make_msg("msg-a", seq=1)
-        mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [msg_a]
-        db = AsyncMock()
-        db.execute = AsyncMock(return_value=mock_result)
-        db.commit = AsyncMock()
-        from core.db.repository import DBRepo
-        count = await DBRepo.delete_messages_from(db, "conv-1", "msg-nonexistent")
-        self.assertEqual(count, 0)
-        db.commit.assert_not_awaited()
-
-    async def test_deletes_from_message_and_all_after(self):
-        msg_a = self._make_msg("msg-a", seq=1)
-        msg_b = self._make_msg("msg-b", seq=2)
-        msg_c = self._make_msg("msg-c", seq=3)
-        mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [msg_a, msg_b, msg_c]
-        db = AsyncMock()
-        del_result = MagicMock()
-        del_result.rowcount = 2
-        db.execute.side_effect = [mock_result, MagicMock(), del_result]
-        db.commit = AsyncMock()
-        from core.db.repository import DBRepo
-        count = await DBRepo.delete_messages_from(db, "conv-1", "msg-b")
-        self.assertEqual(count, 2)
-        db.commit.assert_awaited_once()
-
-
-class TestDeleteMessagesEndpointRegistered(unittest.TestCase):
-
-    def test_endpoint_registered_on_router(self):
-        import inspect
-        import api.conversation_management as mod
-        source = inspect.getsource(mod)
-        self.assertIn("delete_messages_from", source)
-        self.assertIn("/conversations/{conversation_id}/messages", source)
-        self.assertIn("from_message_id", source)
-
-
-# ===========================================================================
 # B-061: GET /executions filter params
 # ===========================================================================
 
@@ -1271,8 +1217,9 @@ class TestDeleteConversationCascadesExecutionPlan(unittest.IsolatedAsyncioTestCa
     pointing at a now-deleted conversation_id) because
     DBRepo.delete_conversation_and_children() never touched ExecutionPlan
     at all. Fixed by adding it to the deletion set, since (unlike
-    ExecutionMetrics, deliberately retained -- see the regression guard
-    below) its goal/step descriptions/result_summary are actual conversation
+    ExecutionMetrics, whose numbers are folded into the permanent expenditure
+    ledger instead (DB-03) -- see the regression guard below) its
+    goal/step descriptions/result_summary are actual conversation
     content, not just aggregate numbers -- a user deleting a conversation
     expects that content gone too.
 
@@ -1295,7 +1242,7 @@ class TestDeleteConversationCascadesExecutionPlan(unittest.IsolatedAsyncioTestCa
     async def asyncTearDown(self):
         await self.engine.dispose()
 
-    async def test_execution_plan_deleted_but_execution_metrics_retained(self):
+    async def test_execution_plan_deleted_and_execution_metrics_folded_into_the_ledger(self):
         from core.db.models import Conversation, ExecutionMetrics
         from core.db.repository import DBRepo, PlanRepo
 
@@ -1333,11 +1280,15 @@ class TestDeleteConversationCascadesExecutionPlan(unittest.IsolatedAsyncioTestCa
                 "ExecutionPlan must be deleted alongside its conversation (DB-02)",
             )
 
-            metrics_after = await db.get(ExecutionMetrics, exec_id)
-            self.assertIsNotNone(
-                metrics_after,
-                "ExecutionMetrics must still be intentionally retained for usage/cost history",
+            # DB-03: the per-run detail goes with the conversation; what it cost stays, in the permanent ledger
+            self.assertIsNone(
+                await db.get(ExecutionMetrics, exec_id),
+                "the detailed ExecutionMetrics row is not kept once its conversation is deleted (DB-03)",
             )
+            from core.db.models import ExpenditureDaily
+            from sqlalchemy import select as _select
+            ledger = (await db.execute(_select(ExpenditureDaily).where(ExpenditureDaily.user_id == "u1"))).scalars().all()
+            self.assertEqual(sum(r.runs for r in ledger), 1, "its run is counted in the expenditure ledger")
 
             convo_after = await db.get(Conversation, conv_id)
             self.assertIsNone(convo_after)
@@ -1369,7 +1320,7 @@ class TestDeleteAllConversationsCascadesExecutionPlan(unittest.IsolatedAsyncioTe
     async def asyncTearDown(self):
         await self.engine.dispose()
 
-    async def test_execution_plans_deleted_but_execution_metrics_retained_for_bulk_delete(self):
+    async def test_execution_plans_deleted_and_execution_metrics_folded_for_bulk_delete(self):
         from core.db.models import Conversation, ExecutionMetrics
         from core.db.repository import DBRepo, PlanRepo
 
@@ -1402,10 +1353,14 @@ class TestDeleteAllConversationsCascadesExecutionPlan(unittest.IsolatedAsyncioTe
                     await PlanRepo.get_by_execution(db, exec_id),
                     "ExecutionPlan rows must be deleted for every conversation in a bulk delete (DB-02)",
                 )
-                self.assertIsNotNone(
+                self.assertIsNone(
                     await db.get(ExecutionMetrics, exec_id),
-                    "ExecutionMetrics must still be retained even in a bulk delete",
+                    "the detailed ExecutionMetrics rows are not kept in a bulk delete either (DB-03)",
                 )
+            from core.db.models import ExpenditureDaily
+            from sqlalchemy import select as _select
+            ledger = (await db.execute(_select(ExpenditureDaily).where(ExpenditureDaily.user_id == user_id))).scalars().all()
+            self.assertEqual(sum(r.runs for r in ledger), 2, "both runs are counted in the expenditure ledger")
 
             for conv_id in conv_ids:
                 self.assertIsNone(await db.get(Conversation, conv_id))
@@ -2416,8 +2371,8 @@ class TestResumeFromWakeup(unittest.IsolatedAsyncioTestCase):
     turn-kickoff sequence (persist user message -> create_execution_record
     -> enqueue_job). execution_registry/redis_execution_registry are mocked
     here (they need a running LocalBroker, out of scope for a focused unit
-    test); DBRepo.add_message hits the real in-memory DB so the persisted
-    trigger message content is genuinely verified, not assumed.
+    test); since TR-07 phase 2 the "persisted" trigger message is a user record
+    on the conversation's record, which is read back for real here.
     """
 
     async def asyncSetUp(self):
@@ -2479,12 +2434,13 @@ class TestResumeFromWakeup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("check whether the report finished", kwargs["initial_message"])
         _enqueue.assert_awaited_once_with("new-exec-1")
 
-        async with self.Session() as db:
-            messages = await DBRepo.list_messages_for_conversation(db, "c1")
-            self.assertEqual(len(messages), 1)
-            self.assertEqual(messages[0].role, "user")
-            self.assertIn("check whether the report finished", messages[0].content)
-            self.assertIn("Scheduled wakeup fired", messages[0].content)
+        from core.record import view
+        from core.record.backend import StreamRef
+        messages = view.all_messages(StreamRef.conversation("u1", "c1"))
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0].role, "user")
+        self.assertIn("check whether the report finished", messages[0].content)
+        self.assertIn("Scheduled wakeup fired", messages[0].content)
 
     async def test_watched_execution_status_is_included_when_available(self):
         from types import SimpleNamespace
@@ -2519,10 +2475,11 @@ class TestResumeFromWakeup(unittest.IsolatedAsyncioTestCase):
         ):
             await resume_from_wakeup(row)
 
-        async with self.Session() as db:
-            messages = await DBRepo.list_messages_for_conversation(db, "c1")
-            self.assertIn("failed", messages[0].content)
-            self.assertIn("daemon-exec-1", messages[0].content)
+        from core.record import view
+        from core.record.backend import StreamRef
+        messages = view.all_messages(StreamRef.conversation("u1", "c1"))
+        self.assertIn("failed", messages[0].content)
+        self.assertIn("daemon-exec-1", messages[0].content)
 
 
 class TestWakeupsAPI(unittest.IsolatedAsyncioTestCase):
@@ -3094,6 +3051,9 @@ class TestTitleGeneratorRejectsGarbageOutput(unittest.IsolatedAsyncioTestCase):
 
             MockRepo.get_conversation = AsyncMock(return_value=convo)
             MockRepo.list_messages_for_conversation = AsyncMock(return_value=[first_msg])
+            _reader = patch("core.record.readers.messages_for_reader", new=AsyncMock(return_value=[first_msg]))
+            _reader.start()
+            self.addCleanup(_reader.stop)
             MockRepo.update_conversation_title = AsyncMock()
             mock_pub.return_value = None
 
@@ -3127,6 +3087,9 @@ class TestTitleGeneratorRejectsGarbageOutput(unittest.IsolatedAsyncioTestCase):
 
             MockRepo.get_conversation = AsyncMock(return_value=convo)
             MockRepo.list_messages_for_conversation = AsyncMock(return_value=[first_msg])
+            _reader = patch("core.record.readers.messages_for_reader", new=AsyncMock(return_value=[first_msg]))
+            _reader.start()
+            self.addCleanup(_reader.stop)
             MockRepo.update_conversation_title = AsyncMock()
             mock_pub.return_value = None
 
@@ -3249,6 +3212,9 @@ class TestTitleGeneratorAttachmentFilter(unittest.IsolatedAsyncioTestCase):
 
             MockRepo.get_conversation       = AsyncMock(return_value=convo)
             MockRepo.list_messages_for_conversation = AsyncMock(return_value=all_messages)
+            _reader = patch("core.record.readers.messages_for_reader", new=AsyncMock(return_value=all_messages))
+            _reader.start()
+            self.addCleanup(_reader.stop)
             MockRepo.update_conversation_title      = AsyncMock()
             mock_pub.return_value = None
 
@@ -3279,6 +3245,9 @@ class TestTitleGeneratorAttachmentFilter(unittest.IsolatedAsyncioTestCase):
 
             MockRepo.get_conversation = AsyncMock(return_value=convo)
             MockRepo.list_messages_for_conversation = AsyncMock(return_value=all_messages)
+            _reader = patch("core.record.readers.messages_for_reader", new=AsyncMock(return_value=all_messages))
+            _reader.start()
+            self.addCleanup(_reader.stop)
 
             from core.execution.title_generator import generate_and_save
             await generate_and_save("conv-2", "user-1", {"provider": "groq", "model": "llama3"})
@@ -4077,7 +4046,7 @@ class TestArtifactUpdaterExternalWorkspace(unittest.IsolatedAsyncioTestCase):
 
             updater = ProjectArtifactUpdater()
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=AsyncMock(return_value=[fake_message]),
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -4127,7 +4096,7 @@ class TestArtifactUpdaterExternalWorkspace(unittest.IsolatedAsyncioTestCase):
             updater = ProjectArtifactUpdater()
             llm_mock = AsyncMock(return_value="[]")
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=AsyncMock(return_value=[fake_message]),
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -4272,6 +4241,9 @@ def test_set_cwd_absolute():
     s = ShellSession(conversation_id="conv_1")
     tmp = tempfile.gettempdir()
     s.set_cwd(tmp)
+    # set_cwd stores an absolute path as given and only resolves relative ones, so compare the
+    # resolved paths: on a Windows CI runner the temp folder's user part is an 8.3 short
+    # name (like RUNNER~1) that differs from its resolved long form as a string.
     assert Path(s.cwd).resolve() == Path(tmp).resolve()
 
 
@@ -4557,40 +4529,8 @@ def test_empty_cmd_returns_error():
     assert "error" in result
 
 
-# ===========================================================================
-# SESSION FIX 1 — MemoryEngine message ordering (sequence > UUID)
-# ===========================================================================
-
-class TestMemoryEngineOrdering(unittest.TestCase):
-    """Fix 1: MemoryEngine must order messages by sequence/created_at, not UUID."""
-
-    def test_memory_engine_query_uses_non_uuid_ordering(self):
-        """Source inspection: MemoryEngine uses sequence or created_at ordering."""
-        import inspect
-        from core.memory.engine import MemoryEngine
-        source = inspect.getsource(MemoryEngine)
-        has_ordered_sort = (
-            "sequence" in source.lower()
-            or "created_at" in source.lower()
-            or "rowid" in source.lower()
-        )
-        self.assertTrue(
-            has_ordered_sort,
-            "MemoryEngine must order by sequence/created_at/rowid — not bare UUID sort",
-        )
-
-    def test_memory_engine_does_not_rely_solely_on_id_sort(self):
-        """The query must not sort by 'id' alone (UUIDs don't sort chronologically)."""
-        import inspect
-        from core.memory.engine import MemoryEngine
-        source = inspect.getsource(MemoryEngine)
-        # Acceptable: ORDER BY sequence, ORDER BY created_at, ORDER BY rowid
-        # Not acceptable: ORDER BY id (UUID) as the sole sort key
-        # We check that at least one time-ordered field appears
-        self.assertTrue(
-            "sequence" in source or "created_at" in source,
-            "MemoryEngine should include sequence or created_at in its ordering",
-        )
+# (SESSION FIX 1, MemoryEngine message ordering, was removed with MemoryEngine in TR-07 phase 2: the order of a
+#  conversation is the sequence number of its records, tested in tests/test_record_view_unit.py.)
 
 
 # ===========================================================================
@@ -4742,102 +4682,9 @@ class TestClassifyError(unittest.TestCase):
         self.assertIsNotNone(result.value)
 
 
-# ===========================================================================
-# SESSION FIX 8 — message_logger empty-response placeholder vs overflow
-# ===========================================================================
-
-class TestMessageLoggerEmptyResponse(unittest.TestCase):
-    """Fix 8: empty assistant response → placeholder unless finish_reason='length'."""
-
-    def test_source_handles_length_finish_reason(self):
-        """Code must branch on finish_reason == 'length' for context-overflow detection."""
-        import inspect
-        import core.logging.message_logger as mod
-        source = inspect.getsource(mod)
-        self.assertIn("length", source,
-                      "message_logger must handle finish_reason='length' specially")
-        self.assertIn("finish_reason", source,
-                      "message_logger must inspect finish_reason")
-
-    def test_source_saves_placeholder_for_non_overflow(self):
-        """Non-overflow empty response must be replaced with a visible placeholder."""
-        import inspect
-        import core.logging.message_logger as mod
-        source = inspect.getsource(mod)
-        self.assertIn("Please try rephrasing", source,
-                      "message_logger must embed placeholder text for non-overflow empty response")
-
-    def test_source_returns_none_on_length_overflow(self):
-        """Context overflow (length) must return None without saving a message."""
-        import inspect
-        import core.logging.message_logger as mod
-        source = inspect.getsource(mod)
-        # The logic: if finish_reason == "length": return None
-        self.assertIn("return None", source,
-                      "Context overflow path must return None to skip DB write")
-
-
-class TestMessageLoggerFunctional(unittest.IsolatedAsyncioTestCase):
-    """Functional tests for MessageLogger.save_final_message empty-response handling."""
-
-    async def test_empty_content_with_length_finish_reason_returns_none(self):
-        """finish_reason='length' + empty content → None (context overflow, don't save)."""
-        from core.logging.message_logger import MessageLogger
-        mock_db = AsyncMock()
-        logger = MessageLogger(db=mock_db, conversation_id="conv-1", user_id="u1")
-        result = await logger.save_final_message(
-            role="assistant",
-            content="",
-            finish_reason="length",
-        )
-        self.assertIsNone(result, "Context overflow must return None — not saved to DB")
-
-    async def test_empty_content_with_stop_finish_reason_saves_placeholder(self):
-        """finish_reason='stop' + empty content → saves a placeholder with 'Please try rephrasing'."""
-        from core.logging.message_logger import MessageLogger
-        mock_db = AsyncMock()
-
-        with patch("core.db.repository.DBRepo.add_message", new_callable=AsyncMock) as mock_add:
-            mock_msg = MagicMock()
-            mock_msg.id = "msg-placeholder-1"
-            mock_add.return_value = mock_msg
-
-            logger = MessageLogger(db=mock_db, conversation_id="conv-1", user_id="u1")
-            result = await logger.save_final_message(
-                role="assistant",
-                content="",
-                finish_reason="stop",
-            )
-
-        # Must NOT return None — a placeholder message is saved
-        self.assertIsNotNone(result, "Empty stop response must save a placeholder, not return None")
-        # Verify the placeholder text was used
-        call_kwargs = mock_add.call_args.kwargs if mock_add.call_args else {}
-        actual_content = call_kwargs.get("content", "")
-        self.assertIn("Please try rephrasing", actual_content,
-                      "Placeholder content must mention 'Please try rephrasing'")
-
-    async def test_non_empty_content_saved_normally(self):
-        """Non-empty content is saved without modification."""
-        from core.logging.message_logger import MessageLogger
-        mock_db = AsyncMock()
-
-        with patch("core.db.repository.DBRepo.add_message", new_callable=AsyncMock) as mock_add:
-            mock_msg = MagicMock()
-            mock_msg.id = "msg-normal-1"
-            mock_add.return_value = mock_msg
-
-            logger = MessageLogger(db=mock_db, conversation_id="conv-1", user_id="u1")
-            await logger.save_final_message(
-                role="assistant",
-                content="Hello! How can I help you today?",
-                finish_reason="stop",
-            )
-
-        call_kwargs = mock_add.call_args.kwargs if mock_add.call_args else {}
-        actual_content = call_kwargs.get("content", "")
-        self.assertIn("Hello", actual_content)
-        self.assertNotIn("Please try rephrasing", actual_content)
+# (SESSION FIX 8, the message logger's empty-response placeholder, was removed with MessageLogger in TR-07 phase 2: the
+#  placeholder is shown by the message view and replayed by the history builder, tested in tests/test_record_view_unit.py
+#  and tests/test_record_history_unit.py.)
 
 
 # ===========================================================================
@@ -5724,12 +5571,13 @@ class TestDefaultAgentYAMLFiles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from pathlib import Path
-        cls.default_agents_dir = Path("default_agents")
+        cls.default_agents_dir = Path("defaults/agents")          # ORG-01: the pack (files are named after the agent)
 
     def _load_agent(self, filename: str) -> dict:
         from core.defaults.seeder import _parse_agent_yaml
         from pathlib import Path
-        path = self.default_agents_dir / filename
+        import re
+        path = self.default_agents_dir / re.sub(r"^sa-\d+-", "", filename)
         self.assertTrue(path.exists(), f"Missing default agent file: {filename}")
         data = _parse_agent_yaml(path)
         self.assertIsNotNone(data, f"Failed to parse {filename}")
@@ -5867,7 +5715,7 @@ class TestDefaultSkillFiles(unittest.TestCase):
         """All default skills must parse with SkillLoader without errors."""
         from core.skills.loader import SkillLoader
         from pathlib import Path
-        skills_dir = Path("skills")
+        skills_dir = Path("defaults/skills")
         loader = SkillLoader(skills_dir)
         skills = loader.load_all()
         self.assertGreaterEqual(len(skills), len(self.EXPECTED_SKILLS))
@@ -5877,7 +5725,7 @@ class TestDefaultSkillFiles(unittest.TestCase):
     def test_skill_descriptions_not_empty(self):
         from core.skills.loader import SkillLoader
         from pathlib import Path
-        loader = SkillLoader(Path("skills"))
+        loader = SkillLoader(Path("defaults/skills"))
         for name, meta in loader.load_all().items():
             self.assertTrue(meta.description, f"Skill '{name}' has empty description")
             self.assertGreater(len(meta.description), 20, f"Skill '{name}' description too short")
@@ -5893,7 +5741,7 @@ class TestDefaultSkillFiles(unittest.TestCase):
         """Existing skills (code-reviewer, python-helper) still load after Sprint 5."""
         from core.skills.loader import SkillLoader
         from pathlib import Path
-        skills = SkillLoader(Path("skills")).load_all()
+        skills = SkillLoader(Path("defaults/skills")).load_all()
         for name in ("code-reviewer", "python-helper"):
             self.assertIn(name, skills, f"Pre-existing skill '{name}' no longer loads")
 
@@ -6172,101 +6020,11 @@ class TestSeederModule(unittest.TestCase):
         self.assertIn("long description", result.get("description", ""))
 
 
-class TestSeederIntegration(unittest.TestCase):
-    """seed_user_defaults end-to-end with a mock user and temp workspace."""
+# TestSeederIntegration (seed_user_defaults copying skills into each user's folder and writing agents through the registry) was
+# retired 2026-12-09: ORG-01 replaced that design with the defaults pack and its sync (skills read from the pack, never copied;
+# agents written by the sync). The same ground is covered by tests/test_defaults_unit.py: a new user gets every default and a
+# second sync changes nothing; defaults are read from the pack and never copied; settings kept on update; deleted stays deleted.
 
-    def setUp(self):
-        import tempfile
-        self.tmpdir = tempfile.mkdtemp(prefix="eva_seed_test_")
-
-    def tearDown(self):
-        import shutil
-        shutil.rmtree(self.tmpdir, ignore_errors=True)
-
-    def _run_seed(self, user_id, mock_registry):
-        """Helper: run seed_user_defaults with a patched workspace root and registry."""
-        import asyncio
-        from unittest.mock import patch
-        from core.defaults.seeder import seed_user_defaults
-
-        with patch("utils.workspace.WORKSPACE_ROOT", self.tmpdir), \
-             patch("core.agents.registry.subagent_registry", mock_registry):
-            return asyncio.run(seed_user_defaults(user_id))
-
-    def test_seed_skills_copies_to_user_workspace(self):
-        """Skills are copied to the user's workspace on first seed."""
-        from unittest.mock import AsyncMock, MagicMock
-        mock_registry = MagicMock()
-        mock_registry.get = AsyncMock(return_value=None)
-        mock_registry.upsert = AsyncMock(return_value=MagicMock())
-
-        result = self._run_seed("test-user-seed-001", mock_registry)
-
-        self.assertGreater(result["skills_seeded"], 0, "No skills were seeded")
-        self.assertEqual(len(result["errors"]), 0, f"Unexpected errors: {result['errors']}")
-
-    def test_seed_agents_calls_upsert(self):
-        """Seeder calls subagent_registry.upsert for each default agent."""
-        from unittest.mock import AsyncMock, MagicMock
-        upsert_calls = []
-        mock_registry = MagicMock()
-        mock_registry.get = AsyncMock(return_value=None)
-
-        async def _fake_upsert(uid, data):
-            upsert_calls.append(data["name"])
-            return MagicMock()
-        mock_registry.upsert = _fake_upsert
-
-        result = self._run_seed("test-user-seed-002", mock_registry)
-
-        self.assertGreaterEqual(result["agents_seeded"], 3)
-        self.assertIn("deep-research", upsert_calls)
-        self.assertIn("coding-agent", upsert_calls)
-        self.assertIn("git-agent", upsert_calls)
-
-    def test_seed_is_idempotent_for_agents(self):
-        """Agents that already exist are skipped, not re-created."""
-        from unittest.mock import AsyncMock, MagicMock
-        upsert_calls = []
-        mock_registry = MagicMock()
-        mock_registry.get = AsyncMock(return_value=MagicMock())  # all exist
-
-        async def _fake_upsert(uid, data):
-            upsert_calls.append(data["name"])
-        mock_registry.upsert = _fake_upsert
-
-        result = self._run_seed("test-user-seed-003", mock_registry)
-
-        self.assertEqual(result["agents_seeded"], 0, "Should not upsert existing agents")
-        self.assertGreater(result["agents_skipped"], 0, "Should report skipped agents")
-        self.assertEqual(upsert_calls, [], "upsert must not be called for existing agents")
-
-    def test_seed_is_idempotent_for_skills(self):
-        """Skills already present in the workspace are not overwritten."""
-        from unittest.mock import AsyncMock, MagicMock, patch
-        from pathlib import Path
-        from core.defaults.seeder import list_default_skills
-
-        fake_user_id = "test-user-seed-004"
-
-        # Pre-create the skill directories inside the temp workspace
-        user_skills_path = Path(self.tmpdir) / fake_user_id / "skills"
-        for skill_name in list_default_skills():
-            (user_skills_path / skill_name).mkdir(parents=True, exist_ok=True)
-
-        mock_registry = MagicMock()
-        mock_registry.get = AsyncMock(return_value=None)
-        mock_registry.upsert = AsyncMock(return_value=MagicMock())
-
-        result = self._run_seed(fake_user_id, mock_registry)
-
-        self.assertEqual(result["skills_seeded"], 0, "Should not overwrite existing skills")
-        self.assertGreater(result["skills_skipped"], 0, "Should report skipped skills")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# V5.0 Sprint 3 — Dynamic Subagent Spawning
-# ══════════════════════════════════════════════════════════════════════════════
 
 class TestDynamicConfigBuilder(unittest.TestCase):
     """_build_dynamic_config constructs correct SimpleNamespace objects."""
@@ -6416,8 +6174,7 @@ class TestDelegateDynamicFallback(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value=fake_session), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine_instance), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", return_value=mock_engine_instance):
             result = await tool_instance.run(args)
         return result, mock_registry
 
@@ -6471,8 +6228,7 @@ class TestDelegateDynamicFallback(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", side_effect=_capture_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", side_effect=_capture_engine):
             import asyncio
             asyncio.run(tool_instance.run({
                 "agent_name": "custom-agent",
@@ -6480,10 +6236,10 @@ class TestDelegateDynamicFallback(unittest.TestCase):
                 "system_prompt": "You are a custom analyst.",
             }))
 
-        self.assertEqual(
-            captured.get("system_prompt"), "You are a custom analyst.",
-            "system_prompt must be forwarded to AgentEngine"
-        )
+        # forwarded as given, then (P-27, 2026-12-07) the line that tells the helper where its scratch folder is
+        self.assertTrue(captured.get("system_prompt", "").startswith("You are a custom analyst."),
+                        "system_prompt must be forwarded to AgentEngine")
+        self.assertIn("Scratch folder", captured.get("system_prompt", ""))
 
     def test_dynamic_agent_uses_default_prompt_when_none_given(self):
         """When system_prompt is omitted, a generated default must be used."""
@@ -6517,8 +6273,7 @@ class TestDelegateDynamicFallback(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", side_effect=_capture), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", side_effect=_capture):
             asyncio.run(tool_instance.run({"agent_name": "auto-prompt-agent", "task": "Do it."}))
 
         prompt = captured.get("system_prompt", "")
@@ -6564,14 +6319,11 @@ class TestDelegateDynamicFallback(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", side_effect=_capture), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", side_effect=_capture):
             asyncio.run(tool_instance.run({"agent_name": "researcher", "task": "Research X."}))
 
-        self.assertEqual(
-            captured.get("system_prompt"), "DB system prompt.",
-            "Registered agent must use DB config system_prompt"
-        )
+        self.assertTrue(captured.get("system_prompt", "").startswith("DB system prompt."),
+                        "Registered agent must use DB config system_prompt")
 
 
 @pytest.mark.usefixtures("stored_provider_keys")
@@ -6640,7 +6392,7 @@ class TestDelegateBackgroundExecution(unittest.IsolatedAsyncioTestCase):
         Started via patch(...).start() + addCleanup(...) rather than a
         `with` block: for background=True, run() returns before the
         detached task has done any real work, so a `with` block here would
-        tear the mocks down (ConversationJournal.log_subagent, AgentEngine,
+        tear the mocks down (AgentEngine,
         get_user_session) before the background task ever touches them --
         which sends it down real, unmocked codepaths (real journal file
         I/O, real skills-registry access) instead of the fakes this test is
@@ -6702,7 +6454,6 @@ class TestDelegateBackgroundExecution(unittest.IsolatedAsyncioTestCase):
             patch("config.settings.get_user_session",
                   return_value={"provider": "groq", "model": "m", "api_key": "k"}),
             patch("core.agent_engine.AgentEngine", return_value=mock_engine_instance),
-            patch("core.memory.conversation_journal.ConversationJournal.log_subagent"),
             patch("tools.default.delegate_tool.asyncio.create_task",
                   side_effect=_capture_create_task),
         ]
@@ -6752,7 +6503,6 @@ class TestDelegateBackgroundExecution(unittest.IsolatedAsyncioTestCase):
              patch("config.settings.get_user_session",
                    return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
              patch("core.agent_engine.AgentEngine", return_value=mock_engine_instance), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"), \
              patch.object(execution_registry, "create_execution_record",
                            side_effect=AssertionError(
                                "create_execution_record must not be called when "
@@ -6876,11 +6626,12 @@ class TestDelegateBackgroundExecution(unittest.IsolatedAsyncioTestCase):
         gate.set()
         await self._await_background_task(captured_tasks)
 
-        mock_event.assert_awaited_once()
-        self.assertEqual(mock_event.call_args.kwargs["user_id"], "u-bg")
-        self.assertEqual(mock_event.call_args.kwargs["event"], "execution.completed")
-        self.assertEqual(mock_event.call_args.kwargs["execution_id"], bg_execution_id)
-        self.assertEqual(mock_event.call_args.kwargs["daemon_name"], "bg-agent")
+        # P-30 (2026-12-07): the helper's report to its parent chat is published too ("chat.message"); pick the run's own event
+        [done] = [c for c in mock_event.await_args_list if c.kwargs.get("event", "").startswith("execution.")]
+        self.assertEqual(done.kwargs["user_id"], "u-bg")
+        self.assertEqual(done.kwargs["event"], "execution.completed")
+        self.assertEqual(done.kwargs["execution_id"], bg_execution_id)
+        self.assertEqual(done.kwargs["daemon_name"], "bg-agent")
 
     async def test_background_failure_publishes_execution_failed_event(self):
         """Same as above, error path -- must be 'execution.failed', not
@@ -6903,9 +6654,9 @@ class TestDelegateBackgroundExecution(unittest.IsolatedAsyncioTestCase):
         gate.set()
         await self._await_background_task(captured_tasks)
 
-        mock_event.assert_awaited_once()
-        self.assertEqual(mock_event.call_args.kwargs["event"], "execution.failed")
-        self.assertEqual(mock_event.call_args.kwargs["execution_id"], bg_execution_id)
+        [done] = [c for c in mock_event.await_args_list if c.kwargs.get("event", "").startswith("execution.")]   # P-30: a report too
+        self.assertEqual(done.kwargs["event"], "execution.failed")
+        self.assertEqual(done.kwargs["execution_id"], bg_execution_id)
 
     async def test_background_composes_with_schedule_wakeup_watch_execution_id(self):
         """End-to-end composition: once the background subagent's metrics
@@ -7176,7 +6927,6 @@ class TestDelegateSkillsPrimingAndToolRestriction(unittest.TestCase):
                  "provider": "groq", "model": "m", "api_key": "k", "skills_mode": "auto",
              }), \
              patch("core.agent_engine.AgentEngine", side_effect=_capture_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"), \
              patch("core.tools.user_registry.UserToolRegistry", side_effect=_capture_registry), \
              patch("core.skills.registry.get_skill_registry", return_value=mock_skill_registry):
             asyncio.run(tool_instance.run({"agent_name": cfg.name, "task": "Do X."}))
@@ -7315,7 +7065,7 @@ class TestProjectContextSkillPhaseBEdits(unittest.TestCase):
     """
 
     def setUp(self):
-        self.text = Path("skills/project-context/SKILL.md").read_text(encoding="utf-8")
+        self.text = Path("defaults/skills/project-context/SKILL.md").read_text(encoding="utf-8")
 
     def test_mentions_rag_ingest_for_large_content(self):
         self.assertIn("rag_ingest", self.text)
@@ -7616,7 +7366,7 @@ class TestArtifactUpdaterEditAction(unittest.IsolatedAsyncioTestCase):
 
             updater = ProjectArtifactUpdater()
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=AsyncMock(return_value=[fake_message]),
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -7653,7 +7403,7 @@ class TestArtifactUpdaterEditAction(unittest.IsolatedAsyncioTestCase):
             ])
             updater = ProjectArtifactUpdater()
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=AsyncMock(return_value=[fake_message]),
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -7910,15 +7660,20 @@ class TestSyncTriggerMessageStatic(unittest.TestCase):
         self.assertIn("_build_sync_trigger_message(user_id)", ensure_section)
 
     def test_trigger_daemon_no_longer_overrides_trigger(self):
-        """trigger_daemon() should be back to calling run_daemon() with no
-        override_trigger at all -- the daemon's stored trigger_message is
-        static now and never goes stale, so there's nothing to rebuild."""
+        """trigger_daemon() must not rebuild the daemon's trigger message from
+        project content -- the daemon's stored trigger_message is static now and
+        never goes stale, so there's nothing to rebuild.
+
+        Since 2026-12-02 it does pass an override in one case: the text the user
+        types in the monitor's "Add context for this trigger" box (context_message),
+        appended to the stored message. Without that context the override is None
+        (pinned by tests/test_daemon_trigger_context_unit.py)."""
         src = Path("api/daemons.py").read_text(encoding="utf-8")
         idx = src.find("async def trigger_daemon")
         self.assertGreater(idx, 0)
-        section = src[idx:idx + 4000]
-        self.assertNotIn("override_trigger", section)
+        section = src[idx:idx + 5000]
         self.assertNotIn("_build_sync_trigger_message", section)
+        self.assertIn("context_message", section)           # the only override comes from the user's own context
 
 
 class TestProjectArtifactReadTool(unittest.IsolatedAsyncioTestCase):
@@ -7981,11 +7736,11 @@ class TestProjectArtifactReadTool(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(getattr(ProjectArtifactReadTool, "authority", None), ToolAuthority.READ_ONLY)
 
     def test_skill_runner_config_includes_the_new_tool(self):
-        src = Path("default_agents/sa-13-skill-runner.yaml").read_text(encoding="utf-8")
+        src = Path("defaults/agents/skill-runner.yaml").read_text(encoding="utf-8")
         self.assertIn("project_artifact_read", src)
 
     def test_skill_instructs_calling_it_before_writing(self):
-        text = Path("skills/project-context/SKILL.md").read_text(encoding="utf-8")
+        text = Path("defaults/skills/project-context/SKILL.md").read_text(encoding="utf-8")
         self.assertIn('project_artifact_read(file="knowledge")', text)
 
 
@@ -9015,6 +8770,7 @@ class TestMcpConfigEndpointCredentialWiring(unittest.IsolatedAsyncioTestCase):
 
         existing_cfg = MagicMock()
         existing_cfg.id = "cfg1"
+        existing_cfg.is_default = False   # ORG-01: a MagicMock attribute is truthy, which would make it one of EVA's read-only defaults
         existing_cfg.env = {"OLD_KEY": "•" * 8}
         existing_cfg.headers = {"AUTH_TOKEN": "•" * 8}
         existing_cfg.credential_refs = [
@@ -9316,12 +9072,14 @@ class TestConversationPromoteWorkspace(unittest.TestCase):
         conv_dir = pathlib.Path(self._tmp) / uid / "conversations" / cid
         conv_dir.mkdir(parents=True)
         (conv_dir / "conversation.jsonl").write_text('{"type":"test"}')
+        (conv_dir / "report.md").write_text("r")
 
         result = move_conversation_workspace_to_project(uid, cid, pid)
         self.assertTrue(result["moved"])
         self.assertEqual(result["files_moved"], 1)
 
-        # The project-scoped dir should contain the file
+        # The chat's file is in the project's folder; EVA's own file is in the chat's folder under the project
+        self.assertTrue((pathlib.Path(self._tmp) / uid / "projects" / pid / "report.md").exists())
         new_dir = pathlib.Path(self._tmp) / uid / "projects" / pid / "conversations" / cid
         self.assertTrue((new_dir / "conversation.jsonl").exists())
 
@@ -9378,7 +9136,7 @@ class TestConversationPromoteWorkspace(unittest.TestCase):
         self.assertEqual(resolved.resolve(), expected.resolve())
 
     def test_delete_workspace_cleans_promoted_dir(self):
-        """delete_conversation_workspace removes both redirect stub and project dir."""
+        """delete_conversation_workspace removes the redirect stub and the chat's folder; the project's files stay."""
         import pathlib
         from utils.workspace import (
             move_conversation_workspace_to_project,
@@ -9389,6 +9147,7 @@ class TestConversationPromoteWorkspace(unittest.TestCase):
         conv_dir = pathlib.Path(self._tmp) / uid / "conversations" / cid
         conv_dir.mkdir(parents=True)
         (conv_dir / "big.txt").write_bytes(b"x" * 1024)
+        (conv_dir / "conversation.jsonl").write_text('{"type":"test"}')
 
         move_conversation_workspace_to_project(uid, cid, pid)
 
@@ -9399,6 +9158,7 @@ class TestConversationPromoteWorkspace(unittest.TestCase):
         new_dir = pathlib.Path(self._tmp) / uid / "projects" / pid / "conversations" / cid
         self.assertFalse(old_dir.exists())
         self.assertFalse(new_dir.exists())
+        self.assertTrue((pathlib.Path(self._tmp) / uid / "projects" / pid / "big.txt").exists())
 
 
 class TestWorkspaceSettings(unittest.TestCase):
@@ -9976,26 +9736,21 @@ class TestParseIsoHelper(unittest.TestCase):
 
 class TestAgentMemoryProjectAutoLinkage(unittest.TestCase):
     """
-    B-076 gap: agent_scope_key is auto-derived from conversation.project_id
-    when not explicitly set in session.
-
-    Priority: explicit session.agent_scope_key → conversation.project_id → None
+    B-076 gap, simplified 2026-11-30: a conversation's agent-memory scope IS its project
+    (core/memory/scope.py). The old ladder (explicit session.agent_scope_key → project → None) is gone: the session
+    key had no UI, beat the project for every conversation, and nothing used it that the project did not cover.
+    A conversation outside a project has no automatic agent memory. See tests/test_memory_selection_unit.py for
+    the behaviour; these tests keep the wiring pinned.
     """
 
     # ── extractor.py ──────────────────────────────────────────────────────────
 
     def test_extractor_scope_key_falls_back_to_project_id(self):
-        """
-        extractor._run() sets scope_key = session.agent_scope_key or
-        conversation_project_id — when session has no agent_scope_key but
-        the conversation is project-linked, project_id becomes the scope key.
-        """
+        """extractor._run() takes the scope from the conversation's project, not from the session."""
         src = Path("core/memory/extractor.py").read_text(encoding="utf-8")
-        self.assertIn(
-            'session.get("agent_scope_key") or conversation_project_id',
-            src,
-            "extractor.py must fall back to conversation_project_id for scope_key",
-        )
+        self.assertIn("agent_scope_for(conversation_project_id)", src,
+                      "extractor.py must derive scope_key from the conversation's project")
+        self.assertNotIn('session.get("agent_scope_key")', src)
 
     def test_extractor_b076_comment_present(self):
         """B-076 implementation note must be present in extractor.py."""
@@ -10017,13 +9772,14 @@ class TestAgentMemoryProjectAutoLinkage(unittest.TestCase):
                       "project_id default must be None for backward compatibility")
 
     def test_injector_scope_key_fallback_in_source(self):
-        """build_memory_block() must use 'or self.project_id' as scope_key fallback."""
+        """build_memory_block() takes the scope from self.project_id only."""
         src = Path("core/memory/long_term.py").read_text(encoding="utf-8")
         self.assertIn(
-            "or self.project_id",
+            "agent_scope_for(self.project_id)",
             src,
-            "build_memory_block must fall back to self.project_id for scope_key",
+            "build_memory_block must derive scope_key from self.project_id",
         )
+        self.assertNotIn('self.session.get("agent_scope_key")', src)
 
     def test_injector_stores_project_id_on_self(self):
         """LongTermMemoryInjector.__init__ must store project_id on self."""
@@ -10040,31 +9796,15 @@ class TestAgentMemoryProjectAutoLinkage(unittest.TestCase):
 
     # ── Integration: explicit scope_key wins over project_id ──────────────────
 
-    def test_explicit_scope_key_takes_precedence(self):
-        """
-        When session has agent_scope_key set, that value must take precedence
-        over project_id. Verified via Python's 'or' short-circuit semantics.
-        """
-        # If session has a non-empty agent_scope_key, 'or' short-circuits
-        explicit = "my_custom_scope"
-        project  = "proj-uuid-123"
-        result   = explicit or project
-        self.assertEqual(result, explicit,
-                         "Explicit agent_scope_key must win over project_id via 'or' logic")
+    def test_the_project_is_the_scope_whatever_the_session_says(self):
+        """The old session.agent_scope_key no longer takes precedence over the project: it is not consulted at all."""
+        from core.memory.scope import agent_scope_for
+        self.assertEqual(agent_scope_for("proj-uuid-123"), "proj-uuid-123")
 
-    def test_project_id_used_when_scope_key_absent(self):
-        """When session.agent_scope_key is None/empty, project_id becomes scope_key."""
-        scope_key_in_session = None
-        project_id           = "proj-uuid-123"
-        result               = scope_key_in_session or project_id
-        self.assertEqual(result, project_id)
-
-    def test_none_result_when_both_absent(self):
-        """When neither agent_scope_key nor project_id set, scope_key is None."""
-        scope_key_in_session = None
-        project_id           = None
-        result               = scope_key_in_session or project_id
-        self.assertIsNone(result)
+    def test_no_project_means_no_scope(self):
+        from core.memory.scope import agent_scope_for
+        self.assertIsNone(agent_scope_for(None))
+        self.assertIsNone(agent_scope_for(""))
 
 
 # ===========================================================================
@@ -11148,8 +10888,7 @@ class TestDelegateRetryContinuityDigest(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", return_value=mock_engine):
             asyncio.run(tool_instance.run({"agent_name": "researcher", "task": "Investigate the repo."}))
 
         sent = captured["messages"][0]["content"]
@@ -11182,8 +10921,7 @@ class TestDelegateRetryContinuityDigest(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", return_value=mock_engine):
             asyncio.run(tool_instance.run({"agent_name": "researcher", "task": "Investigate the repo."}))
 
         sent = captured["messages"][0]["content"]
@@ -11215,8 +10953,7 @@ class TestDelegateRetryContinuityDigest(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", return_value=mock_engine):
             asyncio.run(tool_instance.run({"agent_name": "researcher", "task": "Do it."}))
 
         self.assertEqual(len(continuity["tool_calls"]), 1)
@@ -11247,8 +10984,7 @@ class TestDelegateRetryContinuityDigest(unittest.TestCase):
 
         with patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"):
+             patch("core.agent_engine.AgentEngine", return_value=mock_engine):
             result = asyncio.run(tool_instance.run({"agent_name": "researcher", "task": "Do it."}))
 
         self.assertNotIn("error", result.result)
@@ -11285,7 +11021,7 @@ class TestArtifactUpdaterConversationTextBypass(unittest.IsolatedAsyncioTestCase
             updater = ProjectArtifactUpdater()
             db_read_mock = AsyncMock(return_value=[])  # would return nothing if ever called
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=db_read_mock,
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -11329,7 +11065,7 @@ class TestArtifactUpdaterConversationTextBypass(unittest.IsolatedAsyncioTestCase
             updater = ProjectArtifactUpdater()
             db_read_mock = AsyncMock(return_value=[fake_message])
             with patch(
-                "core.project.artifact_updater.DBRepo.list_messages_for_conversation",
+                "core.record.readers.messages_for_reader",
                 new=db_read_mock,
             ), patch(
                 "core.project.artifact_updater.call_with_full_fallback",
@@ -11401,135 +11137,6 @@ class TestDaemonRunnerArtifactUpdaterWiring(unittest.TestCase):
         api_src = Path("api/projects.py").read_text(encoding="utf-8")
         self.assertNotIn("def sync_daemon_name", api_src)
         self.assertIn("from core.daemons.registry import daemon_registry, sync_daemon_name", api_src)
-
-
-class TestConversationJournalSubagentCacheKey(unittest.TestCase):
-    """
-    B-095: ConversationJournal._get_logger() caches one Logger+FileHandler
-    per cache key for the process lifetime. log_subagent()'s key was
-    f"journal.subagent.{agent_id}" -- no conversation_id -- so a shared,
-    reusable subagent (e.g. skill-runner, invoked from many different
-    conversations) had every call after the first silently reuse the first
-    conversation's cached logger, misattributing entries into the wrong
-    conversation's directory. The on-disk log_path was already correctly
-    conversation-scoped every call; only the cache key wasn't. Confirmed
-    empirically (not just by code-reading) during Phase C.4's investigation:
-    a daemon's own subagent journal directory existed but was empty, its
-    real entries found inside an unrelated conversation's directory instead.
-    """
-
-    def test_different_conversations_same_agent_get_separate_files(self):
-        import uuid
-        from core.memory.conversation_journal import ConversationJournal
-        from utils.workspace import get_subagent_journal_dir
-
-        user_id = f"b095_test_{uuid.uuid4().hex[:8]}"
-        agent_id = "shared-agent-xyz"
-        conv_a = f"conv-a-{uuid.uuid4().hex[:8]}"
-        conv_b = f"conv-b-{uuid.uuid4().hex[:8]}"
-
-        ConversationJournal.log_subagent(user_id, conv_a, agent_id, {
-            "type": "tool_call", "tool_name": "read_file", "marker": "FROM_CONV_A",
-        })
-        ConversationJournal.log_subagent(user_id, conv_b, agent_id, {
-            "type": "tool_call", "tool_name": "write_file", "marker": "FROM_CONV_B",
-        })
-
-        path_a = get_subagent_journal_dir(user_id, conv_a) / f"{agent_id}.jsonl"
-        path_b = get_subagent_journal_dir(user_id, conv_b) / f"{agent_id}.jsonl"
-
-        self.assertTrue(path_a.exists(), "conv_a's journal file must exist")
-        self.assertTrue(path_b.exists(), "conv_b's journal file must exist")
-
-        content_a = path_a.read_text(encoding="utf-8")
-        content_b = path_b.read_text(encoding="utf-8")
-
-        self.assertIn("FROM_CONV_A", content_a)
-        self.assertNotIn("FROM_CONV_B", content_a)
-        self.assertIn("FROM_CONV_B", content_b)
-        self.assertNotIn("FROM_CONV_A", content_b)
-
-    def test_cache_key_includes_conversation_id(self):
-        src = Path("core/memory/conversation_journal.py").read_text(encoding="utf-8")
-        idx = src.find("def log_subagent")
-        next_def = src.find("\n    @classmethod", idx + 1)
-        section = src[idx:next_def] if next_def > 0 else src[idx:]
-        self.assertIn('f"journal.subagent.{conversation_id}.{agent_id}"', section)
-        self.assertNotIn('f"journal.subagent.{agent_id}"', section)
-
-    def test_log_and_log_daemon_exec_keying_unaffected(self):
-        """Regression guard -- only log_subagent's key shape changed."""
-        src = Path("core/memory/conversation_journal.py").read_text(encoding="utf-8")
-        self.assertIn('f"journal.conv.{conversation_id}"', src)
-        self.assertIn('f"journal.daemon.{conversation_id}.{execution_id}"', src)
-
-
-@pytest.mark.usefixtures("stored_provider_keys")
-class TestDelegateToolSubagentJournalAgentId(unittest.TestCase):
-    """
-    B-095 sibling bug: delegate_tool.py's tool_call event (the one fired for
-    every tool the subagent invokes) passed cfg.id directly to
-    log_subagent() instead of the already-computed agent_id (which falls
-    back to f"dyn-{agent_name}" for a dynamic/unregistered subagent). cfg.id
-    is None for a dynamic subagent, so every dynamic subagent's tool-call
-    events collapsed into one shared "None.jsonl" file -- a second,
-    independent instance of the same underlying mistake, found while
-    checking other log_subagent callers per B-095's own investigation.
-    The other two log_subagent call sites in this file already used
-    agent_id correctly, so this bug was invisible for registered agents
-    (where agent_id == cfg.id) and only affected dynamic ones.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        from core.tools.loader import load_all_tools
-        load_all_tools()
-
-    def test_tool_call_event_uses_agent_id_for_dynamic_subagent(self):
-        import asyncio
-        from core.tools.registry import DefaultToolRegistry
-        from core.types import ToolCallChunk
-
-        tool_cls = DefaultToolRegistry.all()["delegate_to_agent"]
-
-        execution = MagicMock()
-        execution.user_id = "u-b095"
-        execution.execution_id = "e-b095"
-        execution.conversation_id = "c-b095"
-        execution.shadow = None
-        execution.caller_agent_name = "orchestrator"
-
-        async def _fake_call(messages, stream):
-            from core.agent_engine import TextChunk
-            yield ToolCallChunk(tool_name="read_file", arguments={"path": "a.txt"}, call_id="tc1")
-            yield TextChunk(content="done")
-
-        mock_engine = MagicMock()
-        mock_engine.call = _fake_call
-
-        tool_instance = tool_cls()
-        tool_instance.execution = execution
-        tool_instance.retry_continuity = {"tool_calls": []}
-
-        mock_registry = MagicMock()
-        mock_registry.get = AsyncMock(return_value=None)  # dynamic -- no registered config
-
-        captured_calls = []
-
-        def _capture_log_subagent(user_id, conversation_id, agent_id, event):
-            captured_calls.append((agent_id, event))
-
-        with patch("core.agents.registry.subagent_registry", mock_registry), \
-             patch("config.settings.get_user_session", return_value={"provider": "groq", "model": "m", "api_key": "k"}), \
-             patch("core.agent_engine.AgentEngine", return_value=mock_engine), \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent", side_effect=_capture_log_subagent):
-            asyncio.run(tool_instance.run({"agent_name": "dynamic-researcher", "task": "Do it."}))
-
-        tool_call_events = [(aid, ev) for aid, ev in captured_calls if ev.get("type") == "tool_call"]
-        self.assertEqual(len(tool_call_events), 1)
-        agent_id_used, _ = tool_call_events[0]
-        self.assertEqual(agent_id_used, "dyn-dynamic-researcher")
-        self.assertIsNotNone(agent_id_used, "cfg.id (None for a dynamic agent) must not be used directly")
 
 
 class TestDaemonStepExtensionAutoStop(unittest.TestCase):

@@ -102,7 +102,10 @@ OR if the step failed:
     a count when a specific tool result or output you already have genuinely covers that
     step's own described goal. When nothing extra was accomplished, omit both keys entirely --
     do not report "also_satisfies_count": 0 explicitly, and never fabricate a reason to justify
-    a count that isn't backed by a real result."""
+    a count that isn't backed by a real result.
+11. A step whose goal was to ask the user something has passed once the question was put to
+    them, whatever they did: answered, skipped some or all of it, or did not answer. Skipping
+    is the user's answer; it is never a failure of the step."""
 
 
 VERIFIER_USER_TEMPLATE = """Verify whether the following step was successfully completed.

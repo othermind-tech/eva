@@ -1,0 +1,101 @@
+/* EVA design tokens, "Quiet graphite".
+   Rules: neutral surfaces, ONE accent, depth from borders (no glow, no gradients), text never below 12px, mono for code and IDs only.
+   The theme, accent, density and text size are set on <html> by public/theme-boot.js (before first paint) and src/ui/appearance.ts. */
+
+:root {
+  /* ---- type ---- */
+  --font-ui:   Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --fs-xs: 12px;   /* helper text, badges, metadata: the floor */
+  --fs-sm: 13px;   /* secondary UI text, chips */
+  --fs-md: 14px;   /* default UI and body */
+  --fs-lg: 16px;   /* section titles, transcript text */
+  --fs-xl: 20px;   /* page titles */
+  --fs-display: 26px;   /* the greeting and big figures */
+  /* the conversation (messages, tool lines, cards in a turn): one size; resolved here so the text-size setting scales them */
+  --fs-chat:      var(--fs-md);
+  --fs-chat-meta: var(--fs-sm);
+  /* inside a card: the header 14px, content 13px, fine print 12px; resolved here, so a card in a message keeps them */
+  --fs-card-head: var(--fs-md);
+  --fs-card:      var(--fs-sm);
+  --fs-card-fine: var(--fs-xs);
+  --lh: 1.5;
+
+  /* ---- shape and space ---- */
+  --r-ctl: 8px;    /* controls: buttons, inputs, chips */
+  --r-surf: 12px;  /* surfaces: cards, popovers, modals */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+  --row-pad-y: 14px;        /* settings row padding (density changes it) */
+  --ctl-h: 34px;            /* control height (density changes it) */
+  --sidebar-w: 280px;
+  --panel-w: 380px;
+}
+
+/* ---- dark (default) ---- */
+:root, :root[data-theme="dark"] {
+  --bg:        #131415;
+  --surface-1: #19191b;   /* sidebar, panels */
+  --surface-2: #202123;   /* cards, inputs */
+  --surface-3: #2a2b2e;   /* hover, popovers */
+  --border:    rgba(255,255,255,.08);
+  --border-2:  rgba(255,255,255,.14);
+  --text:      #ececed;
+  --text-2:    #a6a8ad;
+  --text-3:    #82858c;
+  --text-4:    #55575c;
+  --on-accent: #06121a;
+  --ok:   #4cc38a;  --ok-bg:   rgba(76,195,138,.14);
+  --warn: #e6a23c;  --warn-bg: rgba(230,162,60,.14);
+  --bad:  #f06a6a;  --bad-bg:  rgba(240,106,106,.14);
+  --neural: #8b7cf6;                                   /* reasoning and planning (never a second accent) */
+  --overlay: rgba(0,0,0,.55);
+  --shadow-pop: 0 12px 32px rgba(0,0,0,.45);
+  /* code highlighting */
+  --hl-comment: #6b7280; --hl-keyword: #6cb8e6; --hl-string: #7fd1a4; --hl-number: #e6b45c;
+  --hl-del: #f08a8a; --hl-meta: #a99cf7; --hl-fn: #8fc7f0; --hl-attr: #a9bff0;
+  color-scheme: dark;
+}
+
+/* ---- light ---- */
+:root[data-theme="light"] {
+  --bg:        #fbfaf8;
+  --surface-1: #f3f1ed;
+  --surface-2: #ffffff;
+  --surface-3: #ebe8e2;
+  --border:    rgba(0,0,0,.09);
+  --border-2:  rgba(0,0,0,.16);
+  --text:      #1c1d1f;
+  --text-2:    #565a60;
+  --text-3:    #6c7077;
+  --text-4:    #9a9da4;
+  --on-accent: #ffffff;
+  --ok:   #167a4c;  --ok-bg:   rgba(31,143,92,.12);
+  --warn: #935713;  --warn-bg: rgba(168,102,26,.12);
+  --bad:  #b73535;  --bad-bg:  rgba(198,63,63,.10);
+  --neural: #6a5ad8;
+  --overlay: rgba(20,20,22,.35);
+  --shadow-pop: 0 12px 32px rgba(0,0,0,.14);
+  --hl-comment: #8a8f98; --hl-keyword: #1b6fa8; --hl-string: #1c7a4f; --hl-number: #9a5b0e;
+  --hl-del: #c0392b; --hl-meta: #5b49c9; --hl-fn: #1b6fa8; --hl-attr: #3a55a0;
+  color-scheme: light;
+}
+
+/* ---- accent (one, user-selectable) ---- */
+:root                         { --accent: #3aa8e0; }
+:root[data-accent="blue"]     { --accent: #4c8dff; }
+:root[data-accent="violet"]   { --accent: #9b84f5; }
+:root[data-accent="green"]    { --accent: #3fb984; }
+:root[data-accent="amber"]    { --accent: #d9972b; }
+:root[data-theme="light"]                       { --accent: #1b7fb8; }
+:root[data-theme="light"][data-accent="blue"]   { --accent: #2f6fe0; }
+:root[data-theme="light"][data-accent="violet"] { --accent: #6f55d6; }
+:root[data-theme="light"][data-accent="green"]  { --accent: #1f9468; }
+:root[data-theme="light"][data-accent="amber"]  { --accent: #b97a10; }
+:root { --accent-bg: color-mix(in srgb, var(--accent) 14%, transparent); --accent-line: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+/* ---- density ---- */
+:root[data-density="compact"] { --row-pad-y: 9px;  --ctl-h: 30px; }
+:root[data-density="comfy"]   { --row-pad-y: 18px; --ctl-h: 38px; }
+
+/* ---- text size ---- */
+:root[data-text="large"] { --fs-xs: 13px; --fs-sm: 14px; --fs-md: 15px; --fs-lg: 17px; --fs-xl: 22px; --fs-display: 28px; }

@@ -7,9 +7,9 @@ export default function AgentBrowseCard() {
       <div
         className="w-16 h-16 rounded-2xl flex items-center justify-center mb-2"
         style={{
-          background: 'rgba(124,108,243,0.1)',
-          border: '1px solid rgba(124,108,243,0.25)',
-          boxShadow: '0 0 32px rgba(124,108,243,0.12)',
+          background: 'color-mix(in srgb, var(--neural) 10%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--neural) 25%, transparent)',
+          boxShadow: 'none',
         }}
       >
         <Bot size={30} style={{ color: 'var(--neural)' }} />
@@ -17,20 +17,20 @@ export default function AgentBrowseCard() {
       <div className="text-center">
         <p
           className="font-semibold tracking-tight"
-          style={{ fontSize: '1.75rem', color: 'var(--text-primary)', lineHeight: 1.15 }}
+          style={{ fontSize: 'var(--fs-display)', color: 'var(--text)', lineHeight: 1.15 }}
         >
           Agent Mode
         </p>
         <p
           className="mt-2"
-          style={{ fontSize: '0.9rem', color: 'var(--text-muted)', letterSpacing: '0.01em' }}
+          style={{ fontSize: 'var(--fs-md)', color: 'var(--text-3)', letterSpacing: '0.01em' }}
         >
           Create or select an agent
         </p>
       </div>
       <p
         className="text-center max-w-xs"
-        style={{ fontSize: '0.75rem', color: 'var(--text-dim)', lineHeight: 1.65, marginTop: '0.5rem' }}
+        style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', lineHeight: 1.65, marginTop: '0.5rem' }}
       >
         Agents run autonomously with their own model, system prompt, and tool access.
         Click <strong style={{ color: 'var(--neural)' }}>Monitor</strong> on any agent to view its last execution here.

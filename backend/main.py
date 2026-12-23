@@ -36,6 +36,8 @@ from api.mcp import router as mcp_router
 from api.tools import router as tools_router
 from api.executions import router as executions_router
 from api.wakeups import router as wakeups_router
+from api.task_suggestions import router as task_suggestions_router
+from api.defaults import router as defaults_router                       # ORG-01
 from api.processes import router as processes_router
 from api.internal import router as internal_router
 from api.providers import router as providers_router
@@ -51,7 +53,11 @@ from api.events import router as events_router
 from api.prompts import router as prompts_router
 from api.attachments import router as attachments_router
 from api.hooks import router as hooks_router
+from api.daemon_scripts import router as daemon_scripts_router
 from api.metrics import router as metrics_router
+from api.storage import router as storage_router
+from api.cleanup import router as cleanup_router
+from api.delegations import router as delegations_router
 from core.providers import capability_registry
 from core.tools.loader import load_all_tools
 from core.db.session import engine
@@ -79,6 +85,25 @@ def _run_alembic_upgrade() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # One backend per data folder, before ANY startup step: migrations and the recovery of unfinished runs below would
+    # otherwise mark a running EVA's work as aborted (a second backend did exactly that before it found its port taken).
+    # The packaged entry point has already taken it (a refused copy exits in a moment); this covers a dev server and keeps
+    # the rule with the application. The same process taking it again (tests) is fine. The OS releases it if we die.
+    from config.settings import DATABASE_URL as _db_url
+    from utils.instance_lock import AlreadyRunning, acquire as _acquire_instance_lock, data_directory as _data_dir
+    try:
+        _instance_lock = await asyncio.to_thread(_acquire_instance_lock, _data_dir(_db_url))
+    except AlreadyRunning as exc:
+        logger.error("[LOCK] %s", exc)
+        raise RuntimeError(str(exc)) from exc
+    # What the one-time copy of the old data folder did (config/legacy_data.py; it ran before settings loaded, logging was not ready).
+    from config import legacy_data as _legacy_data
+    if _legacy_data.LAST_RESULT and _legacy_data.LAST_RESULT.get("state") not in ("off", "same_folder", "nothing_to_copy", "already_done"):
+        _lvl = logger.error if _legacy_data.LAST_RESULT["state"] == "failed" else logger.info
+        _lvl("[DATA] Old data folder copy: %s", _legacy_data.LAST_RESULT)
+    # A checked copy of the database first, when the migration will change it (utils/db_backup.py); never stops the start.
+    from utils.db_backup import backup_before_migration as _backup_before_migration
+    logger.info("[DB] Copy before migrating: %s", await asyncio.to_thread(_backup_before_migration, _db_url))
     # run at startup — apply all pending Alembic migrations (idempotent)
     logger.info("[DB] Running Alembic migrations...")
     await asyncio.to_thread(_run_alembic_upgrade)
@@ -95,6 +120,12 @@ async def lifespan(app: FastAPI):
     _logging.getLogger("LiteLLM").setLevel(_logging.WARNING)
     _logging.getLogger("litellm").setLevel(_logging.WARNING)
     logger.info("[DB] Alembic migrations complete.")
+
+    # TR-07 phase 3: conversations still in the old transcript tables become records (verified one by one, the database file
+    # backed up, and only then the tables dropped); see core/record/legacy_startup.py. Never stops the start.
+    from core.record.legacy_startup import run_startup_conversion as _run_startup_conversion
+    _conversion = await asyncio.to_thread(_run_startup_conversion)
+    logger.info("[RECORD] Legacy conversation step: %s", _conversion)
 
     # ── LocalBroker startup ───────────────────────────────────────────────────
     from core.broker import local_broker as _local_broker
@@ -212,20 +243,13 @@ async def lifespan(app: FastAPI):
     # (~/eva_workspace/{user_id}/skills/).  No startup pre-load is needed or
     # possible since there is no single global skills directory.
 
-    # Backfill any skills shipped since a user's last seed (e.g. new
-    # skills/ folders added to the repo after that user already signed up)
-    # into every existing user's workspace. New users already get every
-    # current skill automatically at signup (core/defaults/seeder.py's
-    # seed_user_defaults(), called from api/auth.py) -- this covers
-    # everyone who signed up before this backfill existed. Idempotent,
-    # non-fatal, safe on every boot -- see the function's own docstring.
+    # ORG-01 (2026-12-08): bring every user's defaults in line with the pack (backend/defaults/). The first start after an update is how
+    # new and changed defaults arrive; a default a user deleted stays deleted; their own items are never touched. Non-fatal.
     try:
-        from core.defaults.seeder import backfill_new_skills_for_all_users
-        await backfill_new_skills_for_all_users()
-    except Exception as _skill_backfill_exc:
-        logger.warning(
-            "[DEFAULTS] Skill backfill failed (non-fatal): %s", _skill_backfill_exc
-        )
+        from core.defaults.sync import sync_all_users
+        await sync_all_users()
+    except Exception as _defaults_sync_exc:
+        logger.warning("[DEFAULTS] Defaults sync failed (non-fatal): %s", _defaults_sync_exc)
 
     # ── Start ExecutionWorker as an in-process asyncio task ──────────────────
     # No longer requires a separate `python run_worker.py` process.
@@ -286,38 +310,24 @@ async def lifespan(app: FastAPI):
         import json as _json
 
         async def _trigger_subscribed_daemons(
-            event_type: str, event_data: dict, project_id: Optional[str] = None
+            event_type: str, event_data: dict, project_id: Optional[str] = None, user_id: Optional[str] = None
         ) -> None:
             from core.daemons.registry import daemon_registry as _dr
-            from core.daemons.runner import run_daemon as _run
-            import uuid as _uuid
+            from core.daemons.run_queue import EVENT, FULL, run_queue as _queue
             # P-05b fix (2026-07-27): project_id scopes which daemons are
             # even eligible to react -- see list_subscribed()'s docstring.
-            daemons = await _dr.list_subscribed(event_type, project_id=project_id)
+            daemons = await _dr.list_subscribed(event_type, project_id=project_id, user_id=user_id)
             for _daemon in daemons:
-                _eid = str(_uuid.uuid4())
                 _trigger = (
                     f"You have been triggered by an internal EVA event.\n"
                     f"Event type: {event_type}\n"
                     f"Event data: {_json.dumps(event_data)}"
                 )
-                try:
-                    await _dr.set_lifecycle_status(_daemon.user_id, _daemon.name, "running", execution_id=_eid)
-                except Exception as _ls_exc:
-                    logger.warning("[DAEMONS] set_lifecycle_status failed for %s: %s", _daemon.name, _ls_exc)
-
-                async def _run_ev(_d=_daemon, _e=_eid, _t=_trigger) -> None:
-                    # run_daemon uses LocalBroker internally
-                    _res = await _run(daemon=_d, execution_id=_e, override_trigger=_t)
-                    try:
-                        if _res.get("success"):
-                            await _dr.record_success(_d.user_id, _d.name)
-                        else:
-                            await _dr.record_failure(_d.user_id, _d.name, _res.get("error", ""))
-                    except Exception as _rec_exc:
-                        logger.warning("[DAEMONS] record_success/failure failed for %s: %s", _d.name, _rec_exc)
-
-                asyncio.create_task(_run_ev(), name=f"event-daemon-{_daemon.name}")
+                # One run of a daemon at a time: while one is going, this event waits its turn.
+                _submitted = await _queue.submit(_daemon, EVENT, override_trigger=_trigger)
+                if _submitted.state == FULL:
+                    logger.warning("[DAEMONS] %s is running and its line is full; one %s event is dropped",
+                                   _daemon.name, event_type)
 
         def _make_event_handler(evt_type: str):
             def _handler(event) -> None:
@@ -328,9 +338,10 @@ async def lifespan(app: FastAPI):
                 if evt_type == "execution.failed":
                     _data["error_type"] = getattr(event, "error_type", None)
                 _project_id = getattr(event, "project_id", None)
+                _user_id = getattr(event, "user_id", None)    # P-05c: a daemon reacts only to its own user's executions
                 try:
                     asyncio.get_running_loop().create_task(
-                        _trigger_subscribed_daemons(evt_type, _data, _project_id),
+                        _trigger_subscribed_daemons(evt_type, _data, _project_id, _user_id),
                         name=f"daemon-event-trigger-{evt_type}",
                     )
                 except Exception as _ct_exc:
@@ -363,6 +374,7 @@ async def lifespan(app: FastAPI):
     logger.info("[MCP] Session pool stopped.")
     await _local_broker.stop()
     logger.info("[BROKER] LocalBroker stopped.")
+    _instance_lock.release()
 
 app = FastAPI(lifespan=lifespan)
 
@@ -503,9 +515,13 @@ async def health_ready(auth=Depends(get_current_auth)):
         checks["worker"] = f"error: {exc}"
 
     all_ok = all(v == "ok" for v in checks.values())
+    # Q-07: prompt blocks that failed since the server started (a run goes on without a failed block, so it is shown here
+    # and in errors.log, but it does not change the readiness status the desktop shell polls).
+    from core.execution import prompt_blocks as _prompt_blocks  # noqa: PLC0415
     return JSONResponse(
         status_code=200 if all_ok else 503,
-        content={"status": "ready" if all_ok else "degraded", "checks": checks},
+        content={"status": "ready" if all_ok else "degraded", "checks": checks,
+                 "prompt_blocks": {"failures": _prompt_blocks.failures()}},
     )
 
 # Load all tools at startup (also called inside lifespan before worker start)
@@ -522,6 +538,8 @@ app.include_router(mcp_router)
 app.include_router(tools_router)
 app.include_router(executions_router)
 app.include_router(wakeups_router)  # Manual pause/resume/cancel for scheduled_wakeups (P-19 Tier A)
+app.include_router(task_suggestions_router)  # Task cards the model offered: list, start as a new chat, dismiss (suggest a task, 2026-12-06)
+app.include_router(defaults_router)
 app.include_router(providers_router)
 app.include_router(approval_router)  # Human-in-the-Loop approve/reject
 app.include_router(memory_router)    # Long-Term Memory CRUD (V3.0)
@@ -535,6 +553,10 @@ app.include_router(events_router)        # User-facing Event SSE feed (B-051)
 app.include_router(prompts_router)       # Prompt Enhancer (B-055)
 app.include_router(attachments_router)   # Attachment library + conversation attachments (B-066)
 app.include_router(hooks_router)         # Hook script CRUD (B-064)
+app.include_router(daemon_scripts_router)   # Scripts that script-mode daemons run (P-05a)
+app.include_router(storage_router)      # Where the disk space goes (H-01c, read-only)
+app.include_router(cleanup_router)      # The manual cleaner (P-21): scan, then (later) run, trash, purge
+app.include_router(delegations_router)  # Subagent threads of a conversation or a daemon run, after a reload (G-003 / T-04)
 app.include_router(metrics_router)      # Usage Metrics aggregation (B-073)
 app.include_router(internal_router)     # Localhost-only graceful-shutdown endpoint (V6.58 Phase 3)
 app.include_router(processes_router)    # Background process stop endpoint (Phase 3, background-process-supervision plan)

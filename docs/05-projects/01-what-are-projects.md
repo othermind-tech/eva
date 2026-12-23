@@ -54,7 +54,9 @@ Every project is a container for the things that belong to a piece of work:
 - **Workspace files** — files stored in the project workspace that EVA can read and write
 - **Knowledge** — documents indexed for semantic search, specific to this project
 
-Project-scoped agents, daemons, and MCP servers are only visible inside the project browser — they do not appear in the global Subagents, Daemon Agents, or MCP Servers panels.
+Project-scoped agents, daemons, and MCP servers are only visible inside the project's own sections — they do not appear in the global Sub-agents, Daemons, or MCP servers lists under **Capabilities**.
+
+A conversation that belongs to an **active** project also gets the **project tools** automatically — the ability to read and update the project's artifact files — without you asking, and the project's folder is where its relative file paths resolve. EVA's **agent memory** for such a conversation belongs to the project too, so what it learns in one chat is available in the project's other chats.
 
 And underlying all of it: a set of six artifact files that EVA maintains on your behalf.
 
@@ -92,7 +94,7 @@ After every execution turn, EVA reviews what happened in the conversation and pr
 
 New projects don't start with empty knowledge. EVA begins exploring the workspace in the background the moment a project is created — whether it's a managed workspace or points at an existing external directory, and whether it holds code, documents, or anything else. It reads what's there, works out what kind of project it actually is, and writes an initial `knowledge.eva` entry summarising the goal, structure, and how to work with it — before you've sent a single message.
 
-This runs as a background process dedicated to the project. It's invisible in the Daemon Agents panel and never fires on its own schedule — only at project creation, or when you trigger it manually.
+This runs as a background process dedicated to the project. It's invisible in the Daemon Agents list and never fires on its own schedule — only at project creation, or when you trigger it manually.
 
 **Sync now** — click the sync button in the project's header, or the matching icon next to a project in the sidebar, to re-run this exploration on demand. This is useful after you've changed an external workspace outside EVA — a `git pull`, a manual edit — and want EVA's knowledge of it refreshed without waiting for a real conversation to surface the change.
 

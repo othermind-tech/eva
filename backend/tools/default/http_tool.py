@@ -35,6 +35,7 @@ from config.settings import (
     HTTP_TOOL_MAX_TIMEOUT_SECONDS,
 )
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
 
 logger = logging.getLogger(__name__)
@@ -360,6 +361,9 @@ class HttpGetTool(ToolBase):
     summary="Make an HTTP POST request with a JSON body to a public URL.",
 )
 class HttpPostTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("external",)
+    effect_line = "Sent an HTTP POST to {url}"
     async def run(self, args: dict) -> ToolResult:
         result = await _do_post(
             url=args["url"],

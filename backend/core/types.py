@@ -18,6 +18,8 @@ class ChunkType(str, Enum):
     SUBAGENT = "subagent"                      # G-003: subagent lifecycle event
     STATUS = "status"                          # system status notification (e.g. summarising)
     PROVIDER_FALLBACK = "provider_fallback"    # V6.5 Phase 5: fallback chain switched providers
+    ASSISTANT_RECORD = "assistant_record"      # TR-01: the exact provider assistant message of one model call
+    TASKS = "tasks"                            # T-04: the live checklist of a run (a model's task_list, or the plan's steps)
 
 
 @dataclass
@@ -63,6 +65,10 @@ class ToolCallChunk:
     tool_name: str = ""
     arguments: Dict[str, Any] = None
     call_id: str = ""
+    # Set when the model's arguments could not be read (utils/tool_normalizer.py): ``arguments`` is then empty, the
+    # call is not run, and the agent loop answers it with a failed result that quotes ``raw_arguments`` (clipped).
+    argument_error: Optional[str] = None
+    raw_arguments: Optional[str] = None
 
 
 @dataclass
@@ -163,12 +169,35 @@ class StepProgressChunk:
 
 
 @dataclass
+class TasksChunk:
+    """
+    T-04: the live checklist of one agent in a run, always the WHOLE list (the client replaces what it shows).
+
+    Two sources feed it, so the user sees one checklist whichever way the run works: the ``task_list`` tool (a model's own
+    list, ``source="tool"``) and the plan runner (the plan's steps, ``source="plan"``; the model has no tool there).
+
+    ``agent``  whose list it is ("orchestrator" for the main agent, a subagent's name otherwise).
+    ``parent_call_id``  the id of the tool call that delegated to that subagent (null for the main agent): the pair (agent, parent_call_id)
+               names one list, so two delegations to the same agent in one run stay apart.
+    ``tasks``  [{"id": 1, "title": "...", "status": "..."}]; ``status`` is one of pending, in_progress, done, dropped (a model's
+               own words) or failed, skipped (a plan step that failed verification / was skipped), not_finished (set when the run
+               ended while the item was still open).
+    ``final``  True on the last event of a list: the run ended and every open item became ``not_finished``.
+    """
+    type: ChunkType = ChunkType.TASKS
+    agent: str = "orchestrator"
+    parent_call_id: Optional[str] = None     # the delegating tool call, for a subagent's list (two delegations to one agent stay apart)
+    tasks: Optional[List[Dict[str, Any]]] = None
+    source: str = "tool"
+    final: bool = False
+
+
+@dataclass
 class StatusChunk:
     """
     Emitted before the AI stream starts to notify the frontend of a
     background system event.  Currently used to surface conversation
-    summarisation so the frontend can show a dismissible indicator
-    (analogous to Claude's "Summarising conversation…" banner).
+    summarisation so the frontend can show a dismissible indicator.
 
     The SSE endpoint emits this as:
         event: status
@@ -211,6 +240,33 @@ class ProviderFallbackChunk:
 
 
 @dataclass
+class AssistantRecordChunk:
+    """
+    TR-01: the provider-owned replay record of ONE model call.
+
+    A handler yields this at most once, as the last chunk of a call, when it has
+    something to replay that the plain chunks do not carry (for example Anthropic's
+    thinking blocks with their signatures, or Gemini's thought signatures).
+
+    wire   The exact assistant message in the provider's own format. The core never
+           looks inside it; it is stored on the assistant message under ``_replay`` and
+           handed back to the SAME provider's handler on the next call
+           (providers/replay.py, ReplayPolicy.use_wire).
+    canon  Optional portable form {"content", "reasoning", "tool_calls"}. When omitted,
+           the agent loop builds it from the text / reasoning / tool-call chunks it saw.
+
+    It is consumed by AgentEngine and never forwarded to the client. A handler that
+    emits nothing gets a default record built by the loop, so handlers whose wire
+    format equals the portable form (the OpenAI-compatible family) need not emit one.
+    """
+    type: ChunkType = ChunkType.ASSISTANT_RECORD
+    provider: str = ""
+    model: str = ""
+    wire: Optional[Dict[str, Any]] = None
+    canon: Optional[Dict[str, Any]] = None
+
+
+@dataclass
 class SubagentChunk:
     """
     G-003: Emitted during subagent execution so the frontend can render a
@@ -230,7 +286,7 @@ class SubagentChunk:
     tool_name: Optional[str] = None
 
 
-StreamChunk = Union[TextChunk, ReasoningChunk, ToolCallChunk, ToolResultChunk, ErrorChunk, UsageChunk, StepProgressChunk, SubagentChunk, StatusChunk, ProviderFallbackChunk]
+StreamChunk = Union[TextChunk, ReasoningChunk, ToolCallChunk, ToolResultChunk, ErrorChunk, UsageChunk, StepProgressChunk, SubagentChunk, StatusChunk, ProviderFallbackChunk, AssistantRecordChunk, TasksChunk]
 
 # ============================================================================
 # Memory & Context Types (Non-streaming, internal)
@@ -243,7 +299,7 @@ Role = Literal["system", "user", "assistant", "tool"]
 class InferenceContext:
     """
     Immutable inference configuration derived from user session.
-    Shared across AgentEngine and MemoryEngine.
+    Shared across AgentEngine and the history builder.
     """
     provider: str
     model: str

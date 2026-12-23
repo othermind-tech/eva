@@ -48,7 +48,14 @@ class MessageResponse(BaseModel):
     tool_name: Optional[str]
     tool_args: Optional[Dict[str, Any]] = None
     tool_result: Optional[Dict[str, Any]] = None
+    # TR-07: the provider's id of the tool call this row is (or answers), so a result can be matched to its call exactly
+    tool_call_id: Optional[str] = None
     is_error: Optional[bool] = None
+    # TR-07: the model's reasoning of this call (on the first row of a tool round, and on an answer), when it gave any
+    reasoning: Optional[str] = None
+    # TR-07: what a notice row is about. ``type`` is "plan" (the plan that was carried out), "approval" (a decision at an
+    # approval gate) or "error" (the failure that ended a run); the shape of this object depends on it. None for other rows.
+    detail: Optional[Dict[str, Any]] = None
     created_at: datetime
 
     class Config:
@@ -63,10 +70,41 @@ class MessageResponse(BaseModel):
 
 class DeleteConversationResponse(BaseModel):
     deleted_conversation_id: str
+    # DB-05: the library files only this conversation used (None/0 when nothing was asked or removable)
+    deleted_files: int = 0
+    kept_files: int = 0
+    # P-29: what happened to its children when ``remove_children`` was sent (the removal card's results shape); None otherwise
+    children: Optional[Dict[str, Any]] = None
 
 
 class DeleteAllConversationsResponse(BaseModel):
     deleted_conversations: int
+    deleted_files: int = 0
+    kept_files: int = 0
+
+
+class LibraryFileResponse(BaseModel):
+    """One library file a conversation (or all of them) links to, for the delete dialog."""
+    attachment_id: str
+    filename: Optional[str] = None
+    attachment_type: str
+    size_bytes: Optional[int] = None
+    project_id: Optional[str] = None
+    shared: bool = False                  # another conversation also uses it: it is kept whatever is asked
+    other_conversations: int = 0
+
+
+class DeletePreviewResponse(BaseModel):
+    """GET /conversations/{id}/delete-preview and GET /conversations/all/delete-preview."""
+    conversation_id: Optional[str] = None  # None for "all"
+    files: List[LibraryFileResponse] = []
+    removable_count: int = 0               # files only the deleted conversation(s) use
+    removable_bytes: int = 0
+    shared_count: int = 0
+    attachment_delete_choice: str = "ask"  # the standing choice: "ask" | "delete" | "keep"
+    # P-29: the chats started from this one (its children, and theirs) and what removing them with it would do, in the removal card's
+    # plan shape (core/children.py::build_plan); None when it has none, and always None for "all".
+    children: Optional[Dict[str, Any]] = None
 
 
 # ── Q-03: generic shared response shapes ─────────────────────────────────────
@@ -104,6 +142,9 @@ class ChatAcceptedResponse(BaseModel):
     status: str
     # Execution mode determined by IntentRouter for this message.
     execution_mode: str = "conversational"
+    # TR-07: the id of the user message this request recorded, the same id the message list returns later. Edit and retry
+    # (DELETE .../messages?from_message_id=) cut at it, so a message sent in this session can be edited without a reload.
+    user_message_id: Optional[str] = None
 
 
 class CancelExecutionResponse(BaseModel):
@@ -126,6 +167,9 @@ class SessionUpdateResponse(BaseModel):
     fallback_chain: List[dict] = []
     # Human-in-the-Loop tool approval setting: "auto" | "always_ask" | "per_conversation"
     tool_approval_mode: str = "auto"
+    # Who decides a change to a project's policies.eva: "always_ask" | "per_conversation" | "auto".
+    policy_approval_mode: str = "always_ask"
+    protected_paths: List[str] = []
     # Permitted tool authority levels (comma-separated).
     allowed_authorities: str = "read_only,mutating,destructive"
     # Intent routing mode: "auto" | "chat" | "plan_execute"
@@ -135,9 +179,10 @@ class SessionUpdateResponse(BaseModel):
     # Maximum number of extra step extensions the agent may request during
     # execution before being forced to conclude.
     max_step_extensions: int = 2
+    step_limit_mode: str = "ask"                     # "ask" | "keep_going" (2026-12-15)
     # ── Long-Term Memory settings (V3.0) ──────────────────────────────────
     user_memory_enabled:  bool            = True
-    agent_scope_key:      Optional[str]   = None
+    agent_scope_key:      Optional[str]   = None     # DEPRECATED, ignored (the scope is the conversation's project)
     agent_memory_enabled: bool            = True
     # ── Skills mode (V3.1) ──────────────────────────────────────────────
     skills_mode: str = "auto"

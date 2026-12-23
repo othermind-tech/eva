@@ -84,6 +84,9 @@ def default_tool(
         cls.chat_excluded = chat_excluded or agent_only
         cls.category = category
         cls.summary = summary
+        # TR-09: a tool that changes state must say what it changes (registration fails otherwise)
+        from core.restore.effects import check_declaration
+        check_declaration(cls, name=name)
         DefaultToolRegistry.register(name, cls)
         return cls
     return wrapper
@@ -106,6 +109,8 @@ def custom_tool(
         cls.description = description
         cls.args_schema = args_schema
         cls.authority = authority
+        from core.restore.effects import check_declaration
+        check_declaration(cls, name=name)
         CustomToolRegistry.register(name, cls)
         return cls
     return wrapper

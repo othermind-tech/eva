@@ -35,7 +35,7 @@ jobs:
       - name: Run tests
         working-directory: backend
         shell: bash
-        run: .venv/Scripts/python.exe -m pytest tests/ -q
+        run: .venv/Scripts/python.exe -m pytest tests/ -q -o faulthandler_timeout=300
 
   frontend:
     runs-on: ubuntu-latest

@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
-from config.settings import MAX_PARALLEL_TASKS
+from config.settings import MAX_PARALLEL_TASKS, DELEGATE_TOOL_EXECUTION_TIMEOUT_SECONDS
 from core.tools.base import ToolBase, ToolAuthority, ToolResult
 from core.tools.registry import default_tool
 from core.agents.dynamic import build_dynamic_config as _build_dynamic_config
@@ -142,16 +142,23 @@ class _ExecutionView:
     without mutating the shared execution dataclass.
     """
 
-    def __init__(self, real_execution: Any, agent_name: str) -> None:
+    def __init__(self, real_execution: Any, agent_name: str, call_id: Optional[str] = None) -> None:
         # Use object.__setattr__ to bypass our own __setattr__
         object.__setattr__(self, "_real", real_execution)
         object.__setattr__(self, "caller_agent_name", agent_name)
+        object.__setattr__(self, "caller_call_id", call_id)      # T-04: the delegating call, for this child's checklist and events
+        # G-003: where this child sits (core/progress/delegation.py): the delegation its caller runs inside, and how deep it is
+        object.__setattr__(self, "parent_delegation", getattr(real_execution, "caller_call_id", None) or None)
+        object.__setattr__(self, "delegation_depth", int(getattr(real_execution, "delegation_depth", 0) or 0) + 1)
+        # P-27: this child's own scratch folder, inside the scratch of whoever started it
+        from core import scratch as _scratch
+        object.__setattr__(self, "scratch_rel", _scratch.helper_rel(_scratch.own_rel(real_execution), agent_name, call_id or agent_name))
 
     def __getattr__(self, name: str) -> Any:
         return getattr(object.__getattribute__(self, "_real"), name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name == "caller_agent_name":
+        if name in ("caller_agent_name", "caller_call_id", "delegation_depth", "parent_delegation", "scratch_rel"):
             object.__setattr__(self, name, value)
         else:
             setattr(object.__getattribute__(self, "_real"), name, value)
@@ -161,17 +168,38 @@ class _ExecutionView:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-async def _emit_subagent_chunk(shadow: Any, payload: dict) -> None:
-    """Append a subagent SSE chunk to the parent's shadow buffer (no-op if None)."""
+def _with_scratch_line(system_prompt: str, view: Any) -> str:
+    """P-27: a helper gets no Environment block, so it is told about its scratch folder here."""
+    try:
+        from core import scratch as _scratch
+        line = _scratch.prompt_line(_scratch.own_rel(view), daemon_run=_scratch.is_daemon_run(view))
+        return system_prompt + (chr(10) * 2 if system_prompt else "") + line if line else system_prompt
+    except Exception:  # noqa: BLE001
+        return system_prompt
+
+
+async def _emit_subagent_chunk(shadow: Any, payload: dict, parent_call_id: Optional[str] = None) -> None:
+    """Append a subagent SSE chunk to the parent's shadow buffer (no-op if None), tagged with the delegating call's id."""
     if shadow is None:
         return
     try:
-        await shadow.append(payload)
+        await shadow.append({**payload, "parent_call_id": parent_call_id})
     except Exception as exc:
         logger.debug("parallel_delegate: failed to emit subagent chunk: %s", exc)
 
 
-async def _run_one(
+async def _run_one(task: "ParallelTask", view: "_ExecutionView", *args: Any, **kwargs: Any) -> dict:
+    """P-27: the child's scratch is marked running while it runs, so its parent cannot clear it under it."""
+    from core import scratch as _scratch
+    folder = _scratch.own_dir(view)
+    _scratch.helper_started(folder)
+    try:
+        return await _run_one_inner(task, view, *args, **kwargs)
+    finally:
+        _scratch.helper_finished(folder)
+
+
+async def _run_one_inner(
     task: ParallelTask,
     view: _ExecutionView,
     cfg: Any,
@@ -198,6 +226,7 @@ async def _run_one(
     execution_id = getattr(view, "execution_id", "")
     shadow = getattr(view, "shadow", None)
     blackboard = getattr(view, "blackboard", None)
+    stream_call_id = getattr(view, "caller_call_id", None) or execution_id      # tags this child's events (T-04 / G-003)
 
     # Check for cancellation before starting
     cancel_token = getattr(view, "cancel_token", None)
@@ -249,7 +278,14 @@ async def _run_one(
     child_provider = provider
     child_model    = model
 
-    # Emit: started
+    # Emit: started (what the client shows for this delegation: core/progress/delegation.py)
+    from core.progress import delegation as _dg
+    _info = {"agent_name": agent_name, "parent_call_id": stream_call_id,
+             **_dg.started_fields(provider=child_provider, model=child_model, description=getattr(cfg, "description", None),
+                                  parent_delegation=getattr(view, "parent_delegation", None), depth=_dg.depth_of(view))}
+    from core.record.context import lane_sink as _open_lane  # noqa: PLC0415
+    _lane = _open_lane(view, agent_name)                    # opened before `started`, so the frame can say which lane this child is
+    _info["lane_id"] = _dg.lane_id_of(_lane)
     await _emit_subagent_chunk(shadow, {
         "type": "subagent",
         "event": "started",
@@ -257,18 +293,22 @@ async def _run_one(
         "dynamic": dynamic,
         "content": "",
         "tool_name": None,
-    })
+        **{k: _info[k] for k in ("provider", "model", "description", "started_at", "parent_delegation", "depth", "background", "execution_id", "lane_id")},
+    }, parent_call_id=stream_call_id)
     event_bus.publish(SubagentStarted(
         execution_id=execution_id,
         agent_name=agent_name,
         parent_call_id=execution_id,
     ))
 
+    await _dg.record(_lane, "start", _info)
+    # This child's own token: a stop of this child alone sets its flag; a stop of the run reaches it through the view's token.
+    _token = _dg.Token(getattr(view, "cancel_token", None))
     child_agent = AgentEngine(
         provider=child_provider,
         api_key=api_key,
         model=child_model,
-        system_prompt=cfg.system_prompt or "",
+        system_prompt=_with_scratch_line(cfg.system_prompt or "", view),
         reasoning=None,
         tools=child_tools,
         dispatcher=child_dispatcher,
@@ -278,7 +318,10 @@ async def _run_one(
         fallback_chain=fallback_chain or [],  # V6.5 Phase 3: inherit parent's fallback chain
         max_steps=child_max_steps, # G-005: per-instance cap, no module patching
         dynamic_registry=parent_dynamic_registry,
+        record_sink=_lane,          # TR-07: this invocation's own lane in the record
+        cancel_token=_token,
     )
+    _live = _dg.register(view, _lane, parent_call_id=stream_call_id, agent_name=agent_name, token=_token, task=task.task)
 
     user_message = task.task
     if task.context:
@@ -289,73 +332,127 @@ async def _run_one(
     text_parts: list[str] = []
     success = True
     error_msg = ""
+    # A few frames of text, not one per streamed piece (see core/progress/coalesce.py); flushed before anything that must follow it.
+    from core.progress.coalesce import TextCoalescer
+    coalescer = TextCoalescer()
+    usage = _dg.Usage()
+
+    outcome_now: dict = {}
+
+    def _finished() -> dict:
+        return _dg.finished_fields(provider=child_provider, model=child_model, started_monotonic=start_ms, usage=usage,
+                                   status=outcome_now.get("status"))
+
+    async def _emit_text(piece) -> None:
+        if piece:
+            await _emit_subagent_chunk(shadow, {
+                "type": "subagent", "event": "text", "agent_name": agent_name, "content": piece, "tool_name": None,
+            }, parent_call_id=stream_call_id)
 
     try:
         async for chunk in child_agent.call(messages, stream=True):
             chunk_type = getattr(chunk, "type", "")
 
-            if chunk_type == "text":
+            if chunk_type == "usage":
+                usage.add(chunk)
+
+            elif chunk_type == "text":
                 content = getattr(chunk, "content", "")
                 text_parts.append(content)
-                await _emit_subagent_chunk(shadow, {
-                    "type": "subagent",
-                    "event": "text",
-                    "agent_name": agent_name,
-                    "content": content,
-                    "tool_name": None,
-                })
+                await _emit_text(coalescer.add(content))
 
             elif chunk_type == "tool_call":
                 tool_name = getattr(chunk, "tool_name", "")
+                await _emit_text(coalescer.flush())
                 await _emit_subagent_chunk(shadow, {
                     "type": "subagent",
                     "event": "tool_call",
                     "agent_name": agent_name,
                     "content": "",
                     "tool_name": tool_name,
-                })
+                }, parent_call_id=stream_call_id)
 
             elif chunk_type == "error":
                 error_msg = getattr(chunk, "message", "Unknown error")
                 success = False
+                outcome_now["status"] = "failed"
+                await _emit_text(coalescer.flush())
                 await _emit_subagent_chunk(shadow, {
                     "type": "subagent",
                     "event": "failed",
                     "agent_name": agent_name,
                     "content": error_msg,
                     "tool_name": None,
-                })
+                    **_finished(),
+                }, parent_call_id=stream_call_id)
                 break
 
             # Cooperatively yield — lets other parallel coroutines make progress
             await asyncio.sleep(0)
 
+    except asyncio.CancelledError:
+        # The run this child belongs to was stopped: close its lane as cancelled (a reload must not show it running), then go on.
+        outcome_now["status"] = "cancelled"
+        await _dg.record(_lane, "end", {"agent_name": agent_name, "parent_call_id": stream_call_id, "status": "cancelled",
+                                        "final_text": _dg.STOPPED_MESSAGE, **_finished()})
+        _dg.unregister(_live)
+        raise
+
     except Exception as exc:
         success = False
         error_msg = str(exc)
+        outcome_now["status"] = "failed"
         logger.exception(
             "parallel_delegate: subagent raised exception",
             extra={"agent_name": agent_name, "execution_id": execution_id},
         )
+        await _emit_text(coalescer.flush())
         await _emit_subagent_chunk(shadow, {
             "type": "subagent",
             "event": "failed",
             "agent_name": agent_name,
             "content": error_msg,
             "tool_name": None,
-        })
+            **_finished(),
+        }, parent_call_id=stream_call_id)
 
     duration_ms = int((time.monotonic() - start_ms) * 1000)
     final_text = "".join(text_parts)
 
+    # A stop of this child ends the engine's loop quietly (no error chunk), so the token is what says it was stopped.
+    cancelled = bool(_token.cancelled)
+    if cancelled and success:
+        success, error_msg = False, _dg.STOPPED_MESSAGE
+        await _emit_text(coalescer.flush())
+        outcome_now["status"] = "cancelled"
+        await _emit_subagent_chunk(shadow, {
+            "type": "subagent", "event": "failed", "agent_name": agent_name, "content": error_msg, "tool_name": None, **_finished(),
+        }, parent_call_id=stream_call_id)
+    elif cancelled:
+        error_msg = error_msg or _dg.STOPPED_MESSAGE
+    outcome_now["status"] = _dg.outcome(success=success, cancelled=cancelled)
+
+    # The user's stop of this child, if that is what ended it (core/progress/user_stops.py).
+    from core.progress import user_stops as _us  # noqa: PLC0415
+    _stops = _us.of(view)
+    stop = _stops.get(_info.get("lane_id") or stream_call_id) if cancelled and _stops is not None else None
+    _why = {"stop_reason": stop.reason} if stop is not None and stop.reason else {}
+
     # Emit: completed / failed
+    await _emit_text(coalescer.flush())
     await _emit_subagent_chunk(shadow, {
         "type": "subagent",
         "event": "completed" if success else "failed",
         "agent_name": agent_name,
         "content": final_text if success else error_msg,
         "tool_name": None,
-    })
+        "success": success,
+        **_finished(),
+    }, parent_call_id=stream_call_id)
+    await _dg.record(_lane, "end", {"agent_name": agent_name, "parent_call_id": stream_call_id, "status": outcome_now["status"],
+                                    "final_text": final_text if success else (final_text or error_msg) if cancelled else error_msg,
+                                    **_why, **_finished()})
+    _dg.unregister(_live)
 
     event_bus.publish(SubagentCompleted(
         execution_id=execution_id,
@@ -400,6 +497,21 @@ async def _run_one(
             "output": final_text,
             "duration_ms": duration_ms,
         }
+    elif cancelled:
+        # Stopped by the user: a result of its own, so the main agent (and coordinate's next phase) can tell it from a failure.
+        stopped_result = {
+            "agent_name": agent_name,
+            "status": "cancelled",
+            "error": error_msg,
+            "partial_output": final_text,
+            "duration_ms": duration_ms,
+        }
+        if stop is not None:
+            from prompts.user_stops import result_instruction  # noqa: PLC0415
+            if stop.reason:
+                stopped_result["user_reason"] = stop.reason
+            stopped_result["instruction"] = result_instruction(stop.reason)
+        return stopped_result
     else:
         return {
             "agent_name": agent_name,
@@ -437,6 +549,12 @@ class ParallelDelegateTool(ToolBase):
     shared ConversationExecution object.
     """
 
+    # Like delegate_to_agent: the children are nested AgentEngines that protect themselves (their own chunk timeouts and
+    # max_steps), so the generic 300 s tool timeout is the wrong control. Found live (2026-11-29): three reviewers in one
+    # parallel_delegate call hit it, and the dispatcher then re-ran ALL of them from scratch on the next attempt.
+    execution_timeout_seconds = DELEGATE_TOOL_EXECUTION_TIMEOUT_SECONDS
+    starts_subagents = True      # asked about first once the user has stopped a delegation in the run (core/progress/user_stops.py)
+
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         # ------------------------------------------------------------------
         # 1. Parse and validate args
@@ -460,6 +578,11 @@ class ParallelDelegateTool(ToolBase):
         if execution is None:
             return ToolResult(result={"error": "parallel_delegate: no execution context."})
 
+        from core.progress import delegation as _dgd  # noqa: PLC0415  (G-003 / T-04, 2026-12-02)
+        _too_deep = _dgd.depth_refusal(execution, "parallel_delegate")
+        if _too_deep:
+            return ToolResult(result={"error": _too_deep})
+
         user_id = getattr(execution, "user_id", "")
 
         # ------------------------------------------------------------------
@@ -481,7 +604,7 @@ class ParallelDelegateTool(ToolBase):
         # Parent tool_hooks automatically apply to all parallel subagents because
         # the ToolDispatcher reads hook_definitions from get_user_session(user_id),
         # which is shared across parent and all child agents (same user_id).
-        # This matches Claude Code behaviour — no explicit hook copy needed.
+        # No explicit hook copy needed.
 
         # ------------------------------------------------------------------
         # 4. Resolve all subagent configs before starting any agent.
@@ -498,6 +621,9 @@ class ParallelDelegateTool(ToolBase):
                 # Duplicate agent_name in task list — allowed, each gets own view
                 continue
             cfg = await subagent_registry.get(user_id, task.agent_name)
+            from core.agents.registry import turned_off as _turned_off  # noqa: PLC0415
+            if _turned_off(cfg):                             # ORG-01: the user turned this agent off
+                return ToolResult(result={"error": _turned_off(cfg)})
             if cfg is None:
                 # Dynamic mode: build synthetic config from the task's inline args
                 task_args = task.dict()
@@ -515,10 +641,13 @@ class ParallelDelegateTool(ToolBase):
         # ------------------------------------------------------------------
         # 5. Build per-child execution views and run concurrently
         # ------------------------------------------------------------------
+        # T-04 / G-003: each child's events and checklist carry '<this call's id>#<its position>' (the same agent may appear twice in
+        # one call, so the call's id alone would not tell them apart; the part before '#' is the delegating call).
+        _call_id = getattr(self, "call_id", None)
         coroutines = [
             _run_one(
                 task=task,
-                view=_ExecutionView(execution, task.agent_name),
+                view=_ExecutionView(execution, task.agent_name, f"{_call_id}#{i}" if _call_id else None),
                 cfg=configs[task.agent_name],
                 provider=provider,
                 model=model,
@@ -527,7 +656,7 @@ class ParallelDelegateTool(ToolBase):
                 fallback_chain=session.get("fallback_chain") or [],  # V6.5 Phase 3
                 dynamic=dynamic_flags.get(task.agent_name, False),
             )
-            for task in tasks
+            for i, task in enumerate(tasks)
         ]
 
         results: List[dict] = await asyncio.gather(*coroutines)

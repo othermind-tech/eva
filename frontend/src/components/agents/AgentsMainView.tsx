@@ -11,6 +11,7 @@ export default function AgentsMainView() {
   if (agentBrowseId !== null) {
     return (
       <AgentEditView
+        key={agentBrowseId}   // a fresh form per agent (e.g. after making a copy, the copy's page opens)
         agentName={agentBrowseId === '__new__' ? null : agentBrowseId}
         onBack={setViewAgents}
         onSaved={setViewAgents}

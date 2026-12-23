@@ -5,6 +5,7 @@ import type {
   LiveProviderModelsOut,
   ModelCapabilities,
   ProviderCostsOut,
+  ProviderBalance,
 } from '@/types/api'
 
 export const toolsApi = {
@@ -38,6 +39,12 @@ export const providersApi = {
     const qs = provider ? `?provider=${encodeURIComponent(provider)}` : ''
     return post<{ provider?: string; message: string }>(`/providers/models/refresh${qs}`)
   },
+
+  // TR-11: remaining account credit. Kimi, DeepSeek and Ollama Cloud have a balance API; every other
+  // provider answers 200 with `supported: false` and a reason (no key needed). Errors are 404, 424
+  // (EVA_KEY_NOT_CONFIGURED / EVA_KEY_REJECTED), 429 and 502 - never 401, so none of them is an expired session.
+  getBalance: (provider: string) =>
+    get<ProviderBalance>(`/providers/${encodeURIComponent(provider)}/balance`),
 
   // V4.3 (B-023): aggregated token usage + estimated USD spend
   getCosts: (options?: { provider?: string; from_date?: string; to_date?: string }) => {

@@ -1,7 +1,6 @@
 ﻿# EVA Documentation — Master Index
 
-**Version:** 1.0 (Electron App Release)  
-**Last updated:** October 2026  
+**Last updated:** December 2026  
 **Status key:** ✅ Complete · 🔧 Draft · 📋 Planned
 
 ---
@@ -11,8 +10,9 @@
 | # | Document | Status |
 |---|----------|--------|
 | 1 | [Getting Started](01-introduction/01-getting-started.md) | ✅ |
-| 2 | [What is EVA?](01-introduction/02-what-is-eva.md) | ✅ |
-| 3 | [Key Concepts Glossary](01-introduction/03-key-concepts-glossary.md) | ✅ |
+| 2 | [Finding Your Way Around](01-introduction/04-finding-your-way-around.md) | ✅ |
+| 3 | [What is EVA?](01-introduction/02-what-is-eva.md) | ✅ |
+| 4 | [Key Concepts Glossary](01-introduction/03-key-concepts-glossary.md) | ✅ |
 
 ## Conversations & Chat
 
@@ -24,7 +24,8 @@
 | 4 | [Approvals](02-conversations/04-approvals.md) | ✅ |
 | 5 | [Conversation History](02-conversations/05-conversation-history.md) | ✅ |
 | 6 | [Long Conversations](02-conversations/06-long-conversations.md) | ✅ |
-| 7 | [Activity and the Preview Pane](02-conversations/07-activity-and-preview.md) | ✅ |
+| 7 | [Activity, Alerts and the Preview Pane](02-conversations/07-activity-and-preview.md) | ✅ |
+| 8 | [Rewind, Fork & Summarize](02-conversations/08-rewind-fork-and-summarize.md) | ✅ |
 
 ## Tools
 
@@ -99,11 +100,12 @@
 |---|----------|--------|
 | 1 | [Providers & Models](13-providers/01-configuring-providers.md) | ✅ |
 
-## Analytics
+## Usage & Storage
 
 | # | Document | Status |
 |---|----------|--------|
 | 1 | [Usage and Costs](14-analytics/01-usage-and-costs.md) | ✅ |
+| 2 | [Storage and Cleanup](14-analytics/02-storage-and-cleanup.md) | ✅ |
 
 ## Configuration Reference
 
@@ -117,6 +119,7 @@
 
 | — | [EVA vs Competitors](16-appendix/01-eva-vs-competitors.md) | ✅ |
 | — | [Privacy & Security](16-appendix/02-privacy-and-security.md) | ✅ |
+| — | [Privacy Policy](PRIVACY.md) | ✅ |
 | — | [Technology Stack](16-appendix/03-technology-stack.md) | ✅ |
 | — | [Open Source](16-appendix/04-open-source.md) | ✅ |
 

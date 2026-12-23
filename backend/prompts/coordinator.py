@@ -28,7 +28,7 @@
 # literal JSON braces that .format() would misinterpret as format fields
 # (same landmine already worked around in prompts/memory.py).
 #
-# A-05 (gap report): rule 1 used to forbid inventing agent names outright.
+# A-05: rule 1 used to forbid inventing agent names outright.
 # That predates delegate_to_agent's dynamic-subagent mechanism (V5.0 Sprint
 # 3, shipped after this tool's V4.11 original) -- it was never revisited
 # once the capability existed elsewhere. Rule 1 below now allows it, reusing

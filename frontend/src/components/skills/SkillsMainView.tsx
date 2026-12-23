@@ -25,6 +25,7 @@ export default function SkillsMainView() {
   if (skillBrowseId) {
     return (
       <SkillFolderView
+        key={skillBrowseId}   // a fresh page per skill (e.g. after making a copy, the copy's page opens)
         name={skillBrowseId}
         onBack={setViewSkills}
         onOpenFile={setViewSkillFile}

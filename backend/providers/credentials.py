@@ -33,6 +33,7 @@ import threading
 import time
 from typing import Dict, Optional, Protocol, Tuple
 
+from core.security import known_secrets   # S-13: values EVA reads are masked in what it stores
 from providers import registry
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,7 @@ def get_api_key(provider: str) -> Optional[str]:
     with _lock:
         hit = _cache.get(name)
         if hit and now - hit[0] < _CACHE_TTL_SECONDS:
+            known_secrets.register(f"provider:{provider}", hit[1])
             return hit[1]
         backend = _backend
     try:
@@ -150,6 +152,7 @@ def get_api_key(provider: str) -> Optional[str]:
     with _lock:
         if _backend is backend:
             _cache[name] = (now, value)
+    known_secrets.register(f"provider:{provider}", value)
     return value
 
 
@@ -160,6 +163,7 @@ def set_api_key(provider: str, value: str) -> str:
     if not name:
         raise ValueError(f"Provider '{provider}' does not use an API key.")
     _backend.set(name, value)
+    known_secrets.register(f"provider:{provider}", value)
     with _lock:
         _cache.pop(name, None)
     return name
@@ -194,12 +198,15 @@ def has_api_key(provider: str) -> bool:
 def read_secret(name: str) -> Optional[str]:
     """The stored value of a named secret, or None if it is absent. Raises if
     the store cannot be read (unlike get_api_key, which treats that as absent)."""
-    return _backend.get(name) or None
+    value = _backend.get(name) or None
+    known_secrets.register(f"secret:{name}", value)
+    return value
 
 
 def write_secret(name: str, value: str) -> None:
     """Store a named secret."""
     _backend.set(name, value)
+    known_secrets.register(f"secret:{name}", value)
 
 
 def current_backend() -> CredentialBackend:

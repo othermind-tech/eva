@@ -13,7 +13,9 @@ against a throw-away database, vector store and workspace in a temp folder and n
 Starts the exe against a throw-away database and log folder (port 8000, like Electron does), then checks:
 health, migrations, signup/login, tools, default agents, skills, default MCPs, daemons, the provider
 capability data, a real PDF through ingest + search (pypdf + the bundled ONNX model + ChromaDB), a
-password-protected PDF (must fail with a clear error), and that the logs contain no missing-module errors.
+password-protected PDF (must fail with a clear error), the clock schedules of daemons (preview, save, refusals, the
+computer's time zone: cronsim and tzlocal must be bundled), a SECOND backend on the same data (must be refused with exit
+code 73 and leave the first one's running record alone: B-107), and that the logs contain no missing-module errors.
 Exit code 0 only when every check passes. Needs `requests` and `pypdf` (both in the build environment).
 """
 import io
@@ -27,6 +29,7 @@ import tempfile
 import time
 import uuid
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -48,13 +51,15 @@ from core.tools.loader import load_all_tools
 from core.tools.registry import DefaultToolRegistry, CustomToolRegistry
 load_all_tools()
 src = Path(sys.argv[1])
+_MANIFEST = json.loads((src / "defaults" / "manifest.json").read_text(encoding="utf-8"))
 cfg = Config(str(src / "alembic.ini"))
 cfg.set_main_option("script_location", str(src / "alembic"))
 print("PROBE" + json.dumps({
     "tools": len(DefaultToolRegistry.all()) + len(CustomToolRegistry.all()),
-    "agents": len(list((src / "default_agents").glob("*.yaml"))),
-    "skills": len([d for d in (src / "skills").iterdir() if (d / "SKILL.md").is_file()]),
-    "mcps": len(list((src / "default_mcps").glob("*.yaml"))),
+    # ORG-01: one defaults pack; its manifest lists every default
+    "agents": sum(1 for i in _MANIFEST["items"] if i["kind"] == "agent"),
+    "skills": sum(1 for i in _MANIFEST["items"] if i["kind"] == "skill"),
+    "mcps": sum(1 for i in _MANIFEST["items"] if i["kind"] == "mcp"),
     "head": ScriptDirectory.from_config(cfg).get_current_head(),
 }))
 """
@@ -127,6 +132,23 @@ def locked_pdf():
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def plant_running_record(db_path, execution_id):
+    """A run the first backend is 'in the middle of' (started 10 minutes ago): what a second backend's start-up recovery would mark aborted."""
+    con = sqlite3.connect(db_path, timeout=30)
+    try:
+        cols = {r[1]: r for r in con.execute("PRAGMA table_info(execution_metrics)")}
+        row = {"execution_id": execution_id, "conversation_id": "smoke-c", "user_id": "smoke-u", "status": "running",
+               "created_at": (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S.000000")}
+        row = {k: v for k, v in row.items() if k in cols}
+        for name, (_cid, _n, typ, notnull, default, _pk) in cols.items():
+            if notnull and default is None and name not in row:        # NOT NULL without a default
+                row[name] = "" if any(t in (typ or "").upper() for t in ("CHAR", "TEXT")) else 0
+        con.execute("INSERT INTO execution_metrics (%s) VALUES (%s)" % (",".join(row), ",".join("?" * len(row))), list(row.values()))
+        con.commit()
+    finally:
+        con.close()
 
 
 def wait_for_job(headers, job_id, tries):
@@ -217,6 +239,51 @@ try:
               status.get("status") in ("failed", "error") and bool(status.get("error")), str(status)[:200])
     else:
         check("locked PDF rejected up front", resp.status_code in (400, 415, 422), f"{resp.status_code} {resp.text[:120]}")
+
+    # Clock schedules (P-17): needs cronsim and tzlocal in the bundle, and the migration that adds the columns.
+    pv = requests.post(BASE + "/daemons/schedule/preview", headers=H, timeout=60,
+                       json={"schedule_cron": "30 8 * * 1-5", "schedule_timezone": "Europe/London", "count": 3})
+    pj = pv.json() if pv.status_code == 200 else {}
+    check("schedule preview: words and three next times",
+          bool(pj.get("valid")) and len(pj.get("next_runs") or []) == 3 and "Monday" in (pj.get("text") or ""), str(pj)[:160])
+    pv = requests.post(BASE + "/daemons/schedule/preview", headers=H, timeout=60, json={"schedule_cron": "*/5 * * * *"})
+    pj = pv.json() if pv.status_code == 200 else {}
+    check("schedule preview refuses every 5 minutes with a reason", pv.status_code == 200 and pj.get("valid") is False
+          and "every 5 minutes" in (pj.get("error") or ""), str(pj)[:160])
+    saved = requests.post(BASE + "/daemons", headers=H, timeout=60, json={
+        "name": "smoke-schedule", "schedule_cron": "0 9 * * *", "schedule_timezone": "Asia/Kolkata", "trigger_message": "x"})
+    sj = saved.json() if saved.status_code == 200 else {}
+    check("clock schedule saved (cron, zone, next run, no interval)", saved.status_code == 200 and sj.get("schedule_cron") == "0 9 * * *"
+          and sj.get("schedule_timezone") == "Asia/Kolkata" and bool(sj.get("next_run_at")) and sj.get("run_interval_seconds") is None, str(sj)[:160])
+    nozone = requests.post(BASE + "/daemons", headers=H, timeout=60,
+                           json={"name": "smoke-schedule-2", "schedule_cron": "0 9 * * *", "trigger_message": "x"})
+    zj = nozone.json() if nozone.status_code == 200 else {}
+    check("no zone given: the profile's or the computer's is used (tzlocal bundled)", bool(zj.get("schedule_timezone")), str(zj.get("schedule_timezone")))
+    both = requests.post(BASE + "/daemons", headers=H, timeout=60,
+                         json={"name": "smoke-both", "schedule_cron": "0 9 * * *", "run_interval_seconds": 600})
+    check("an interval and a schedule together are refused (422)", both.status_code == 422, str(both.status_code))
+    fast = requests.post(BASE + "/daemons", headers=H, timeout=60, json={"name": "smoke-fast", "schedule_cron": "*/15 * * * *"})
+    check("a schedule more often than once an hour is refused (422)", fast.status_code == 422, str(fast.status_code))
+    back = get("/daemons/smoke-schedule")
+    check("clock schedule read back with its words", back.status_code == 200 and "09:00" in (back.json().get("schedule_text") or ""),
+          str(back.json().get("schedule_text")) if back.status_code == 200 else str(back.status_code))
+
+    # One backend per data folder (B-107): a second copy on the same data must be refused (exit code 73) before it touches anything.
+    # Without the lock its start-up recovery would mark the first copy's running work as aborted, so a run is planted to show it.
+    plant_running_record(T / "eva.db", "smoke-live-run")
+    try:
+        second = subprocess.run([str(EXE)], cwd=EXE.parent, env=dict(env, EVA_INSTANCE_LOCK_WAIT_SECONDS="1"),
+                                capture_output=True, text=True, timeout=120)
+        refused, said = second.returncode == 73, "already running" in (second.stderr or "")
+        detail = f"exit {second.returncode}; {(second.stderr or '').strip()[:100]}"
+    except subprocess.TimeoutExpired:
+        refused, said, detail = False, False, "the second backend kept running (no lock)"
+    check("a second backend on the same data is refused (exit 73, says why)", refused and said, detail)
+    record = sqlite3.connect(T / "eva.db", timeout=30).execute(
+        "select status from execution_metrics where execution_id='smoke-live-run'").fetchall()
+    check("the first backend's running record was left alone", record == [("running",)], str(record))
+    check("the first backend still answers", requests.get(BASE + "/health", timeout=30).status_code == 200)
+    check("the lock files are in the data folder", (T / "eva.lock").is_file())
 
     versions = sqlite3.connect(T / "eva.db").execute("select version_num from alembic_version").fetchall()
     check(f"migrations at head ({EXPECTED['head']})", versions == [(EXPECTED["head"],)], str(versions))

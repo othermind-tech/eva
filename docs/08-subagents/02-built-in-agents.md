@@ -1,6 +1,6 @@
 # Built-in Agents
 
-EVA ships with thirteen specialised agents, pre-configured and ready to use from day one. They cover the most common categories of technical work — plus one that runs your skills for you — and are available in any Plan mode task without any setup.
+EVA ships with fourteen specialised agents, pre-configured and ready to use from day one. They cover the most common categories of technical work — plus one that runs your skills for you and one that challenges findings — and are available in any Plan mode task without any setup.
 
 ---
 
@@ -20,6 +20,7 @@ EVA ships with thirteen specialised agents, pre-configured and ready to use from
 | error-diagnostician | 15 | Diagnoses runtime errors and stack traces; identifies root cause and produces a specific fix |
 | deployment-agent | 15 | Generates Dockerfiles, docker-compose configs, and CI/CD pipelines; never runs destructive production commands without confirmation |
 | self-improvement-agent | 15 | Reviews EVA's memory quality and behaviour patterns; produces advisory improvement suggestions |
+| critic | 12 | Tries to prove numbered findings wrong, checking each against its sources; read-only |
 | skill-runner | 30 | Finds and faithfully follows a skill, start to finish, for a delegated task — built for automated runs such as daemons |
 
 ---
@@ -30,7 +31,7 @@ EVA ships with thirteen specialised agents, pre-configured and ready to use from
 
 Conducts comprehensive research on any topic: breaks the question into sub-questions, runs multiple independent searches, cross-references sources, and produces a structured report with citations. Designed for questions where a single web lookup is insufficient — market research, technical background reading, competitive analysis, academic surveys.
 
-Uses web search, news search, HTTP fetch, file read/write, and the Knowledge Base.
+Hands its long report back as a file in its scratch folder, with the path and format, rather than pasting it into the reply. Uses web search, news search, HTTP fetch, file read/write, and the Knowledge Base.
 
 ---
 
@@ -132,11 +133,21 @@ Uses file read/write, shell, web search, HTTP fetch, and git read tools.
 
 An introspective agent that audits EVA's memory quality and identifies gaps in its configuration. It reads your stored memory entries to surface problems — stale facts that are no longer true, contradictory entries that need reconciling, and vague entries that are too imprecise to be useful. It also scans your configured agents and skills to identify capability gaps: task types you request repeatedly that no specialist agent handles well.
 
-**Example:** After several weeks of use, you ask EVA to run a self-review. The agent reads your memory and finds three issues — a deadline entry from three months ago that is now past, two conflicting preference entries ("prefers concise responses" vs "always provide full explanations"), and a note from a past PEV task recording that data analysis requests frequently required extra clarification. It reads your agent list and notes you have no customised variant of the data-analyst agent. Its report recommends: delete the expired deadline, decide which response-length preference is current and remove the other, and consider cloning the data-analyst agent with a system prompt tuned to the kind of analysis you do most. You act on those suggestions through the Memory panel and Subagents panel — the agent itself changes nothing.
+**Example:** After several weeks of use, you ask EVA to run a self-review. The agent reads your memory and finds three issues — a deadline entry from three months ago that is now past, two conflicting preference entries ("prefers concise responses" vs "always provide full explanations"), and a note from a past PEV task recording that data analysis requests frequently required extra clarification. It reads your agent list and notes you have no customised variant of the data-analyst agent. Its report recommends: delete the expired deadline, decide which response-length preference is current and remove the other, and consider cloning the data-analyst agent with a system prompt tuned to the kind of analysis you do most. You act on those suggestions through **Capabilities → Memory** and **Capabilities → Sub-agents** — the agent itself changes nothing.
 
 Its output is always advisory: a structured report saved to memory for future reference. It has no ability to delete entries, edit agent definitions, or modify skill files.
 
 Uses memory recall and write tools, file read, and the Knowledge Base.
+
+---
+
+### critic
+
+An adversarial reviewer. Given numbered findings and the evidence behind them — but not how the author reached them — it tries to prove each one wrong: does a source really say this, do two sources disagree, is a number or date misplaced, does the conclusion go further than the evidence? It returns a verdict per claim (*holds*, *weakened*, *refuted* or *unverifiable*) in a fixed format, quoting the sentence that settles each point.
+
+Used by the **adversarial-review** skill to challenge research before it is given to you. Read-only: it can read files, search, and fetch pages, but can't write files or run commands. For a more independent review, give the critic a different model than the one doing the work.
+
+Uses file read, file search, web search, HTTP fetch, and the Knowledge Base.
 
 ---
 
@@ -149,6 +160,10 @@ It exists mainly for **automated runs**. In a normal conversation, EVA reaches f
 It remembers nothing beyond the task it was given, so include the skill name or path and anything it needs to know in the task itself. Its step limit is 30 to leave room for reading project context before writing.
 
 Uses file listing and read, file search, project file read/write, and the Knowledge Base.
+
+---
+
+> Built-in agents are read-only: you can turn one on or off, change its model and step limit, or make a copy to edit freely — see [Creating Custom Agents](03-creating-custom-agents.md#changing-a-built-in-default-agent).
 
 ---
 

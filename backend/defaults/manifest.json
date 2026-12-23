@@ -1,0 +1,176 @@
+{
+  "format": 1,
+  "about": "EVA's defaults pack (ORG-01). Every default is listed here with its kind, plain name and path; its internal id is eva-default:<kind>:<name> and its version is the hash of its content. core/defaults/pack.py reads it.",
+  "items": [
+    {
+      "kind": "agent",
+      "name": "code-review-agent",
+      "path": "agents/code-review-agent.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "coding-agent",
+      "path": "agents/coding-agent.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "critic",
+      "path": "agents/critic.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "data-analyst",
+      "path": "agents/data-analyst.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "deep-research",
+      "path": "agents/deep-research.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "deployment-agent",
+      "path": "agents/deployment-agent.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "documentation-writer",
+      "path": "agents/documentation-writer.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "error-diagnostician",
+      "path": "agents/error-diagnostician.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "file-system-analyst",
+      "path": "agents/file-system-analyst.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "git-agent",
+      "path": "agents/git-agent.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "security-reviewer",
+      "path": "agents/security-reviewer.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "self-improvement-agent",
+      "path": "agents/self-improvement-agent.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "skill-runner",
+      "path": "agents/skill-runner.yaml"
+    },
+    {
+      "kind": "agent",
+      "name": "testing-agent",
+      "path": "agents/testing-agent.yaml"
+    },
+    {
+      "kind": "skill",
+      "name": "adr-writer",
+      "path": "skills/adr-writer"
+    },
+    {
+      "kind": "skill",
+      "name": "adversarial-review",
+      "path": "skills/adversarial-review"
+    },
+    {
+      "kind": "skill",
+      "name": "agent-builder",
+      "path": "skills/agent-builder"
+    },
+    {
+      "kind": "skill",
+      "name": "code-reviewer",
+      "path": "skills/code-reviewer"
+    },
+    {
+      "kind": "skill",
+      "name": "commit-message-conventions",
+      "path": "skills/commit-message-conventions"
+    },
+    {
+      "kind": "skill",
+      "name": "daemon-builder",
+      "path": "skills/daemon-builder"
+    },
+    {
+      "kind": "skill",
+      "name": "debug-orchestrator",
+      "path": "skills/debug-orchestrator"
+    },
+    {
+      "kind": "skill",
+      "name": "memory-curator",
+      "path": "skills/memory-curator"
+    },
+    {
+      "kind": "skill",
+      "name": "playwright-browser-testing",
+      "path": "skills/playwright-browser-testing"
+    },
+    {
+      "kind": "skill",
+      "name": "pr-description-writer",
+      "path": "skills/pr-description-writer"
+    },
+    {
+      "kind": "skill",
+      "name": "pr-review-orchestrator",
+      "path": "skills/pr-review-orchestrator"
+    },
+    {
+      "kind": "skill",
+      "name": "project-context",
+      "path": "skills/project-context"
+    },
+    {
+      "kind": "skill",
+      "name": "python-best-practices",
+      "path": "skills/python-best-practices"
+    },
+    {
+      "kind": "skill",
+      "name": "python-helper",
+      "path": "skills/python-helper"
+    },
+    {
+      "kind": "skill",
+      "name": "sdlc-orchestrator",
+      "path": "skills/sdlc-orchestrator"
+    },
+    {
+      "kind": "skill",
+      "name": "security-checklist",
+      "path": "skills/security-checklist"
+    },
+    {
+      "kind": "skill",
+      "name": "testing-conventions",
+      "path": "skills/testing-conventions"
+    },
+    {
+      "kind": "skill",
+      "name": "typescript-react-patterns",
+      "path": "skills/typescript-react-patterns"
+    },
+    {
+      "kind": "skill",
+      "name": "web-search-methodology",
+      "path": "skills/web-search-methodology"
+    },
+    {
+      "kind": "mcp",
+      "name": "playwright",
+      "path": "mcps/playwright.yaml"
+    }
+  ]
+}

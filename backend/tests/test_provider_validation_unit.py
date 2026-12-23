@@ -150,8 +150,7 @@ class DaemonEndpointTests(unittest.IsolatedAsyncioTestCase):
         row = MagicMock(id="d1", name="nightly", description=None, model=None, provider=None)
         reg.upsert = AsyncMock(return_value=row)
         with patch.object(daemons, "daemon_registry", reg), \
-             patch.object(daemons, "_to_response", lambda r: "ok"), \
-             patch.object(daemons.ConversationJournal, "write_daemon_meta", MagicMock()):
+             patch.object(daemons, "_to_response", lambda r: "ok"):
             if fn_name == "upsert_daemon":
                 out = await daemons.upsert_daemon(body, auth={"user_id": "u"})
             else:

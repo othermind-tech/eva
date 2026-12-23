@@ -5,15 +5,15 @@ import { authApi } from '@/api/auth'
 
 const fieldInput: React.CSSProperties = {
   flex: 1, padding: '10px 13px',
-  background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)',
-  borderRadius: 9, color: 'var(--text-primary)', fontSize: 13.5,
+  background: 'var(--surface-2)', border: '1px solid var(--border)',
+  borderRadius: 'var(--r-ctl)', color: 'var(--text)', fontSize: 'var(--fs-md)',
   outline: 'none', transition: 'border-color 150ms ease',
   fontFamily: 'inherit',
 }
 const fieldLabel: React.CSSProperties = {
-  display: 'block', fontSize: 10.5, fontWeight: 700,
+  display: 'block', fontSize: 'var(--fs-xs)', fontWeight: 600,
   letterSpacing: '0.08em', textTransform: 'uppercase',
-  color: 'var(--text-muted)', marginBottom: 6,
+  color: 'var(--text-3)', marginBottom: 6,
 }
 
 // Must stay at module level: declared inside ChangePasswordModal it is a new component type on every
@@ -37,10 +37,10 @@ const PwdField = ({
         style={{
           ...fieldInput,
           paddingRight: 40,
-          borderColor: error ? 'var(--danger)' : undefined,
+          borderColor: error ? 'var(--bad)' : undefined,
         }}
-        onFocus={e => (e.currentTarget.style.borderColor = error ? 'var(--danger)' : 'rgba(0,201,255,0.4)')}
-        onBlur={e  => (e.currentTarget.style.borderColor = error ? 'var(--danger)' : 'var(--border-dim)')}
+        onFocus={e => (e.currentTarget.style.borderColor = error ? 'var(--bad)' : 'color-mix(in srgb, var(--accent) 40%, transparent)')}
+        onBlur={e  => (e.currentTarget.style.borderColor = error ? 'var(--bad)' : 'var(--border)')}
       />
       <button
         type="button"
@@ -48,13 +48,13 @@ const PwdField = ({
         style={{
           position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
           background: 'none', border: 'none', cursor: 'pointer',
-          color: 'var(--text-muted)', padding: 2, display: 'flex', alignItems: 'center',
+          color: 'var(--text-3)', padding: 2, display: 'flex', alignItems: 'center',
         }}
       >
         {show ? <EyeOff size={14} /> : <Eye size={14} />}
       </button>
     </div>
-    {error && <p style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 5 }}>{error}</p>}
+    {error && <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginTop: 5 }}>{error}</p>}
   </div>
 )
 
@@ -104,7 +104,7 @@ export default function ChangePasswordModal({ onClose }: { onClose: () => void }
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 3000,
-        background: 'rgba(6,9,15,0.5)',
+        background: 'color-mix(in srgb, var(--bg) 50%, transparent)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
       }}
     >
@@ -112,31 +112,31 @@ export default function ChangePasswordModal({ onClose }: { onClose: () => void }
         onClick={e => e.stopPropagation()}
         style={{
           width: 440,
-          background: 'var(--bg-surface1)',
-          border: '1px solid var(--border-mid)',
-          borderRadius: 16,
+          background: 'var(--surface-1)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--r-surf)',
           display: 'flex', flexDirection: 'column',
           overflow: 'hidden',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.8)',
+          boxShadow: 'var(--shadow-pop)',
         }}
       >
         {/* Header */}
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '18px 20px 14px',
-          borderBottom: '1px solid var(--border-dim)',
+          borderBottom: '1px solid var(--border)',
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div style={{
-              width: 32, height: 32, borderRadius: 9,
-              background: 'rgba(0,201,255,0.08)', border: '1px solid rgba(0,201,255,0.2)',
+              width: 32, height: 32, borderRadius: 'var(--r-ctl)',
+              background: 'color-mix(in srgb, var(--accent) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>
-              <KeyRound size={15} style={{ color: 'var(--eva-primary)' }} />
+              <KeyRound size={15} style={{ color: 'var(--accent)' }} />
             </div>
             <div>
-              <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>Update Password</div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 1 }}>Choose a strong, unique password</div>
+              <div style={{ fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>Update Password</div>
+              <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginTop: 1 }}>Choose a strong, unique password</div>
             </div>
           </div>
           <button className="icon-btn" style={{ width: 28, height: 28 }} onClick={onClose}>
@@ -183,7 +183,7 @@ export default function ChangePasswordModal({ onClose }: { onClose: () => void }
             onClick={() => changePwd()}
           >
             {changing
-              ? <><Loader2 size={13} className="animate-spin" /> Updating…</>
+              ? <><Loader2 size={13} className="u-spin" /> Updating…</>
               : <><Check size={13} /> Update Password</>
             }
           </button>

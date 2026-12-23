@@ -3,6 +3,8 @@ import { Wand2, RefreshCw, Loader2, ChevronDown, Plus, UploadCloud, Search, X, A
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { skillsApi } from '@/api/skills'
 import SkillCreateForm from './SkillCreateForm'
+import { extractErrorDetail } from '@/lib/errors'
+import { DefaultMarks, DeletedDefaults } from '@/components/defaults/DefaultsBits'
 
 // ── Skills list ───────────────────────────────────────────────────────────────
 export default function SkillsListView({ onPick }: { onPick: (name: string) => void }) {
@@ -10,6 +12,7 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
   const [showCreate,  setShowCreate]  = useState(false)
   const [newMenuOpen, setNewMenuOpen] = useState(false)
   const [uploading,   setUploading]   = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const newMenuRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const qc = useQueryClient()
@@ -38,10 +41,14 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
     const file = e.target.files?.[0]
     if (!file) return
     setUploading(true)
+    setUploadError(null)
     try {
       await skillsApi.install(file)
       qc.invalidateQueries({ queryKey: ['skills'] })
-    } catch { /* silently ignore */ }
+    } catch (err) {
+      // e.g. a name starting with eva- or one of EVA's defaults' names: the server says so and suggests another
+      setUploadError(extractErrorDetail(err, 'The skill could not be uploaded.'))
+    }
     finally {
       setUploading(false)
       e.target.value = ''
@@ -68,7 +75,7 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
 
       {/* Header */}
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(124,108,243,0.12)', borderColor: 'rgba(124,108,243,0.25)', color: 'var(--neural)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--neural) 12%, transparent)', borderColor: 'color-mix(in srgb, var(--neural) 25%, transparent)', color: 'var(--neural)' }}>
           <Wand2 size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -82,7 +89,7 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
             disabled={reloading}
             title="Reload skills from disk"
           >
-            <RefreshCw size={12} className={reloading ? 'animate-spin' : ''} /> Reload
+            <RefreshCw size={12} className={reloading ? 'u-spin' : ''} /> Reload
           </button>
 
           {/* New skill — split button with dropdown */}
@@ -93,7 +100,7 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
               onClick={() => setNewMenuOpen(o => !o)}
             >
               {uploading
-                ? <Loader2 size={12} className="animate-spin" />
+                ? <Loader2 size={12} className="u-spin" />
                 : <Plus size={12} />}
               New skill
               <ChevronDown size={11} style={{ opacity: 0.7, marginLeft: 2 }} />
@@ -135,6 +142,12 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
           )}
         </div>
 
+        {uploadError && (
+          <div className="flex items-center gap-2 py-2" style={{ color: 'var(--bad)', fontSize: 'var(--fs-xs)' }}>
+            <AlertTriangle size={12} /> {uploadError}
+          </div>
+        )}
+
         {/* Create form — inline */}
         {showCreate && (
           <SkillCreateForm onDone={() => setShowCreate(false)} />
@@ -142,19 +155,19 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
 
         {/* States */}
         {isLoading && (
-          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            <Loader2 size={16} className="animate-spin" /> Loading skills…
+          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-sm)' }}>
+            <Loader2 size={16} className="u-spin" /> Loading skills…
           </div>
         )}
         {isError && (
-          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--danger)', fontSize: 13 }}>
+          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--bad)', fontSize: 'var(--fs-sm)' }}>
             <AlertTriangle size={14} /> Failed to load skills
           </div>
         )}
         {!isLoading && !isError && filtered.length === 0 && (
           <div className="flex flex-col items-center gap-3 py-14 text-center">
-            <Wand2 size={28} style={{ color: 'var(--text-muted)' }} />
-            <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            <Wand2 size={28} style={{ color: 'var(--text-3)' }} />
+            <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>
               {search ? `No skills match "${search}"` : 'No skills loaded yet.'}
             </p>
             {!search && (
@@ -174,16 +187,19 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
             onClick={() => onPick(skill.name)}
           >
             <div className="kn-head">
-              <div className="row-icon" style={{ background: 'rgba(124,108,243,0.1)', color: 'var(--neural)', width: 32, height: 32, borderRadius: 9, flexShrink: 0 }}>
+              <div className="row-icon" style={{ background: 'color-mix(in srgb, var(--neural) 10%, transparent)', color: 'var(--neural)', width: 32, height: 32, borderRadius: 'var(--r-ctl)', flexShrink: 0 }}>
                 <Wand2 size={14} />
               </div>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-primary)' }}>{skill.name}</div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--fs-md)', fontWeight: 500, color: 'var(--text)' }}>
+                  {skill.name}
+                  <DefaultMarks isDefault={skill.is_default} enabled={skill.enabled} />
+                </div>
+                <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
                   /{skill.name}{skill.version ? ` · v${skill.version}` : ''}{skill.author ? ` · ${skill.author}` : ''}
                 </div>
               </div>
-              <ChevronRight size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              <ChevronRight size={14} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
             </div>
             {skill.description && (
               <div className="kn-body" style={{ marginTop: 6 }}>
@@ -192,6 +208,9 @@ export default function SkillsListView({ onPick }: { onPick: (name: string) => v
             )}
           </div>
         ))}
+
+        {/* ORG-01: EVA's default skills the user deleted (Restore), or that a skill of their own keeps out */}
+        {!isLoading && !search && <DeletedDefaults kind="skill" />}
       </div>
     </div>
   )

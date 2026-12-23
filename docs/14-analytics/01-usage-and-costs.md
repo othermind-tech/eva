@@ -1,14 +1,14 @@
 # Usage & Costs
 
-EVA tracks every token it sends and receives, every model call it makes, and the estimated cost of each. The Analytics panel gives you a live view of that data — filterable by time range and provider — so you always know where your spend is going.
+EVA tracks every token it sends and receives, every model call it makes, and the estimated cost of each. The **Usage and cost** page in Settings gives you a live view of that data — filterable by time range and provider — so you always know where your spend is going.
 
-Open the **Analytics panel** from the sidebar (the bar chart icon).
+Open it from the account menu → **Settings → Usage and cost**.
 
 ---
 
 ## Time range
 
-The time range filter controls which executions are included in all numbers shown on the page. Five options are available, selectable from the pill buttons in the panel header:
+The time range filter controls which executions are included in all numbers shown on the page. Five options are available, selectable from the pill buttons at the top of the page:
 
 | Option | What it covers |
 |--------|---------------|
@@ -30,7 +30,7 @@ Next to the range pills is a provider dropdown — **All providers** by default.
 
 ## Summary stats
 
-Four stat cards across the top of the panel give you the headline numbers for the selected range and provider filter.
+Four stat cards across the top of the page give you the headline numbers for the selected range and provider filter.
 
 **Total Tokens** — every token consumed across all executions in the window. This is the sum of prompt (input) tokens and completion (output) tokens. For a task that makes several model calls — a tool-using run, a plan with several steps — the figure adds up *every* call, not just the last one, so expect larger and more accurate numbers than a single reply suggests. Large counts are abbreviated — thousands as K, millions as M (e.g. `4.2M`).
 
@@ -77,9 +77,11 @@ If a provider filter is active, only cards matching that provider appear.
 
 ## Cost accuracy
 
-The cost figures shown in EVA are **estimates**, not billing statements. They are calculated from LiteLLM's public pricing data at the time each execution ran. Older executions keep the numbers they were recorded with; the improved accounting applies to runs from this version on.
+The cost figures shown in EVA are **estimates**, not billing statements. They are calculated from LiteLLM's public pricing data at the time each execution ran. Older executions keep the numbers they were recorded with; the improved accounting applies to runs from that version on.
 
-A note at the bottom of the panel reads: *"Cost estimates are informational only. Actual billing depends on your provider contracts."*
+**DeepSeek pricing.** DeepSeek charges more during its peak hours and less at other times, and charges differently for tokens served from its cache. EVA prices a DeepSeek run with that schedule — a higher rate during peak hours (01:00–04:00 and 06:00–10:00 UTC, Monday to Friday) and a lower rate otherwise. A weekday that is a Chinese public holiday is also off-peak at DeepSeek, but EVA doesn't know the dates unless you list them, so it prices such a day at the peak rate: the estimate can overstate a cost but never hides one.
+
+A note at the bottom of the page reads: *"Cost estimates are informational only. Actual billing depends on your provider contracts."*
 
 Factors that can cause a discrepancy between EVA's estimates and your provider invoice:
 
@@ -88,14 +90,23 @@ Factors that can cause a discrepancy between EVA's estimates and your provider i
 - **Features with separate billing** — some providers charge separately for certain features (image processing, extended context, priority queues). These may not be captured in token-level pricing.
 - **Local inference** — Ollama Local always shows `–` for cost because no billing occurs.
 
-Use the Analytics panel to understand your usage patterns and relative spend across providers. For authoritative billing figures, always refer to your provider's dashboard.
+Use this page to understand your usage patterns and relative spend across providers. For authoritative billing figures, always refer to your provider's dashboard.
 
 ---
+
+---
+
+## How long usage history is kept
+
+- **Your spending history is kept for ever.** Tokens and cost are summed by day, project, provider and model and never deleted, so the totals on this page and the **All** range stay complete.
+- **The detail of each run** — its steps, tool calls and timings — is kept for **90 days**. After that it is folded into the daily totals. A run's footer under a reply then says its details are no longer kept; its tokens and cost are still counted.
+- **Deleting a conversation** folds its runs into the totals straight away: the spend stays counted, the detail goes with the conversation. A daemon keeps its latest 50 runs in detail, and deleting a daemon folds the rest.
+- A date range that starts partway through an older day counts that whole day.
 
 ## Refresh
 
-The **Refresh** button (top-right of the panel) re-fetches both the summary stats and the provider breakdown from the backend. Data is cached for 60 seconds; use Refresh if you've just sent a message and want the latest counts immediately.
+The **Refresh** button (top-right of the page) re-fetches both the summary stats and the provider breakdown from the backend. Data is cached for 60 seconds; use Refresh if you've just sent a message and want the latest counts immediately.
 
 ---
 
-> **Next:** [Configuration Reference](../15-configuration/01-configuration-reference.md) — every `eva.env` setting and what it controls.
+> **Next:** [Storage and Cleanup](02-storage-and-cleanup.md) — where EVA's data goes, low-disk protection, and clearing what you no longer need.

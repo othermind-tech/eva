@@ -5,11 +5,14 @@ import { daemonsApi } from '@/api/daemons'
 import type { DaemonExecutionSummary, DaemonLifecycleStatus } from '@/types/api'
 import { formatTokens } from '@/lib/utils'
 import { formatDurationMs, formatRelativeTime, daemonRunStatusConfig } from './daemonFormat'
+import { terminationLabel, terminationText } from './daemonRuns'
+import { Badge } from '@/ui'
 
 // ── Daemon run history tab ────────────────────────────────────────────────────
-export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { daemonName: string; lifecycleStatus: DaemonLifecycleStatus | undefined }) {
+export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus, queuedRuns }: { daemonName: string; lifecycleStatus: DaemonLifecycleStatus | undefined; queuedRuns: number }) {
   const qc = useQueryClient()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [dropped,  setDropped]  = useState(0)     // waiting runs that the last Cancel dropped
 
   const toggleExpand = (id: string) => {
     setExpanded(prev => {
@@ -22,50 +25,58 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
   const { data: runs = [], isLoading, isError } = useQuery<DaemonExecutionSummary[]>({
     queryKey:        ['daemon-executions', daemonName],
     queryFn:         () => daemonsApi.getExecutions(daemonName, 20),
-    refetchInterval: (query) => {
-      const list = (query.state.data ?? []) as DaemonExecutionSummary[]
-      return list.some(r => r.status === 'running') ? 5_000 : false
-    },
+    // no timer: the daemon events (started, updated, completed, failed, cancelled) refresh this list (useEventStream)
   })
 
   const { mutate: cancelRun, isPending: cancelling } = useMutation({
     mutationFn: () => daemonsApi.cancel(daemonName),
-    onSuccess:  () => { qc.invalidateQueries({ queryKey: ['daemon-executions', daemonName] }); qc.invalidateQueries({ queryKey: ['daemons'] }) },
+    onSuccess:  r => {
+      setDropped(r.queued_dropped ?? 0)
+      void qc.invalidateQueries({ queryKey: ['daemon-executions', daemonName] })
+      void qc.invalidateQueries({ queryKey: ['daemons'] })
+      void qc.invalidateQueries({ queryKey: ['daemon', daemonName] })
+    },
   })
 
   if (isLoading) return (
-    <div className="flex items-center gap-2 py-8 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading history…
+    <div className="flex items-center gap-2 py-8 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading history…
     </div>
   )
 
   if (isError) return (
-    <div className="flex items-center gap-2 py-6 text-xs" style={{ color: 'var(--danger)' }}>
+    <div className="flex items-center gap-2 py-6 text-xs" style={{ color: 'var(--bad)' }}>
       <AlertTriangle size={12} /> Failed to load execution history
     </div>
   )
 
   if (runs.length === 0) return (
     <div className="flex flex-col items-center gap-2 py-10">
-      <History size={22} style={{ color: 'var(--text-muted)' }} />
-      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No executions recorded yet</p>
+      <History size={22} style={{ color: 'var(--text-3)' }} />
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No executions recorded yet</p>
     </div>
   )
 
   return (
     <div className="flex flex-col gap-2">
+      {dropped > 0 && (
+        <div className="u-inline-note" role="status">
+          Cancelled. {dropped} waiting run{dropped === 1 ? ' was' : 's were'} dropped too.
+        </div>
+      )}
       {lifecycleStatus === 'running' && (
         <div className="flex items-center justify-between px-3 py-2 rounded-lg text-xs"
-          style={{ background: 'rgba(0,201,255,0.07)', border: '1px solid rgba(0,201,255,0.2)' }}
+          style={{ background: 'color-mix(in srgb, var(--accent) 7%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)' }}
         >
-          <div className="flex items-center gap-1.5" style={{ color: 'var(--eva-primary)' }}>
-            <Loader2 size={10} className="animate-spin" /> Daemon is running
+          <div className="flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+            <Loader2 size={10} className="u-spin" /> Daemon is running
+            {queuedRuns > 0 && ` · ${queuedRuns} waiting (Cancel drops ${queuedRuns === 1 ? 'it' : 'them'} too)`}
           </div>
           <button onClick={() => cancelRun()} disabled={cancelling}
             className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-semibold"
-            style={{ background: 'var(--danger)', color: '#fff' }}
+            style={{ background: 'var(--bad)', color: '#fff' }}
           >
-            {cancelling ? <Loader2 size={9} className="animate-spin" /> : <StopCircle size={9} />} Cancel
+            {cancelling ? <Loader2 size={9} className="u-spin" /> : <StopCircle size={9} />} Cancel
           </button>
         </div>
       )}
@@ -89,41 +100,49 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
             key={run.execution_id}
             className="rounded-lg overflow-hidden"
             style={{
-              background: 'var(--bg-surface1)',
-              border: `1px solid ${isFailed ? 'rgba(255,77,109,0.25)' : 'var(--border-dim)'}`,
+              background: 'var(--surface-1)',
+              border: `1px solid ${isFailed ? 'color-mix(in srgb, var(--bad) 25%, transparent)' : 'var(--border)'}`,
             }}
           >
             {/* ── Row ── */}
             <div className="px-3 py-2.5 flex flex-col gap-1.5">
               {/* Row 1: status badge + duration */}
               <div className="flex items-center justify-between">
-                <span style={{ fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 999, background: sc.bg, color: sc.color, border: `1px solid ${sc.border}`, whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '2px 6px', borderRadius: '999px', background: sc.bg, color: sc.color, border: `1px solid ${sc.border}`, whiteSpace: 'nowrap' }}>
                   {sc.label}
                 </span>
-                <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                <span className="font-mono" style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
                   {formatDurationMs(run.duration_ms)}
                 </span>
               </div>
 
               {/* Row 2: execution ID + relative time */}
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono truncate" style={{ fontSize: 10, color: 'var(--text-muted)' }}>{run.execution_id}</span>
-                <span style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}>{formatRelativeTime(run.created_at)}</span>
+                <span className="font-mono truncate" style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>{run.execution_id}</span>
+                <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', flexShrink: 0 }}>{formatRelativeTime(run.created_at)}</span>
               </div>
 
               {/* Row 3: model / provider / tokens — only when data available */}
               {showMeta && (
                 <div className="flex items-center gap-2 flex-wrap" style={{ marginTop: 1 }}>
                   {(run.provider_used || run.model_used) && (
-                    <span className="font-mono" style={{ fontSize: 9, color: 'var(--text-dim)', background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', borderRadius: 4, padding: '1px 5px' }}>
+                    <span className="font-mono" style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 4, padding: '1px 5px' }}>
                       {[run.provider_used, run.model_used].filter(Boolean).join(' / ')}
                     </span>
                   )}
                   {totalTok > 0 && (
-                    <span style={{ fontSize: 9, color: 'var(--text-dim)' }}>
+                    <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
                       {formatTokens(totalTok)} tok
                     </span>
                   )}
+                </div>
+              )}
+
+              {/* Row 4a: a cancelled run is not an error: why it ended, in the sentence the backend wrote (Q-15) */}
+              {run.status === 'cancelled' && (
+                <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                  {terminationLabel(run.termination_reason) && <Badge tone="warn">{terminationLabel(run.termination_reason)}</Badge>}
+                  <p className="u-monitor-line">{terminationText(run)}</p>
                 </div>
               )}
 
@@ -131,9 +150,9 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
               {isFailed && run.termination_reason && (
                 <div className="flex items-center gap-1.5 mt-0.5">
                   <span style={{
-                    fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999,
-                    background: 'rgba(255,77,109,0.12)', color: 'var(--danger)',
-                    border: '1px solid rgba(255,77,109,0.3)', whiteSpace: 'nowrap',
+                    fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: '999px',
+                    background: 'color-mix(in srgb, var(--bad) 12%, transparent)', color: 'var(--bad)',
+                    border: '1px solid color-mix(in srgb, var(--bad) 30%, transparent)', whiteSpace: 'nowrap',
                   }}>
                     {run.termination_reason}
                   </span>
@@ -141,7 +160,7 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
                     <button
                       onClick={() => toggleExpand(run.execution_id)}
                       className="font-mono"
-                      style={{ fontSize: 9, color: 'var(--text-muted)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }}
+                      style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textDecoration: 'underline' }}
                     >
                       {isExpanded ? 'hide' : 'details'}
                     </button>
@@ -154,15 +173,15 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
             {hasError && isExpanded && (
               <div
                 style={{
-                  borderTop: '1px solid rgba(255,77,109,0.15)',
-                  background: 'rgba(255,77,109,0.04)',
+                  borderTop: '1px solid color-mix(in srgb, var(--bad) 15%, transparent)',
+                  background: 'color-mix(in srgb, var(--bad) 4%, transparent)',
                   padding: '8px 12px',
                 }}
               >
                 <pre style={{
                   fontFamily: 'var(--font-mono)',
-                  fontSize: 10,
-                  color: 'var(--danger)',
+                  fontSize: 'var(--fs-xs)',
+                  color: 'var(--bad)',
                   whiteSpace: 'pre-wrap',
                   wordBreak: 'break-all',
                   margin: 0,
@@ -173,7 +192,7 @@ export default function DaemonRunHistoryTab({ daemonName, lifecycleStatus }: { d
                 {hasMore && (
                   <button
                     onClick={e => { e.stopPropagation(); /* already fully shown when expanded */ }}
-                    style={{ fontSize: 9, color: 'var(--text-muted)', marginTop: 4, background: 'none', border: 'none', padding: 0, cursor: 'default' }}
+                    style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginTop: 4, background: 'none', border: 'none', padding: 0, cursor: 'default' }}
                   >
                     {errPreview.length} chars total
                   </button>

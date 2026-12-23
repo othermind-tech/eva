@@ -8,6 +8,10 @@
         "title": "Getting Started"
       },
       {
+        "id": "01-introduction/04-finding-your-way-around",
+        "title": "Finding Your Way Around"
+      },
+      {
         "id": "01-introduction/02-what-is-eva",
         "title": "What is EVA?"
       },
@@ -48,6 +52,10 @@
       {
         "id": "02-conversations/07-activity-and-preview",
         "title": "Activity and the Preview Pane"
+      },
+      {
+        "id": "02-conversations/08-rewind-fork-and-summarize",
+        "title": "Rewind, Fork & Summarize"
       }
     ]
   },
@@ -191,11 +199,15 @@
   },
   {
     "id": "14-analytics",
-    "title": "Analytics",
+    "title": "Usage & Storage",
     "pages": [
       {
         "id": "14-analytics/01-usage-and-costs",
         "title": "Usage & Costs"
+      },
+      {
+        "id": "14-analytics/02-storage-and-cleanup",
+        "title": "Storage & Cleanup"
       }
     ]
   },

@@ -435,9 +435,9 @@ class TestCancelRollbackAndGatingAsymmetry(WorkerProcessExecutionHarness):
         # non-empty trailing chunk (the actual fix) that placeholder path
         # never triggers, and rollback clears the conversation completely
         # -- confirmed via a standalone run showing 0 messages remain.
-        async with self.Session() as db:
-            from core.db.repository import DBRepo
-            messages = await DBRepo.list_messages_for_conversation(db, "c-wpe")
+        from core.record import view as _record_view
+        from core.record.backend import StreamRef as _StreamRef
+        messages = _record_view.all_messages(_StreamRef.conversation("u-wpe", "c-wpe"))
         self.assertEqual(messages, [], "cancel-rollback must clear the conversation entirely")
 
         worker_finalize_mod.memory_extractor.extract_and_store.assert_not_awaited()
@@ -740,31 +740,6 @@ class TestReentrantExecutionConcurrency(WorkerProcessExecutionHarness):
             "the same execution_id is dispatched twice -- protection is entirely upstream",
         )
 
-    async def test_FIXED_concurrent_add_message_no_longer_collides_sequence_numbers(self):
-        # Was @unittest.expectedFailure documenting a real bug (found
-        # 2026-08-17): two concurrent add_message calls for the same
-        # conversation_id both read the same MAX(sequence) before either
-        # committed and both inserted the same sequence number. Fixed by
-        # serializing add_message's read-then-insert per conversation_id
-        # via DBRepo._message_sequence_locks (core/db/repository.py). This
-        # now asserts the fix, not just the absence of a crash.
-        from core.types import TextChunk
-
-        fake_agent = _FakeAgentEngine(chunks=[TextChunk(content="done")])
-        patchers = self._patchers(agent_engine=fake_agent)
-        self._start_all(patchers)
-
-        execution_id = await self._seed_execution()
-        await asyncio.gather(self._run(execution_id), self._run(execution_id))
-
-        async with self.Session() as db:
-            from core.db.repository import DBRepo
-            messages = await DBRepo.list_messages_for_conversation(db, "c-wpe")
-        sequences = [m.sequence for m in messages]
-        self.assertEqual(
-            len(sequences), len(set(sequences)),
-            f"sequence-number collision from concurrent add_message calls: {sequences!r}",
-        )
 
     async def test_FIXED_concurrent_flush_metrics_no_longer_drops_a_row(self):
         # Was @unittest.expectedFailure documenting a real bug (found

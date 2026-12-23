@@ -118,8 +118,8 @@ async def generate_and_save(
             return
 
         # ── 2. Confirm this is the first real user message ──────────────────
-        async with AsyncSessionLocal() as db:
-            messages = await DBRepo.list_messages_for_conversation(db, conversation_id)
+        from core.record.readers import messages_for_reader  # noqa: PLC0415  (TR-07: from the record)
+        messages = await messages_for_reader(user_id, conversation_id)
 
         # Exclude attachment_context injections (role="user", type="attachment_context")
         # — those are system-injected context blocks, not real user turns.

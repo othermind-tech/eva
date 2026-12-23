@@ -18,7 +18,7 @@ import logging
 import os
 import pathlib
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -26,6 +26,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = pathlib.Path(__file__).parent.parent
+
+from config.env_file import eva_env_path as _eva_env_path
+_EVA_ENV_FILE = str(_eva_env_path())      # the user's data folder when the application passes EVA_CONFIG_DIR (config/env_file.py)
 
 # In-memory per-user session cache
 _USER_SESSIONS: dict[str, dict[str, Any]] = {}
@@ -88,6 +91,16 @@ DEFAULT_SESSION = {
     "tools": [],
     "fallback_chain": [],          # List[dict] — [{provider, model, api_key?}, ...]
     "tool_approval_mode": ToolApprovalMode.AUTO.value,
+    # Who decides a change to a project's policies.eva (same values as tool_approval_mode). Unlike tool approval the
+    # default asks: policies are the rules injected into every prompt of the project.
+    "policy_approval_mode": ToolApprovalMode.ALWAYS_ASK.value,
+    "protected_paths": [],         # the user's own protected-path patterns (core/security/protected_paths.py)
+    # S-12/S-18: the risk gate (core/security/risk/): "high" asks before a call judged high-risk (default), "medium" also before
+    # medium, "off" never; and an optional decision model that may raise (never lower) a call's risk (see analyzers.py).
+    "risk_guard": "high",
+    "decision_analyzer": None,
+    "memory_fact_rewind_choice": "ask",   # TR-08: memory facts learned in rewound turns: "ask" | "delete" | "keep"
+    "attachment_delete_choice": "ask",   # DB-05: library files only a deleted conversation used: "ask" | "delete" | "keep"
     # Comma-separated allowed tool authority levels.
     # "read_only,mutating,destructive" = all allowed (default).
     "allowed_authorities": "read_only,mutating,destructive",
@@ -102,6 +115,10 @@ DEFAULT_SESSION = {
     # when the user chooses "continue" at the step-limit gate. 0 disables
     # the gate entirely (reverts to today's hard error at the step limit).
     "max_step_extensions": 2,
+    # 2026-12-15: what happens when a task reaches its step limit. "ask" (default): EVA pauses and asks. "keep_going": EVA carries on
+    # without asking, up to STEP_LIMIT_HARD_CEILING tool calls in the task, then asks as usual. A user can also choose "keep going
+    # for this task" at the question itself; that lasts for that one task and is never stored.
+    "step_limit_mode": "ask",
     # ── Long-Term Memory defaults (V3.0) ──────────────────────────────────
     # Scope 2 — User: inject extracted user-level facts.
     "user_memory_enabled":  True,
@@ -164,10 +181,17 @@ def hydrate_user_session_from_db(user_id: str, prefs: dict[str, Any]):
         "tools": prefs.get("tools", []),
         "fallback_chain": prefs.get("fallback_chain") or [],
         "tool_approval_mode": prefs.get("tool_approval_mode", ToolApprovalMode.AUTO.value),
+        "policy_approval_mode": prefs.get("policy_approval_mode", ToolApprovalMode.ALWAYS_ASK.value),
+        "protected_paths": list(prefs.get("protected_paths") or []),
+        "risk_guard": prefs.get("risk_guard") or "high",
+        "decision_analyzer": prefs.get("decision_analyzer") or None,
+        "memory_fact_rewind_choice": prefs.get("memory_fact_rewind_choice") or "ask",
+        "attachment_delete_choice": prefs.get("attachment_delete_choice") or "ask",
         "allowed_authorities": prefs.get("allowed_authorities", "read_only,mutating,destructive"),
         "agent_mode": prefs.get("agent_mode", AgentMode.AUTO.value),
         "require_plan_approval": bool(prefs.get("require_plan_approval", False)),
         "max_step_extensions": int(prefs.get("max_step_extensions", 2)),
+        "step_limit_mode": normalise_step_limit_mode(prefs.get("step_limit_mode")),
         # Long-term memory settings
         "user_memory_enabled":  bool(prefs.get("user_memory_enabled",  True)),
         "agent_scope_key":      prefs.get("agent_scope_key") or None,
@@ -200,10 +224,17 @@ def set_user_session(
     tools: list | None = None,
     fallback_chain: list | None = None,
     tool_approval_mode: str = ToolApprovalMode.AUTO.value,
+    policy_approval_mode: str = ToolApprovalMode.ALWAYS_ASK.value,
+    protected_paths: Optional[List[str]] = None,
+    risk_guard: str = "high",
+    decision_analyzer: Optional[dict] = None,
+    memory_fact_rewind_choice: str = "ask",
+    attachment_delete_choice: str = "ask",
     allowed_authorities: str = "read_only,mutating,destructive",
     agent_mode: str = AgentMode.AUTO.value,
     require_plan_approval: bool = False,
     max_step_extensions: int = 2,
+    step_limit_mode: str = "ask",
     user_memory_enabled: bool = True,
     agent_scope_key: str | None = None,
     agent_memory_enabled: bool = True,
@@ -231,10 +262,17 @@ def set_user_session(
         "reasoning": reasoning,
         "fallback_chain": fallback_chain or [],
         "tool_approval_mode": tool_approval_mode,
+        "policy_approval_mode": policy_approval_mode,
+        "protected_paths": list(protected_paths or []),
+        "risk_guard": risk_guard or "high",
+        "decision_analyzer": decision_analyzer or None,
+        "memory_fact_rewind_choice": memory_fact_rewind_choice,
+        "attachment_delete_choice": attachment_delete_choice,
         "allowed_authorities": allowed_authorities,
         "agent_mode": agent_mode,
         "require_plan_approval": require_plan_approval,
         "max_step_extensions": max_step_extensions,
+        "step_limit_mode": normalise_step_limit_mode(step_limit_mode),
         # Long-term memory settings
         "user_memory_enabled":  user_memory_enabled,
         "agent_scope_key":      agent_scope_key or None,
@@ -282,10 +320,17 @@ def get_user_session(user_id: str) -> dict[str, Any]:
         "tools": [],
         "fallback_chain": [],
         "tool_approval_mode": ToolApprovalMode.AUTO.value,
+        "policy_approval_mode": ToolApprovalMode.ALWAYS_ASK.value,
+        "protected_paths": [],
+        "risk_guard": "high",
+        "decision_analyzer": None,
+        "memory_fact_rewind_choice": "ask",
+        "attachment_delete_choice": "ask",
         "allowed_authorities": "read_only,mutating,destructive",
         "agent_mode": AgentMode.AUTO.value,
         "require_plan_approval": False,
         "max_step_extensions": 2,
+        "step_limit_mode": "ask",
         "user_memory_enabled":  True,
         "agent_scope_key":      None,
         "agent_memory_enabled": True,
@@ -307,6 +352,10 @@ def get_user_session(user_id: str) -> dict[str, Any]:
 # How long an execution record is retained in the broker after completion.
 # Default: 24 hours.  Override: EXECUTION_TTL_SECONDS=3600
 EXECUTION_TTL_SECONDS: int = int(os.getenv("EXECUTION_TTL_SECONDS", str(60 * 60 * 24)))
+
+# How many levels below the main agent a subagent may delegate (the main agent is level 0; a subagent that is at this level may not
+# delegate again). Default 3. Override: EVA_MAX_SUBAGENT_DEPTH=2
+MAX_SUBAGENT_DEPTH: int = max(0, int(os.getenv("EVA_MAX_SUBAGENT_DEPTH", "3")))
 
 # V6.59 Phase 5: run-time provider/model usability gate (core/providers/
 # usability.py). The provider half (known, chat-ready, key configured) is always
@@ -353,6 +402,10 @@ REFRESH_TOKEN_EXPIRE_DAYS: int = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7")
 # SQLAlchemy async database URL.  Defaults to local SQLite for development.
 # Override: DATABASE_URL=postgresql+asyncpg://user:pass@localhost/eva_db
 DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./eva.db")
+# 2026-12-14: before a migration changes the database (its revision is not the head the new version expects), a checked copy is made in
+# <data folder>/backups/ (utils/db_backup.py), and the newest DB_MIGRATION_BACKUPS_KEEP are kept. Turn off: EVA_DB_MIGRATION_BACKUP=0.
+DB_MIGRATION_BACKUP: bool = os.getenv("EVA_DB_MIGRATION_BACKUP", "1").strip().lower() not in ("0", "false", "no", "off")
+DB_MIGRATION_BACKUPS_KEEP: int = int(os.getenv("EVA_DB_MIGRATION_BACKUPS_KEEP", "3"))
 
 
 # ===========================================================================
@@ -377,6 +430,19 @@ EVA_VERSION: str = os.getenv("EVA_VERSION", "5.0.0-local")
 # in an unattended run). Override: MAX_REACT_STEPS=20
 MAX_REACT_STEPS: int = int(os.getenv("MAX_REACT_STEPS", "15"))
 
+# 2026-12-15: the safety ceiling for "keep going". When the user chose to carry on past the step limit without being asked (the
+# "Keep going" setting, or "Keep going for this task" at the question), a task may still make at most this many tool calls in all;
+# past it EVA asks as usual. It keeps a looping model from spending credit with nobody watching. Default: 300.
+# Override: EVA_STEP_HARD_CEILING=500
+STEP_LIMIT_HARD_CEILING: int = max(1, int(os.getenv("EVA_STEP_HARD_CEILING", "300")))
+
+STEP_LIMIT_MODES = ("ask", "keep_going")
+
+
+def normalise_step_limit_mode(value) -> str:
+    """The stored step-limit choice as one of STEP_LIMIT_MODES; anything else (missing, old, mistyped) means "ask"."""
+    return value if value in STEP_LIMIT_MODES else "ask"
+
 # Duplicate tool-call guard (V6.20, threshold raised V6.25, tiered V6.26) --
 # how many consecutive identical (tool_name, arguments) calls are tolerated
 # before the ReAct loop is aborted as a stuck loop. Tiered by the tool's
@@ -396,6 +462,21 @@ DUPLICATE_TOOL_CALL_THRESHOLD_MUTATING: int = int(
 # Override: DUPLICATE_TOOL_CALL_THRESHOLD_DESTRUCTIVE=3
 DUPLICATE_TOOL_CALL_THRESHOLD_DESTRUCTIVE: int = int(
     os.getenv("DUPLICATE_TOOL_CALL_THRESHOLD_DESTRUCTIVE", "2")
+)
+
+# A tool call whose arguments cannot be read (invalid JSON) is not run: the
+# model gets a failed result and may send it again. These cap how often, so a
+# model that keeps failing cannot loop. Counted in model replies that hold at
+# least one such call, per agent loop (per step in plan mode): so many in a row,
+# and so many in all. The next one ends the loop with an error.
+# A call the provider itself rejects (Groq) is retried under the same limits.
+# Override: MALFORMED_TOOL_CALL_MAX_CONSECUTIVE=2
+MALFORMED_TOOL_CALL_MAX_CONSECUTIVE: int = int(
+    os.getenv("MALFORMED_TOOL_CALL_MAX_CONSECUTIVE", "1")
+)
+# Override: MALFORMED_TOOL_CALL_MAX_TOTAL=8
+MALFORMED_TOOL_CALL_MAX_TOTAL: int = int(
+    os.getenv("MALFORMED_TOOL_CALL_MAX_TOTAL", "5")
 )
 
 # rag_ingest tool (Phase D) -- max chunks a single tool call will index.
@@ -482,6 +563,14 @@ EVA_VISION_ENABLED: bool = os.getenv("EVA_VISION_ENABLED", "true").lower() not i
 # (context bloat, provider payload limits), not a case to relax the cap on.
 # Default: 5 MB.  Override: IMAGE_INLINE_MAX_BYTES=2000000
 IMAGE_INLINE_MAX_BYTES: int = int(os.getenv("IMAGE_INLINE_MAX_BYTES", str(5 * 1024 * 1024)))
+# M-07 (2026-11-29): when a tool returns an image, a short description of it is written once, as the image arrives, and kept
+# with the result. A later turn does not get the image again (that would cost its tokens on every turn); it gets this
+# description and a note that the tool can be called again. One extra model call per image, with the run's own model.
+# Override: EVA_IMAGE_DESCRIBE_ENABLED=false turns it off (a later turn then gets only the note).
+IMAGE_DESCRIBE_ENABLED: bool = os.getenv("EVA_IMAGE_DESCRIBE_ENABLED", "true").lower() in ("1", "true", "yes")
+IMAGE_DESCRIBE_TIMEOUT_SECONDS: int = int(os.getenv("EVA_IMAGE_DESCRIBE_TIMEOUT_SECONDS", "45"))
+IMAGE_DESCRIBE_MAX_TOKENS: int = int(os.getenv("EVA_IMAGE_DESCRIBE_MAX_TOKENS", "700"))
+IMAGE_DESCRIBE_MAX_CHARS: int = int(os.getenv("EVA_IMAGE_DESCRIBE_MAX_CHARS", "1500"))
 
 # Context-budget watchdog (V6.11) -- fraction of a model's max_context_tokens
 # at which the ReAct loop proactively compresses accumulated tool-call
@@ -510,6 +599,42 @@ CONTEXT_WATCHDOG_TRIGGER_RATIO: float = float(
 CONTEXT_WATCHDOG_FALLBACK_MAX_TOKENS: int = int(
     os.getenv("CONTEXT_WATCHDOG_FALLBACK_MAX_TOKENS", "8192")
 )
+
+# ---------------------------------------------------------------------------
+# DeepSeek prices (TR-11a)
+# ---------------------------------------------------------------------------
+# DeepSeek's API returns token counts (with the prompt-cache hit and miss split) but no cost, and its prices depend on the
+# time of day, which LiteLLM's table cannot express (it holds one key per schedule and changes between versions), so the
+# cost counter prices DeepSeek models from DeepSeek's own published rates.
+# Source: https://api-docs.deepseek.com/quick_start/pricing (read 2026-11-26). USD per 1M tokens at the OFF-PEAK rate;
+# the peak rate is DEEPSEEK_PEAK_MULTIPLIER times that (the page lists exactly double for every model).
+# A model not listed here is priced from LiteLLM as before. Override the whole table with a JSON object in
+# DEEPSEEK_PRICES_PER_M_JSON, e.g. {"deepseek-flash": {"cache_hit": 0.003, "cache_miss": 0.15, "output": 0.6}}.
+DEEPSEEK_PRICES_PER_M: dict = {
+    "deepseek-flash":           {"cache_hit": 0.003, "cache_miss": 0.15, "output": 0.60},
+    "deepseek-v4-flash":        {"cache_hit": 0.003, "cache_miss": 0.15, "output": 0.60},
+    "deepseek-v4-flash-vision-exp": {"cache_hit": 0.003, "cache_miss": 0.15, "output": 0.60},
+    "deepseek-v4-pro":          {"cache_hit": 0.022, "cache_miss": 0.66, "output": 1.98},
+}
+if os.getenv("DEEPSEEK_PRICES_PER_M_JSON"):
+    try:
+        import json as _json
+        DEEPSEEK_PRICES_PER_M = _json.loads(os.environ["DEEPSEEK_PRICES_PER_M_JSON"])
+    except ValueError:
+        logging.getLogger(__name__).warning("DEEPSEEK_PRICES_PER_M_JSON is not valid JSON; using the built-in table")
+
+# Peak price = off-peak price times this. Default: 2.0.  Override: DEEPSEEK_PEAK_MULTIPLIER=2.0
+DEEPSEEK_PEAK_MULTIPLIER: float = float(os.getenv("DEEPSEEK_PEAK_MULTIPLIER", "2.0"))
+
+# Peak hours: UTC, Monday to Friday, start inclusive and end exclusive: 01:00-04:00 and 06:00-10:00. Everything else is
+# off-peak. Override with "1-4,6-10" style text in DEEPSEEK_PEAK_HOURS_UTC.
+DEEPSEEK_PEAK_HOURS_UTC: str = os.getenv("DEEPSEEK_PEAK_HOURS_UTC", "1-4,6-10")
+
+# Chinese public holidays that fall on a weekday are off-peak all day. DeepSeek's page gives the rule but no list and the
+# State Council publishes the dates each year, so they are configured, not built in: comma-separated ISO dates in
+# DEEPSEEK_OFFPEAK_DATES (e.g. "2026-12-31,2027-01-01"). Empty by default: such a day is then priced at the peak rate,
+# so the counter can only over-state a cost, never hide one.
+DEEPSEEK_OFFPEAK_DATES: str = os.getenv("DEEPSEEK_OFFPEAK_DATES", "")
 
 # Time allowed (seconds) before the VERY FIRST token arrives from a provider.
 # Reasoning models (Claude extended-thinking, DeepSeek-R1, o3) can be silent
@@ -612,6 +737,13 @@ WATCHDOG_STEP_EXTENSION_TIMEOUT_SECONDS: int = int(
     os.getenv("WATCHDOG_STEP_EXTENSION_TIMEOUT_SECONDS", "14400")
 )
 
+# AWAITING_INPUT (UX-03: the model asked the user a question with ask_user and the run waits for the answer). Its own setting, like
+# the other waits; well above QUESTION_TIMEOUT_SECONDS so the watchdog only catches a gate that is stuck.
+# Default: 14400 s (4 h).  Override: WATCHDOG_INPUT_TIMEOUT_SECONDS=7200
+WATCHDOG_INPUT_TIMEOUT_SECONDS: int = int(
+    os.getenv("WATCHDOG_INPUT_TIMEOUT_SECONDS", "14400")
+)
+
 
 # ===========================================================================
 # ── Human-in-the-Loop Approval Gate ──────────────────────────────────────────
@@ -637,11 +769,36 @@ PER_CONV_APPROVAL_TTL_SECONDS: int = int(
     os.getenv("PER_CONV_APPROVAL_TTL_SECONDS", str(7 * 24 * 3600))
 )
 
+# Protected paths (S-13, 2026-11-18): the built-in list of credential-bearing files and EVA's own files that the file tools
+# ask the user about before touching (core/security/protected_paths.py). A deployment can turn the built-in list off;
+# the user's own list (a per-user setting) is unaffected. Neither the model nor a chat can change this.
+# Override: PROTECTED_PATHS_DEFAULTS_ENABLED=false
+PROTECTED_PATHS_DEFAULTS_ENABLED: bool = os.getenv(
+    "PROTECTED_PATHS_DEFAULTS_ENABLED", "true"
+).lower() not in ("false", "0", "no", "off")
+
+# How long a proposed change to a project's policies.eva waits for the user's decision (policy approval,
+# 2026-11-17). A proposal nobody decided on after this many days is marked expired and is never applied.
+# Override: POLICY_PROPOSAL_TTL_DAYS=14
+POLICY_PROPOSAL_TTL_DAYS: int = int(os.getenv("POLICY_PROPOSAL_TTL_DAYS", "7"))
+
+# How often (seconds) a tool call that waits for the user's answer looks to see whether its run was cancelled meanwhile.
+# Default: 1.  Override: APPROVAL_CANCEL_POLL_SECONDS=2
+APPROVAL_CANCEL_POLL_SECONDS: int = int(os.getenv("APPROVAL_CANCEL_POLL_SECONDS", "1"))
+
 # Maximum character length of an argument value shown in the approval UI
 # preview.  Longer values are truncated with "…<truncated>".
 # Default: 120.  Override: APPROVAL_ARGS_PREVIEW_MAX_LEN=200
 APPROVAL_ARGS_PREVIEW_MAX_LEN: int = int(
     os.getenv("APPROVAL_ARGS_PREVIEW_MAX_LEN", "120")
+)
+
+# The same limit for the tools whose argument IS what is being approved: the body of a file, the replacement text of an edit, a
+# system prompt, a memory entry, a message (Q-17). The default of 120 characters shows a line or two of them, so the user would
+# approve a write or an edit on a partial view. A longer value is still cut, and the cut says how long the whole value is.
+# Default: 4000.  Override: APPROVAL_CONTENT_PREVIEW_MAX_LEN=8000
+APPROVAL_CONTENT_PREVIEW_MAX_LEN: int = int(
+    os.getenv("APPROVAL_CONTENT_PREVIEW_MAX_LEN", "4000")
 )
 
 
@@ -680,6 +837,57 @@ STEP_EXTENSION_HEARTBEAT_SECONDS: int = int(
     os.getenv("STEP_EXTENSION_HEARTBEAT_SECONDS", "60")
 )
 
+# UX-03: how long a question the model asked with ask_user waits for the user (core/execution/question_gate.py). Nobody answering
+# does not end the run (unlike a plan or tool approval): the model is told the user may be away and carries on or stops. Same
+# default as the approvals: the user may be away from the screen.
+# Default: 3600 s (1 hour).  Override: QUESTION_TIMEOUT_SECONDS=1800
+QUESTION_TIMEOUT_SECONDS: int = int(os.getenv("QUESTION_TIMEOUT_SECONDS", "3600"))
+
+# Suggest a task (slice 1 of the project-manager plan, 2026-12-06): the model offers a piece of work as a card (suggest_task); the user
+# starts it with one click as a new chat, or dismisses it. The model never starts it itself. core/task_suggestions.py.
+# Most suggestions one run may make. A model that offers more than this is listing, not suggesting. Override: TASK_SUGGESTIONS_PER_RUN=5
+TASK_SUGGESTIONS_PER_RUN: int = int(os.getenv("TASK_SUGGESTIONS_PER_RUN", "3"))
+# Most open (not yet started or dismissed) suggestions one conversation may hold. At the limit the model is told to withdraw stale
+# ones first (withdraw_task_suggestion). Override: TASK_SUGGESTIONS_OPEN_PER_CONVERSATION=20
+TASK_SUGGESTIONS_OPEN_PER_CONVERSATION: int = int(os.getenv("TASK_SUGGESTIONS_OPEN_PER_CONVERSATION", "10"))
+# Most open suggestions one user may hold across all conversations (the backstop against many chats each leaving cards).
+TASK_SUGGESTIONS_OPEN_PER_USER: int = int(os.getenv("TASK_SUGGESTIONS_OPEN_PER_USER", "100"))
+# An open suggestion nobody acted on becomes "expired" after this many days; a resolved one (started, dismissed, withdrawn, expired)
+# is deleted after TASK_SUGGESTIONS_KEEP_DAYS more. The row is a card, not a record: the conversation record keeps what was offered.
+TASK_SUGGESTION_OPEN_DAYS: int = int(os.getenv("TASK_SUGGESTION_OPEN_DAYS", "14"))
+TASK_SUGGESTIONS_KEEP_DAYS: int = int(os.getenv("TASK_SUGGESTIONS_KEEP_DAYS", "30"))
+
+# P-30 (2026-12-07): two-way messages between a parent and its children (child chats from task cards, background helpers). EVA carries
+# them (core/chat_messages.py); an idle receiver is woken. These limits stop two models from messaging and waking each other for ever.
+# Most messages one parent-child pair may send (both directions together) in an hour. Override: CHAT_MESSAGES_PER_PAIR_PER_HOUR=40
+CHAT_MESSAGES_PER_PAIR_PER_HOUR: int = int(os.getenv("CHAT_MESSAGES_PER_PAIR_PER_HOUR", "20"))
+# Most times messages may wake one chat in a row without the user stepping in (a message of the user's own in that chat starts the
+# count again). Past it, a message waits for the chat's next turn and the user is told. Override: CHAT_MESSAGE_WAKES_IN_A_ROW=5
+CHAT_MESSAGE_WAKES_IN_A_ROW: int = int(os.getenv("CHAT_MESSAGE_WAKES_IN_A_ROW", "3"))
+# Most characters of one message; larger content goes by path (scratch) or the receiver reads the sender's chat (conversation_read).
+CHAT_MESSAGE_MAX_CHARS: int = int(os.getenv("CHAT_MESSAGE_MAX_CHARS", "4000"))
+# Most paths one message may name.
+CHAT_MESSAGE_MAX_PATHS: int = int(os.getenv("CHAT_MESSAGE_MAX_PATHS", "10"))
+# Most characters of a child's final answer quoted in its automatic report (the rest: conversation_read).
+CHAT_MESSAGE_REPORT_CHARS: int = int(os.getenv("CHAT_MESSAGE_REPORT_CHARS", "3000"))
+# Days a delivered or undeliverable message row is kept (both chats' records keep the message itself).
+CHAT_MESSAGES_KEEP_DAYS: int = int(os.getenv("CHAT_MESSAGES_KEEP_DAYS", "30"))
+
+# A-07 (2026-12-09): delegate_to_agent(output_schema=...): how many more times a helper whose answer does not match the JSON Schema is asked
+# again (with the errors), and the largest schema accepted. Override: DELEGATE_OUTPUT_SCHEMA_RETRIES=2
+DELEGATE_OUTPUT_SCHEMA_RETRIES: int = int(os.getenv("DELEGATE_OUTPUT_SCHEMA_RETRIES", "1"))
+DELEGATE_OUTPUT_SCHEMA_MAX_CHARS: int = int(os.getenv("DELEGATE_OUTPUT_SCHEMA_MAX_CHARS", "10000"))
+# Length limits of what the model writes (characters). The prompt is the whole first message of the new chat.
+TASK_SUGGESTION_TITLE_MAX: int = 80
+TASK_SUGGESTION_DESCRIPTION_MAX: int = 300
+TASK_SUGGESTION_PROMPT_MAX: int = int(os.getenv("TASK_SUGGESTION_PROMPT_MAX", "8000"))
+
+# Scratch space per owner of work (P-27, 2026-12-07; core/scratch.py): a chat's scratch nobody cleared goes to the trash this many days
+# after the chat's last message. Override: SCRATCH_CHAT_DAYS=14
+SCRATCH_CHAT_DAYS: int = int(os.getenv("SCRATCH_CHAT_DAYS", "7"))
+# A failed daemon run keeps its scratch this many days for debugging, then it is deleted (a run that ended well keeps none).
+SCRATCH_FAILED_RUN_DAYS: int = int(os.getenv("SCRATCH_FAILED_RUN_DAYS", "3"))
+
 # Maximum number of adaptive re-planning attempts per execution.
 # If verification keeps failing after this many replans, the runner accepts
 # the failure and moves on rather than looping indefinitely.
@@ -691,6 +899,12 @@ MAX_REPLAN_ATTEMPTS: int = int(os.getenv("MAX_REPLAN_ATTEMPTS", "3"))
 # the execution outright (same as rejecting with no feedback).
 # Default: 2.  Override: PLAN_REVISION_MAX_ROUNDS=3
 PLAN_REVISION_MAX_ROUNDS: int = int(os.getenv("PLAN_REVISION_MAX_ROUNDS", "2"))
+
+# A plan step whose model call ends in an error is reported to the verifier,
+# which may send the plan to re-planning. This many such failed steps in a
+# row end the plan (a bad key or an unknown model ends it at once).
+# Override: PEV_MAX_CONSECUTIVE_STEP_ERRORS=3
+PEV_MAX_CONSECUTIVE_STEP_ERRORS: int = int(os.getenv("PEV_MAX_CONSECUTIVE_STEP_ERRORS", "2"))
 
 # A-13 / A-14: what a plan step is told about the steps before it, and what the verifier is shown
 # about the tools a step ran. Deliberately small -- one short line per tool call (tool, what it
@@ -710,6 +924,10 @@ PEV_PRIOR_STEPS_MAX_CHARS: int = int(os.getenv("PEV_PRIOR_STEPS_MAX_CHARS", "600
 # protect here (this call happens after every step has already finished), but still capped, not
 # unlimited, so a pathological many-step plan can't blow up this one call's own prompt size.
 PEV_PLAN_VERIFIER_TRAIL_MAX_CHARS: int = int(os.getenv("PEV_PLAN_VERIFIER_TRAIL_MAX_CHARS", "20000"))
+# A-20 option B (2026-12-09, found live: a write-then-read plan stayed "pending" because "read_file -> ok" does not show what was read):
+# the goal check (only; it runs once per plan) also sees the first characters of each successful tool result, labelled as data.
+# 0 turns it off. Override: PEV_PLAN_VERIFIER_RESULT_CLIP_CHARS=300
+PEV_PLAN_VERIFIER_RESULT_CLIP_CHARS: int = int(os.getenv("PEV_PLAN_VERIFIER_RESULT_CLIP_CHARS", "200"))
 
 # A-21: adaptable PEV runner -- deployer-level tuning knobs only. Whether the feature is used at
 # all is a PER-USER session preference (pev_lookahead_skip_enabled, default True -- see
@@ -831,8 +1049,7 @@ SHELL_SESSION_MAX_HISTORY: int = int(os.getenv("SHELL_SESSION_MAX_HISTORY", "50"
 
 # Maximum lifetime (seconds) a background process may run before the daily
 # cleanup sweep (core/tasks/cleanup.py) force-stops it, even if nobody ever
-# called action="stop". Mirrors the same auto-terminate safety net Cursor's
-# equivalent background-process feature uses -- a detached process with no
+# called action="stop". A detached process with no
 # tracked owner action is exactly the "invisible, unkillable orphan" risk
 # flagged in the 2026-08 backend security audit, so this is a hard ceiling,
 # not a suggestion.
@@ -1033,8 +1250,7 @@ MAX_COORDINATE_TASKS_PER_PHASE: int = int(
 )
 
 # Maximum number of DISTINCT dynamically-invented (not pre-registered) agent
-# names the coordinator LLM may synthesize in one coordinate() call (A-05,
-# gap report). Separate from MAX_COORDINATE_PHASES/TASKS_PER_PHASE -- those
+# names the coordinator LLM may synthesize in one coordinate() call (A-05). Separate from MAX_COORDINATE_PHASES/TASKS_PER_PHASE -- those
 # bound breadth (how many tasks total), this bounds identity-sprawl (how
 # many never-before-seen personas get spun up from one hidden, unreviewed
 # planning call). Default: 3.  Override: MAX_COORDINATE_DYNAMIC_AGENTS=5
@@ -1136,6 +1352,60 @@ SECRETS_RATE_LIMIT_MAX_CALLS: int = int(
     os.getenv("SECRETS_RATE_LIMIT_MAX_CALLS", "10")
 )
 
+# H-02a (2026-11-29): a limiter on the authenticated API as a whole, keyed per
+# user (the token's user id), on top of the limiters above. Two tiers:
+#
+#   * every authenticated request: 600 per 60 s per user (10 a second on
+#     average). A busy UI (several panels polling, a page load that fetches
+#     fifty things) stays far below it; a script or a leaked token hammering
+#     the API does not. Set EVA_API_RATE_LIMIT_MAX_CALLS=0 to switch it off.
+#   * POST /chat, the call that starts a model run and therefore costs money:
+#     30 per 60 s per user. A person does not send 30 messages a minute;
+#     edit and retry use the same endpoint and stay well inside it.
+#
+# State is in-process (core/rate_limit.py), so it resets on restart. A 429
+# carries a Retry-After header. Auth endpoints, webhooks and /secrets keep
+# their own, stricter limiters.
+API_RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("EVA_API_RATE_LIMIT_WINDOW_SECONDS", "60"))
+API_RATE_LIMIT_MAX_CALLS: int = int(os.getenv("EVA_API_RATE_LIMIT_MAX_CALLS", "600"))
+CHAT_RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("EVA_CHAT_RATE_LIMIT_WINDOW_SECONDS", "60"))
+CHAT_RATE_LIMIT_MAX_CALLS: int = int(os.getenv("EVA_CHAT_RATE_LIMIT_MAX_CALLS", "30"))
+
+# H-01a (2026-11-29): a floor under the free disk space of the workspace volume. EVA does not cap how much a user stores;
+# it refuses to START a write (a file tool, a shell command, an upload) once less than this is free, so that a runaway run
+# cannot fill the machine's disk. Reading and deleting are never refused. 0 switches the guard off.
+# Override: EVA_MIN_FREE_DISK_MB=5120
+MIN_FREE_DISK_MB: int = int(os.getenv("EVA_MIN_FREE_DISK_MB", "2048"))
+
+# H-01c: the storage report (GET /storage, GET /projects/{id}/storage) walks the user's folders in a worker thread under
+# this budget; a sector that runs out of it is marked truncated and its size is a lower bound.
+# Override: EVA_STORAGE_REPORT_MAX_ENTRIES=1000000, EVA_STORAGE_REPORT_MAX_SECONDS=30
+STORAGE_REPORT_MAX_ENTRIES: int = int(os.getenv("EVA_STORAGE_REPORT_MAX_ENTRIES", "500000"))
+STORAGE_REPORT_MAX_SECONDS: float = float(os.getenv("EVA_STORAGE_REPORT_MAX_SECONDS", "15"))
+
+# P-21: the manual cleaner (core/storage/cleaner.py).
+# A leftover changed more recently than this is not listed: a folder can exist for a moment before the row that owns it is saved.
+# Override: EVA_CLEANUP_MIN_AGE_MINUTES=120
+CLEANUP_MIN_AGE_MINUTES: int = int(os.getenv("EVA_CLEANUP_MIN_AGE_MINUTES", "60"))
+# An item larger than this is deleted outright, never moved to the trash: a trash that holds a copy of something large for days gives
+# the disk space back only later, which is what a cleaner is for. Override: EVA_CLEANUP_TRASH_MAX_ITEM_MB=250
+CLEANUP_TRASH_MAX_ITEM_MB: int = int(os.getenv("EVA_CLEANUP_TRASH_MAX_ITEM_MB", "100"))
+# How long what the cleaner moved to the trash stays recoverable, in days. Override: EVA_CLEANUP_TRASH_DAYS=14
+CLEANUP_TRASH_DAYS: int = max(1, int(os.getenv("EVA_CLEANUP_TRASH_DAYS", "7")))
+# The trash of one user may not hold more than this; what would not fit is deleted outright instead. Override: EVA_CLEANUP_TRASH_MAX_TOTAL_MB=2048
+CLEANUP_TRASH_MAX_TOTAL_MB: int = int(os.getenv("EVA_CLEANUP_TRASH_MAX_TOTAL_MB", "1024"))
+# Chats the cleaner offers (never ticked): one that was never used and is at least this many days old; one whose every run failed
+# and is at least this old; one untouched for this long. Overrides: EVA_CLEANUP_EMPTY_CHAT_DAYS, EVA_CLEANUP_FAILED_CHAT_DAYS, EVA_CLEANUP_IDLE_CHAT_DAYS
+CLEANUP_EMPTY_CHAT_DAYS: int = int(os.getenv("EVA_CLEANUP_EMPTY_CHAT_DAYS", "7"))
+CLEANUP_FAILED_CHAT_DAYS: int = int(os.getenv("EVA_CLEANUP_FAILED_CHAT_DAYS", "7"))
+CLEANUP_IDLE_CHAT_DAYS: int = int(os.getenv("EVA_CLEANUP_IDLE_CHAT_DAYS", "180"))
+# Scratch files and restore points of a chat are offered when nothing in the chat changed for this many days. Override: EVA_CLEANUP_SCRATCH_DAYS
+CLEANUP_SCRATCH_DAYS: int = int(os.getenv("EVA_CLEANUP_SCRATCH_DAYS", "30"))
+# The database is offered for compacting when at least this much of it is free space inside the file. Override: EVA_CLEANUP_DB_MIN_RECLAIM_MB
+CLEANUP_DB_MIN_RECLAIM_MB: int = int(os.getenv("EVA_CLEANUP_DB_MIN_RECLAIM_MB", "5"))
+# How many lines the cleaner's own log keeps (what was moved, deleted, restored or purged; never a path). Override: EVA_CLEANUP_LOG_MAX_ENTRIES
+CLEANUP_LOG_MAX_ENTRIES: int = int(os.getenv("EVA_CLEANUP_LOG_MAX_ENTRIES", "500"))
+
 
 # ===========================================================================
 # ── Blackboard ───────────────────────────────────────────────────────────────
@@ -1163,6 +1433,48 @@ BLACKBOARD_ENCRYPT: bool = os.getenv("BLACKBOARD_ENCRYPT", "").lower() in (
 DAEMON_SCHEDULER_POLL_SECONDS: int = int(
     os.getenv("DAEMON_SCHEDULER_POLL_SECONDS", "60")
 )
+
+# One run of a daemon at a time (core/daemons/run_queue.py). How many webhook and event starts may wait behind the run that is
+# going; a further one is refused. A manual start waits one at most; a scheduled one is skipped.
+# Default: 10.  Override: DAEMON_QUEUE_MAX_EVENT_RUNS=25
+DAEMON_QUEUE_MAX_EVENT_RUNS: int = int(os.getenv("DAEMON_QUEUE_MAX_EVENT_RUNS", "10"))
+
+# Clock schedules (P-17, core/daemons/schedule.py). A daemon may run at clock times (a cron line and a time zone) instead of
+# every N seconds.
+# The least time between two runs of a clock schedule set through the API (the screen): 1 hour. The agent
+# tool (daemon_config) may go down to DAEMON_AGENT_SCHEDULE_MIN_GAP_SECONDS.
+# Default: 3600 / 60.  Override: DAEMON_SCHEDULE_MIN_GAP_SECONDS=1800
+DAEMON_SCHEDULE_MIN_GAP_SECONDS: int = int(os.getenv("DAEMON_SCHEDULE_MIN_GAP_SECONDS", "3600"))
+DAEMON_AGENT_SCHEDULE_MIN_GAP_SECONDS: int = int(os.getenv("DAEMON_AGENT_SCHEDULE_MIN_GAP_SECONDS", "60"))
+# A time missed while EVA was closed (or the computer asleep) runs once, late, if the most recent missed time is at most this
+# many days old. Older ones are dropped and the turn is recorded as skipped.
+# Default: 7.  Override: DAEMON_CATCH_UP_WINDOW_DAYS=3
+DAEMON_CATCH_UP_WINDOW_DAYS: int = int(os.getenv("DAEMON_CATCH_UP_WINDOW_DAYS", "7"))
+# A run that starts later than this (seconds) after its time counts as a catch-up and is marked with how late it was. Ordinary
+# lateness is the poll (60 s) plus the start delay below.
+# Default: 300.  Override: DAEMON_CATCH_UP_AFTER_SECONDS=600
+DAEMON_CATCH_UP_AFTER_SECONDS: int = int(os.getenv("DAEMON_CATCH_UP_AFTER_SECONDS", "300"))
+# A fixed start delay per daemon (derived from its id, 0 to this many seconds), so schedules do not all fire on the minute.
+# Default: 120.  Override: DAEMON_SCHEDULE_JITTER_SECONDS=0 (off)
+DAEMON_SCHEDULE_JITTER_SECONDS: int = int(os.getenv("DAEMON_SCHEDULE_JITTER_SECONDS", "120"))
+
+# Which OpenAI API the OpenAI handler uses (TR-03). "responses" (default): the Responses API, stateless (store=false), with the
+# model's own output items kept on the record and handed back on the next step. "chat": the older chat completions API, kept as a
+# switch back (for a model or an account where the Responses path misbehaves). Override: EVA_OPENAI_API=chat
+OPENAI_API_MODE: str = os.getenv("EVA_OPENAI_API", "responses").strip().lower()
+
+# Script-mode daemons (P-05a): a daemon that runs a saved script and makes no model call.
+# Longest a script may run before it is stopped (seconds).  Default: 300.  Override: EVA_SCRIPT_TIMEOUT_SECONDS=900
+SCRIPT_TIMEOUT_SECONDS: int = int(os.getenv("EVA_SCRIPT_TIMEOUT_SECONDS", "300"))
+# Most output kept from a script, per stream (bytes); the rest is read and dropped.  Default: 64 KB.
+SCRIPT_MAX_OUTPUT_BYTES: int = int(os.getenv("EVA_SCRIPT_MAX_OUTPUT_BYTES", str(64 * 1024)))
+# Largest script that can be saved (bytes).  Default: 256 KB.
+SCRIPT_MAX_BYTES: int = int(os.getenv("EVA_SCRIPT_MAX_BYTES", str(256 * 1024)))
+# Longest script an agent may save with script_save (characters).  The user must be able to read all of it in the approval
+# prompt, so a longer script has to be uploaded by the user (POST /daemon-scripts).  Default: 8000.
+SCRIPT_AGENT_MAX_CHARS: int = int(os.getenv("EVA_SCRIPT_AGENT_MAX_CHARS", "8000"))
+# Exit code a script uses to say "failed for now, try again" (EX_TEMPFAIL).  Any other non-zero exit is a permanent failure.
+SCRIPT_RETRY_EXIT_CODE: int = int(os.getenv("EVA_SCRIPT_RETRY_EXIT_CODE", "75"))
 
 
 # ===========================================================================
@@ -1211,6 +1523,19 @@ WAKEUP_MAX_PENDING_PER_USER: int = int(
 SCHEDULED_WAKEUP_RETENTION_DAYS: int = int(
     os.getenv("SCHEDULED_WAKEUP_RETENTION_DAYS", "7")
 )
+
+# DB-03 (2026-11-29): how long a finished run's detailed metrics row (execution_metrics) is kept. After this many days the
+# daily cleanup folds it into the permanent expenditure summary (expenditure_daily: tokens, cost and counts per day, provider,
+# model, project, status and trigger) and deletes the detail (tool latencies, error text, fallback details). The same fold
+# happens at once when a conversation or a daemon is deleted, and when a daemon's runs go beyond its newest 50. The summary
+# is never deleted, so the cost history is kept for ever. 0 = never fold by age (the other folds still happen).
+# Default: 90 days.  Override: EVA_METRICS_RETENTION_DAYS=180
+METRICS_RETENTION_DAYS: int = int(os.getenv("EVA_METRICS_RETENTION_DAYS", "90"))
+
+# A finished run's metrics row is written by the worker a moment after the run ends. GET /executions/{id}/metrics treats "no row yet"
+# as that race for this many seconds after the run completed (and answers the in-memory snapshot); after that a missing row means
+# the detail is not kept (folded into the expenditure ledger) and the endpoint answers 410. Override: EVA_METRICS_FLUSH_GRACE_SECONDS.
+EXECUTION_METRICS_FLUSH_GRACE_SECONDS: int = int(os.getenv("EVA_METRICS_FLUSH_GRACE_SECONDS", "30"))
 
 
 # ===========================================================================
@@ -1275,7 +1600,7 @@ class ChromaSettings(BaseSettings):
     CHROMA_COLLECTION: str = Field("eva_rag", env="CHROMA_COLLECTION")
 
     class Config:
-        env_file = str(_PROJECT_ROOT / "eva.env")
+        env_file = _EVA_ENV_FILE
         case_sensitive = False
         extra = "ignore"
 
@@ -1285,7 +1610,7 @@ class MCPSettings(BaseSettings):
     ENABLE_MCP: bool = Field(True, env="ENABLE_MCP")
 
     class Config:
-        env_file = str(_PROJECT_ROOT / "eva.env")
+        env_file = _EVA_ENV_FILE
         case_sensitive = False
         extra = "ignore"
 
@@ -1302,7 +1627,7 @@ class OllamaSettings(BaseSettings):
     OLLAMA_DEFAULT_MODEL: str = Field("llama3.2:latest",       env="OLLAMA_DEFAULT_MODEL")
 
     model_config = SettingsConfigDict(
-        env_file=str(_PROJECT_ROOT / "eva.env"),
+        env_file=_EVA_ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -1329,7 +1654,7 @@ class OllamaCloudSettings(BaseSettings):
     OLLAMA_CLOUD_BASE_URL: str = Field("https://ollama.com/v1", env="OLLAMA_CLOUD_BASE_URL")
 
     model_config = SettingsConfigDict(
-        env_file=str(_PROJECT_ROOT / "eva.env"),
+        env_file=_EVA_ENV_FILE,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -1425,7 +1750,7 @@ class Settings(BaseSettings):
     )
 
     class Config:
-        env_file = str(_PROJECT_ROOT / "eva.env")
+        env_file = _EVA_ENV_FILE
         case_sensitive = False
         extra = "ignore"
 
@@ -1445,10 +1770,11 @@ WORKSPACE_ROOT: str = os.getenv(
     os.path.join(os.path.expanduser("~"), "eva_workspace"),
 )
 
-# Number of days a conversation scratch dir must be untouched before the daily
-# cleanup task is allowed to delete it.  Applies only to
-# ~/eva_workspace/{user_id}/conversations/{conv_id}/ subdirs — never to the
-# main workspace, projects, rag, memory, skills, or hooks dirs.
+# Number of days with no activity (no message in the chat, no changed file) before
+# the daily cleanup moves a conversation's working folder to the trash.  Applies only
+# to ~/eva_workspace/{user_id}/conversations/{conv_id}/ subdirs — never to the main
+# workspace, projects, rag, memory, skills or hooks dirs, and never to a chat that
+# belongs to a project (core/storage/expiry.py).
 # Override: EVA_WORKSPACE_TTL_DAYS=30
 WORKSPACE_TTL_DAYS: int = int(os.getenv("EVA_WORKSPACE_TTL_DAYS", "90"))
 
@@ -1534,26 +1860,117 @@ LOG_DIR: str = os.getenv(
 # adding a new Electron-side env var. Dev fallback: <project_root>/.runtime/executions/
 EVA_CONFIG_DIR: Optional[str] = os.getenv("EVA_CONFIG_DIR")
 
+# 2026-12-14 (packaged install): user-added tools (a developer's Python files that register @custom_tool). They used to be read from tools/custom
+# beside the program, read-only in a packaged (MSIX) install. Now <data folder>/tools/custom (override: EVA_CUSTOM_TOOLS_DIR). The folder is never
+# created: tools are loaded only if it exists. It is code that runs at start, so agents may not write into it (the dispatcher refuses a file
+# tool's write; a shell write asks, as a protected path). A build that must not load it sets EVA_CUSTOM_TOOLS=0.
+#
+# 2026-12-18 (packaged install): the desktop app sets EVA_STORE_BUILD=1 in an MSIX package. It is read here so the backend can
+# differ in two small ways: the user-added tools folder is off unless EVA_CUSTOM_TOOLS=1 says otherwise (code a user drops in a folder
+# is not something a packaged install loads by default), and the agent is told in its environment block that what a tool installs for the user
+# can be kept in the package's private storage (core/execution/worker_context.py). Nothing else changes.
+STORE_BUILD: bool = os.getenv("EVA_STORE_BUILD", "0").strip().lower() in ("1", "true", "yes", "on")
+CUSTOM_TOOLS_ENABLED: bool = os.getenv("EVA_CUSTOM_TOOLS", "0" if STORE_BUILD else "1").strip().lower() not in ("0", "false", "no", "off")
+CUSTOM_TOOLS_DIR: str = os.getenv("EVA_CUSTOM_TOOLS_DIR") or (
+    str(pathlib.Path(EVA_CONFIG_DIR) / "tools" / "custom") if EVA_CONFIG_DIR else str(_PROJECT_ROOT / "tools" / "custom"))
+
 EXECUTION_RUNTIME_DIR: str = os.getenv(
     "EVA_EXECUTION_RUNTIME_DIR",
     str(pathlib.Path(EVA_CONFIG_DIR) / "runtime" / "executions") if EVA_CONFIG_DIR
     else str(_PROJECT_ROOT / ".runtime" / "executions"),
 )
 
+# ---------------------------------------------------------------------------
+# Conversation record (TR-07)
+# ---------------------------------------------------------------------------
+# The record of a conversation: append-only JSONL segment files in a folder per conversation (a project
+# conversation under its project's folder, a daemon run in a folder of its own). It lives with the database
+# and logs under the app-data root, NOT in the workspace (the agent can write to the workspace).
+# Dev fallback: <project_root>/.runtime/transcripts/
+# Override: EVA_TRANSCRIPTS_DIR
+TRANSCRIPTS_DIR: str = os.getenv(
+    "EVA_TRANSCRIPTS_DIR",
+    str(pathlib.Path(EVA_CONFIG_DIR) / "transcripts") if EVA_CONFIG_DIR
+    else str(_PROJECT_ROOT / ".runtime" / "transcripts"),
+)
+
+# P-21: where what the cleaner moves to the trash is kept (next to the transcripts, in the app-data root, out of the agent's reach).
+# Override: EVA_TRASH_DIR
+TRASH_DIR: str = os.getenv("EVA_TRASH_DIR", str(pathlib.Path(TRANSCRIPTS_DIR).parent / "trash"))
+
+# A segment file is closed and a new one started at whichever limit is reached first.
+# Override: EVA_TRANSCRIPT_SEGMENT_MAX_BYTES / EVA_TRANSCRIPT_SEGMENT_MAX_RECORDS
+TRANSCRIPT_SEGMENT_MAX_BYTES: int = int(os.getenv("EVA_TRANSCRIPT_SEGMENT_MAX_BYTES", str(8 * 1024 * 1024)))  # 8 MB
+TRANSCRIPT_SEGMENT_MAX_RECORDS: int = int(os.getenv("EVA_TRANSCRIPT_SEGMENT_MAX_RECORDS", "5000"))
+
+# A record field (canonical or wire form) larger than this is stored once, by content hash, in the
+# conversation's blobs/ folder and referenced from the record.
+# Override: EVA_TRANSCRIPT_BLOB_THRESHOLD_BYTES
+TRANSCRIPT_BLOB_THRESHOLD_BYTES: int = int(os.getenv("EVA_TRANSCRIPT_BLOB_THRESHOLD_BYTES", str(32 * 1024)))
+
+# Retention of the record (core/record/retention.py, run by the cleanup task).
+#   * Records a rewind, edit or retry superseded are purged (their content dropped) once every revert that covers them is older than
+#     this many days AND settled (a live user message follows, so an undo is no longer offered); the restore points of those
+#     turns go on the same clock.
+#   * A daemon keeps its newest KEEP run folders; a run that failed or was held at a gate is kept PROTECT_DAYS days longer.
+# Override: EVA_TRANSCRIPT_SUPERSEDED_RETENTION_DAYS, EVA_TRANSCRIPT_DAEMON_RUNS_KEEP, EVA_TRANSCRIPT_DAEMON_RUNS_PROTECT_DAYS
+TRANSCRIPT_SUPERSEDED_RETENTION_DAYS: int = int(os.getenv("EVA_TRANSCRIPT_SUPERSEDED_RETENTION_DAYS", "7"))
+TRANSCRIPT_DAEMON_RUNS_KEEP: int = int(os.getenv("EVA_TRANSCRIPT_DAEMON_RUNS_KEEP", "50"))
+TRANSCRIPT_DAEMON_RUNS_PROTECT_DAYS: int = int(os.getenv("EVA_TRANSCRIPT_DAEMON_RUNS_PROTECT_DAYS", "30"))
+
+# ---------------------------------------------------------------------------
+# Restore points and effects (TR-09)
+# ---------------------------------------------------------------------------
+# Before a file tool changes a file the dispatcher saves the file's content once per turn, in a SQLite file inside the
+# conversation's record folder (restore/restore.db), so a rewind can put it back. Limits (decision rows 13 and 17):
+#   a file over RESTORE_MAX_FILE_BYTES is not saved (the edit goes ahead and is marked "no restore point");
+#   once a conversation's store holds RESTORE_MAX_STORE_BYTES, further files are marked the same way;
+#   a folder delete saves its files only up to RESTORE_MAX_DIR_FILES files / RESTORE_MAX_DIR_BYTES bytes.
+# RESTORE_STRICT=true makes a failed capture block the tool call instead of marking it.
+# Shell coverage: a scan of the included folders after each shell call; RESTORE_SCAN_MAX_FILES caps one scan;
+# RESTORE_BASELINE_ENABLED=true also saves the content of the files in the scanned folders (within the baseline
+# caps) so a shell command that overwrites a file nobody had edited can be undone.
+# Override: EVA_RESTORE_*
+RESTORE_ENABLED: bool = os.getenv("EVA_RESTORE_ENABLED", "true").lower() not in ("0", "false", "no")
+RESTORE_STRICT: bool = os.getenv("EVA_RESTORE_STRICT", "false").lower() in ("1", "true", "yes")
+RESTORE_MAX_FILE_BYTES: int = int(os.getenv("EVA_RESTORE_MAX_FILE_BYTES", str(50 * 1024 * 1024)))          # 50 MB
+RESTORE_MAX_STORE_BYTES: int = int(os.getenv("EVA_RESTORE_MAX_STORE_BYTES", str(1024 * 1024 * 1024)))      # 1 GB per conversation
+RESTORE_MAX_DIR_FILES: int = int(os.getenv("EVA_RESTORE_MAX_DIR_FILES", "20000"))
+RESTORE_MAX_DIR_BYTES: int = int(os.getenv("EVA_RESTORE_MAX_DIR_BYTES", str(500 * 1024 * 1024)))           # 500 MB
+RESTORE_SCAN_MAX_FILES: int = int(os.getenv("EVA_RESTORE_SCAN_MAX_FILES", "20000"))
+RESTORE_BASELINE_ENABLED: bool = os.getenv("EVA_RESTORE_BASELINE_ENABLED", "false").lower() in ("1", "true", "yes")
+# A fork of a conversation with no project copies that conversation's scratch folder once (TR-08). The copy stops at this size.
+# Override: EVA_FORK_COPY_MAX_BYTES
+FORK_COPY_MAX_BYTES: int = int(os.getenv("EVA_FORK_COPY_MAX_BYTES", str(200 * 1024 * 1024)))   # 200 MB
+RESTORE_SCAN_SKIP_DIRS: tuple = tuple(
+    d.strip() for d in os.getenv(
+        "EVA_RESTORE_SCAN_SKIP_DIRS", ".git,node_modules,.venv,venv,__pycache__,.mypy_cache,.pytest_cache,.tox",
+    ).split(",") if d.strip()
+)
+
 # Per-file size cap (bytes) before a mid-day size rotation is triggered.
 # Daily midnight rotation always happens regardless of size.
 # Override: EVA_LOG_SERVER_MAX_BYTES / EVA_LOG_OBS_MAX_BYTES / EVA_LOG_ERROR_MAX_BYTES
-LOG_SERVER_MAX_BYTES: int = int(os.getenv("EVA_LOG_SERVER_MAX_BYTES", str(50  * 1024 * 1024)))  # 50 MB
-LOG_OBS_MAX_BYTES:    int = int(os.getenv("EVA_LOG_OBS_MAX_BYTES",    str(100 * 1024 * 1024)))  # 100 MB
-LOG_ERROR_MAX_BYTES:  int = int(os.getenv("EVA_LOG_ERROR_MAX_BYTES",  str(10  * 1024 * 1024)))  # 10 MB
+LOG_SERVER_MAX_BYTES: int = int(os.getenv("EVA_LOG_SERVER_MAX_BYTES", str(25 * 1024 * 1024)))  # 25 MB
+LOG_OBS_MAX_BYTES:    int = int(os.getenv("EVA_LOG_OBS_MAX_BYTES",    str(25 * 1024 * 1024)))  # 25 MB
+LOG_ERROR_MAX_BYTES:  int = int(os.getenv("EVA_LOG_ERROR_MAX_BYTES",  str(5  * 1024 * 1024)))  # 5 MB
 
 # Number of rotated files to retain per log stream (rollover events, not days).
 # With hybrid rotation a "rollover" is either a midnight flip or a size overflow,
 # so retention is measured in files rather than calendar days.
 # Override: EVA_LOG_SERVER_BACKUP_COUNT / EVA_LOG_OBS_BACKUP_COUNT / EVA_LOG_ERROR_BACKUP_COUNT
-LOG_SERVER_BACKUP_COUNT: int = int(os.getenv("EVA_LOG_SERVER_BACKUP_COUNT", "30"))
-LOG_OBS_BACKUP_COUNT:    int = int(os.getenv("EVA_LOG_OBS_BACKUP_COUNT",    "60"))
-LOG_ERROR_BACKUP_COUNT:  int = int(os.getenv("EVA_LOG_ERROR_BACKUP_COUNT",  "90"))
+#
+# Q-12 (agreed 2026-11-12): with the sizes above the worst case on disk is
+#   server 25 MB x (16 + current) + observability 25 MB x (12 + current) + errors 5 MB x (40 + current)
+#   = 425 + 325 + 205 = 955 MB, i.e. about 900 MB (the old defaults allowed about 8.4 GB).
+LOG_SERVER_BACKUP_COUNT: int = int(os.getenv("EVA_LOG_SERVER_BACKUP_COUNT", "16"))
+LOG_OBS_BACKUP_COUNT:    int = int(os.getenv("EVA_LOG_OBS_BACKUP_COUNT",    "12"))
+LOG_ERROR_BACKUP_COUNT:  int = int(os.getenv("EVA_LOG_ERROR_BACKUP_COUNT",  "40"))
+
+# Rolled-over log files older than this many days are removed at startup and at every
+# rollover, in addition to the file-count cap above. 0 disables the age limit.
+# Override: EVA_LOG_MAX_AGE_DAYS
+LOG_MAX_AGE_DAYS: int = int(os.getenv("EVA_LOG_MAX_AGE_DAYS", "30"))
 
 # Whether OBS_EVENTs propagate to the root logger (server.log) in addition to
 # observability.log.  False = clean split (recommended for production).

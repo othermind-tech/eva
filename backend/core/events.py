@@ -39,6 +39,9 @@ class ExecutionStarted:
     execution_id:    str
     conversation_id: str
     user_id:         str
+    # P-07: what the run is made of (provider, model, reasoning level, app version, hashes of the prompt and its blocks); see
+    # observability/run_fingerprint.py. None for a run that has none (a daemon, a test).
+    fingerprint: Optional[dict] = None
     timestamp: float = field(default_factory=time.time)
 
 
@@ -51,6 +54,9 @@ class ExecutionCompleted:
     # owned resources (e.g. event-triggered daemons, main.py) must treat
     # this as a scoping key, not just informational -- see P-05b.
     project_id: Optional[str] = None
+    # Whose execution it was. The same kind of scoping key, for the same consumers (P-05c): an event-triggered daemon reacts only to
+    # its own user's executions. None = unknown, and then no daemon is eligible.
+    user_id: Optional[str] = None
     timestamp: float = field(default_factory=time.time)
 
 
@@ -64,6 +70,8 @@ class ExecutionFailed:
     # None = not linked to a project. Same scoping contract as
     # ExecutionCompleted.project_id above.
     project_id: Optional[str] = None
+    # Same scoping contract as ExecutionCompleted.user_id above.
+    user_id: Optional[str] = None
     timestamp: float = field(default_factory=time.time)
 
 

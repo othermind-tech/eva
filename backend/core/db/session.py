@@ -12,3 +12,9 @@ AsyncSessionLocal = sessionmaker(
     class_=AsyncSession,
     expire_on_commit=False,
 )
+
+# S-13: a credential EVA manages never lands in the database (a tool result that printed a config, a provider error
+# echoed into a stored message or a metrics row). One hook on every write; see core/db/secret_scrub.py.
+from core.db.secret_scrub import install as _install_secret_scrub  # noqa: E402
+
+_install_secret_scrub()

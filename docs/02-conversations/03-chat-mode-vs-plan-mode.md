@@ -42,13 +42,19 @@ Single-intent messages — questions, greetings, requests that describe a single
 
 ## Overriding the mode
 
-Auto routing works well, but there are times you want direct control. EVA can be locked to either mode — from the Modes button in the conversation header, or in Session settings under Agent Mode. The change takes effect on your next message and can be switched back at any time.
+Auto routing works well, but there are times you want direct control. EVA can be locked to either mode — from the **modes button** beside the message box or in **Settings → Behaviour → Agent mode**. Both use the same three names: *Auto*, *Chat* and *Plan*. The change takes effect on your next message and can be switched back at any time. The Settings page sets the default for new chats; the modes button changes the conversation you are in.
 
 ---
 
 ## While EVA is working
 
-Regardless of mode, EVA works on one task at a time within a conversation. Sending a new message is not possible while a task is running. If EVA is heading in the wrong direction or you want to redirect, you can cancel the current task at any point — whatever output EVA produced up to that point stays in the conversation — and then send a new message.
+Regardless of mode, EVA works on one task at a time within a conversation. Sending a new message is not possible while a task is running. If EVA is heading in the wrong direction or you want to redirect, press **Stop** beside the message box at any point and then send a new message. Stop also works while EVA is waiting for you — on a plan to approve, a step-limit question or a question of its own.
+
+**What a stop leaves behind.** The messages and partial answer of the stopped run are not kept in the conversation, so a reload shows only your message. But EVA remembers what it *did*: any files it changed or other actions it took stay, EVA is told about them on your next message (so it doesn't repeat them), and they are listed if you later [rewind](08-rewind-fork-and-summarize.md) that turn. The plan and checklist of a stopped plan run stay visible, marked as cancelled.
+
+## Seeing the work as it happens
+
+In Plan mode — and for any longer task — EVA keeps a **checklist** of what it is doing, with a strip above the message box showing the current step ("3 of 5"). Open the **Run** tab for the full list and for any helpers (subagents) EVA has delegated work to. When a plan finishes, a **goal check** says whether the original goal was met — *goal not met* or *goal not confirmed* appear on the plan card when it wasn't, with the reasons. See [Activity, Alerts and the Preview Pane](07-activity-and-preview.md#the-run-tab).
 
 ---
 

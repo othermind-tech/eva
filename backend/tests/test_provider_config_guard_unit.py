@@ -70,7 +70,7 @@ class TestBuildPrefsDictNoFallback(unittest.TestCase):
 
 
 class TestChatEndpointGuard(unittest.IsolatedAsyncioTestCase):
-    """api/chat.py: the primary, synchronous fix for the actual bug."""
+    """POST /chat (api/chat.py -> core/chat/guards.py): the primary, synchronous fix for the actual bug."""
 
     async def test_unconfigured_session_raises_424_before_any_db_work(self):
         from api.chat import chat_endpoint
@@ -79,15 +79,16 @@ class TestChatEndpointGuard(unittest.IsolatedAsyncioTestCase):
         request = ChatRequest(message="Hey there!", conversation_id=None)
         auth = {"user_id": "u1", "session_id": "s1"}
 
-        with patch("api.chat.get_user_session", return_value={"provider": "", "model": ""}), \
-             patch("api.chat.DBRepoModule") as mock_db_module:
+        with patch("core.chat.guards.get_user_session", return_value={"provider": "", "model": ""}), \
+             patch("core.chat.conversation.DBRepo") as mock_db:
             with self.assertRaises(HTTPException) as ctx:
                 await chat_endpoint(request, auth=auth, db=MagicMock())
 
         self.assertEqual(ctx.exception.status_code, 424)
         self.assertEqual(ctx.exception.detail["error_code"], "provider_not_configured")
         # Guard fires before any conversation/DB lookup is attempted.
-        mock_db_module.DBRepo.get_conversation.assert_not_called()
+        mock_db.get_conversation.assert_not_called()
+        mock_db.create_conversation.assert_not_called()
 
     async def test_configured_session_does_not_trip_the_guard(self):
         from api.chat import chat_endpoint
@@ -102,12 +103,12 @@ class TestChatEndpointGuard(unittest.IsolatedAsyncioTestCase):
         class _ReachedPastGuard(Exception):
             pass
 
-        with patch("api.chat.get_user_session",
+        with patch("core.chat.guards.get_user_session",
                     return_value={"provider": "ollama_cloud", "model": "gpt-oss:20b"}), \
-             patch("api.chat.DBRepoModule") as mock_db_module, \
-             patch("api.chat.ProjectRepo"):
-            mock_db_module.DBRepo.get_conversation = AsyncMock(side_effect=_ReachedPastGuard)
-            mock_db_module.DBRepo.create_conversation = AsyncMock(side_effect=_ReachedPastGuard)
+             patch("core.chat.conversation.DBRepo") as mock_db, \
+             patch("core.chat.guards.ProjectRepo"):
+            mock_db.get_conversation = AsyncMock(side_effect=_ReachedPastGuard)
+            mock_db.create_conversation = AsyncMock(side_effect=_ReachedPastGuard)
             try:
                 await chat_endpoint(request, auth=auth, db=MagicMock())
             except HTTPException as exc:

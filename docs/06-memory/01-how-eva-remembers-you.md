@@ -12,7 +12,7 @@ Before each conversation response, EVA assembles a memory block from your stored
 
 The block is compact: a short, structured summary of what EVA knows about you. It's bounded by a token budget so it never crowds out the actual conversation. When a conversation is inside a project, relevant Agent Memory for that project is also included.
 
-In some session configurations, rather than injecting facts automatically, EVA retrieves them on demand — looking up only what's relevant to the question at hand. EVA can also add new facts or remove existing ones during a conversation, in response to what you tell it. Everything it stores is visible and editable in the Memory panel.
+In some session configurations, rather than injecting facts automatically, EVA retrieves them on demand — looking up only what's relevant to the question at hand. EVA can also add new facts or remove existing ones during a conversation, in response to what you tell it. Everything it stores is visible in **Capabilities → Memory**, and your facts are editable there.
 
 ---
 
@@ -36,7 +36,7 @@ A minimum number of messages must exist in the conversation before extraction ru
 
 Some things belong in explicit preferences rather than inferred memory. EVA distinguishes between what it learns from conversation and what you configure deliberately.
 
-**Your Profile** — accessible from the workspace panel — has three identity fields that sit outside the memory extraction system:
+**Your Account settings** (**Settings → Account**) have three identity fields that sit outside the memory extraction system:
 
 - **Full Name** — your legal name, used in formal output when EVA generates documents, reports, or correspondence on your behalf
 - **Preferred Name** — the name EVA will address you by in conversation
@@ -44,7 +44,7 @@ Some things belong in explicit preferences rather than inferred memory. EVA dist
 
 Full Name and About are **profile-locked**: the LLM extractor cannot overwrite them regardless of what you say in conversation. If EVA reads something that looks like your name in a message, it will not update Full Name. Only you can change these fields, in Profile settings.
 
-**Locale preferences** — also set in your Profile, under the Locale section — cover language, location, and timezone. Unlike User Facts, these are not extracted from conversation; you set them explicitly and they apply to every session immediately. See [What EVA Knows About You](02-what-eva-knows.md) for the full Locale reference.
+**Locale preferences** — also on the **Account** page — cover language, location, and time zone. Unlike User Facts, these are not extracted from conversation; you set them explicitly and they apply to every session immediately. See [What EVA Knows About You](02-what-eva-knows.md) for the full Locale reference.
 
 ---
 
@@ -54,7 +54,7 @@ In conversational interactions, EVA extracts facts about you. In PEV mode — wh
 
 These entries span six categories — errors, decisions, state checkpoints, artifacts, successes, and notes — each capturing a different dimension of what happened during the execution. See [What EVA Knows About You](02-what-eva-knows.md) for the full breakdown.
 
-Agent Memory is scoped: in a project conversation, entries are attached to that project. In a standalone execution, they're attached to a general scope. This means EVA can carry forward knowledge of "what we tried and what worked" across sessions on the same project without needing you to explain it again.
+Agent Memory is scoped: in a project conversation, entries are attached to that project. A conversation outside any project has no agent-memory scope: nothing is injected from it and nothing is saved to it automatically (EVA's memory tools still work when you ask). This means EVA can carry forward knowledge of "what we tried and what worked" across sessions on the same project without needing you to explain it again.
 
 Agent Memory extraction only runs in plan_execute mode. Chat conversations do not produce structured task entries — those only make sense in the context of a real execution.
 

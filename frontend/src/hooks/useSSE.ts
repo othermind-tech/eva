@@ -1,14 +1,24 @@
 import { useEffect, useRef, useCallback } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { seedSuggestion } from '@/lib/taskSuggestions'
 import { SSE_ENDPOINT, SSE_TIMEOUT_MS } from '@/lib/constants'
-import { useChatStore } from '@/store/chatStore'
+import { apiMessagesToUI, useChatStore } from '@/store/chatStore'
 import { authApi } from '@/api/auth'
 import { useAuthStore } from '@/store/authStore'
-import type {
+import { laneKey } from '@/lib/delegation'
+import { peerMessageOf } from '@/lib/peerMessage'
+import { gateStillOpen } from './attachRunning'
+import { conversationsApi } from '@/api/conversations'
+import { executionsApi } from '@/api/executions'
+import type { SSEMessageReceived, SSERemovalRequired, SSERemovalResolved,
   SSEEvent, SSEText, SSEReasoning, SSEToolCall,
   SSEToolResult, SSEApprovalRequired, SSEPlanApprovalRequired,
   SSEUsage, SSEStatus, SSEError, SSESubagent, SSEStepProgress,
-  SSEProviderFallback, SSEStepLimitReached, SSECancelled,
+  SSEProviderFallback, SSEStepLimitReached, SSECancelled, SSETasks, SSEQuestionRequired, SSEQuestionResolved, SSETaskSuggested,
 } from '@/types/api'
+
+// The waits between attempts to get a lost stream back (about a minute and a half in all).
+const RETRY_WAITS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 30_000]
 
 /**
  * useSSE — fetch-based SSE reader (replaces native EventSource).
@@ -26,17 +36,24 @@ import type {
  * Only opens when BOTH conversationId AND executionId are set.
  */
 export function useSSE(conversationId: string | null, executionId: string | null) {
+  const queryClient       = useQueryClient()
   const abortRef         = useRef<AbortController | null>(null)
   const timeoutRef       = useRef<ReturnType<typeof setTimeout> | null>(null)
   const msgIdRef         = useRef<string | null>(null)
   const connectedExecRef = useRef<string | null>(null)
+  const genRef           = useRef(0)     // one per connection: a connection for a chat that was left never writes into the screen
+  const startedRef       = useRef<string | null>(null)
+  const timedOutRef      = useRef(false)
+  const failuresRef      = useRef(0)     // connections lost in a row without the stream starting
+  const connectRef       = useRef<(convId: string) => Promise<void>>(async () => {})
 
   const {
     startAssistantMessage, appendTextChunk, appendReasoningChunk,
     addToolCall, resolveToolCall, finalizeMessage, attachUsage,
     setStreaming, setWorkerDown, setApproval, setActiveExecution,
     addStreamError, appendErrorBlock, setStepProgress, applyStepProgress, setStatusMessage, setProviderFallbackNotice,
-    startSubagentDelegation, appendSubagentEvent, finalizeSubagentDelegation,
+    startSubagentDelegation, appendSubagentEvent, finalizeSubagentDelegation, closeOpenSubagents,
+    applyTasks, closeOpenTasks, closePlan, closeQuestions, addQuestion, resolveQuestion, addSuggestion, addRemoval, resolveRemoval,
     setStepLimitGate,
   } = useChatStore()
 
@@ -45,12 +62,58 @@ export function useSSE(conversationId: string | null, executionId: string | null
     timeoutRef.current = setTimeout(() => {
       if (import.meta.env.DEV) console.warn('[useSSE] timeout — no ping received, aborting')
       setWorkerDown(true)
-      setStreaming(false)
+      timedOutRef.current = true
       abortRef.current?.abort()
     }, SSE_TIMEOUT_MS)
-  }, [setWorkerDown, setStreaming])
+  }, [setWorkerDown])
+
+  /**
+   * The stream was lost while its chat is on screen (not because we left it). While the run is still going, follow it again from the start
+   * (the turn is dropped first, so nothing shows twice); if it ended meanwhile, show what the record kept.
+   */
+  const recover = useCallback(async (convId: string, gen: number) => {
+    const execId = connectedExecRef.current
+    const stale = () => gen !== genRef.current
+    if (!execId || stale()) return
+    const giveUp = () => {
+      setStatusMessage(null)
+      setStreaming(false)
+      addStreamError('The connection was lost. Reopen this chat to see where the run is.', 'unknown')
+    }
+    if (++failuresRef.current > RETRY_WAITS.length) { giveUp(); return }
+    setStreaming(true)
+    setStatusMessage('Connection lost. Reconnecting…')
+    for (const wait of RETRY_WAITS) {
+      await new Promise(r => setTimeout(r, wait))
+      if (stale()) return
+      try {
+        const live = (await executionsApi.listRunning()).some(r => r.execution_id === execId)
+        if (stale()) return
+        if (live) {
+          useChatStore.getState().reattach(execId, useChatStore.getState().executionStartedAt)
+          setStatusMessage(null)
+          void connectRef.current(convId)
+          return
+        }
+        const { messages, has_more, next_cursor } = await conversationsApi.getMessages(convId, { limit: 100 })
+        if (stale()) return
+        useChatStore.getState().loadMessages(apiMessagesToUI(messages), has_more, next_cursor)
+        setStatusMessage(null)
+        setStreaming(false)
+        return
+      } catch { /* the server is not answering yet */ }
+    }
+    giveUp()
+  }, [setStreaming, setStatusMessage, addStreamError])
 
   const connect = useCallback(async (convId: string) => {
+    const gen = ++genRef.current
+    const stale = () => gen !== genRef.current
+    msgIdRef.current = null
+    timedOutRef.current = false
+    let sawDone = false
+    let recovering = false
+    const lost = () => { if (!stale() && !sawDone) { recovering = true; void recover(convId, gen) } }
     // Step 1 — fetch a single-use SSE token (valid for 30s)
     let sseToken: string
     try {
@@ -58,10 +121,11 @@ export function useSSE(conversationId: string | null, executionId: string | null
       sseToken = sse_token
     } catch (err) {
       if (import.meta.env.DEV) console.error('[useSSE] failed to get SSE token', err)
-      setStreaming(false)
       setWorkerDown(true)
+      lost()
       return
     }
+    if (stale()) return
 
     // Step 2 — open a fetch stream with the sse_token
     const url = `${SSE_ENDPOINT(convId)}&sse_token=${encodeURIComponent(sseToken)}`
@@ -85,22 +149,24 @@ export function useSSE(conversationId: string | null, executionId: string | null
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') return
       if (import.meta.env.DEV) console.error('[useSSE] fetch connection failed', err)
-      setStreaming(false)
       setWorkerDown(true)
+      lost()
       return
     }
+
+    if (stale()) { controller.abort(); return }
 
     if (!response.ok) {
       const body = await response.text().catch(() => '(no body)')
       if (import.meta.env.DEV) console.error(`[useSSE] HTTP ${response.status} from SSE endpoint:`, body)
-      setStreaming(false)
       setWorkerDown(response.status >= 500)
+      lost()
       return
     }
 
     if (!response.body) {
       if (import.meta.env.DEV) console.error('[useSSE] response has no body')
-      setStreaming(false)
+      lost()
       return
     }
 
@@ -109,6 +175,7 @@ export function useSSE(conversationId: string | null, executionId: string | null
 
     // ── Event dispatcher ────────────────────────────────────────────────────
     const dispatch = (raw: string, eventType: string) => {
+      if (stale()) return
       resetTimeout()
       let evt: SSEEvent
       try { evt = JSON.parse(raw) } catch { return }
@@ -118,6 +185,7 @@ export function useSSE(conversationId: string | null, executionId: string | null
 
       switch (type) {
         case 'init':
+          failuresRef.current = 0
           msgIdRef.current = startAssistantMessage()
           setWorkerDown(false)
           if (import.meta.env.DEV) console.debug('[useSSE] init → msgId', msgIdRef.current)
@@ -174,7 +242,8 @@ export function useSSE(conversationId: string | null, executionId: string | null
             tool_name:    raw.tool_name as string,
             tool_call_id: (raw.tool_call_id ?? raw.call_id) as string,
             result:       raw.result,
-            is_error:     raw.is_error as boolean | undefined,
+            // A live frame has no is_error (the record does): a refused or failed call says `ok: false` in its result.
+            is_error:     (raw.is_error as boolean | undefined) ?? (raw.result as { ok?: unknown } | null | undefined)?.ok === false,
           }
           if (import.meta.env.DEV) console.debug('[useSSE] tool_result → resolving', normalised.tool_call_id, 'msgId', msgIdRef.current)
           if (msgIdRef.current) resolveToolCall(msgIdRef.current, normalised)
@@ -184,14 +253,64 @@ export function useSSE(conversationId: string | null, executionId: string | null
         case 'approval_required': {
           const e = evt as SSEApprovalRequired
           setActiveExecution(e.execution_id)
-          setApproval({ status: 'tool', event: e })
+          void gateStillOpen(e.execution_id, 'awaiting_approval', e.approval_token).then(open => { if (open && !stale()) setApproval({ status: 'tool', event: e, inline: true }) })
           break
         }
 
         case 'plan_approval_required': {
           const e = evt as SSEPlanApprovalRequired
           setActiveExecution(e.execution_id)
-          setApproval({ status: 'plan', event: e, plan: e.plan })
+          void gateStillOpen(e.execution_id, 'awaiting_plan_approval').then(open => { if (open && !stale()) setApproval({ status: 'plan', event: e, plan: e.plan }) })
+          break
+        }
+
+        case 'question_required': {
+          // UX-03: the run waits for the user's answer to the model's question. A replayed stream repeats questions already answered:
+          // the block is found by its token and keeps its outcome (the `question_resolved` after it says it again).
+          const e = evt as SSEQuestionRequired
+          setActiveExecution(e.execution_id)
+          if (msgIdRef.current) addQuestion(msgIdRef.current, { kind: 'question', token: e.question_token, executionId: e.execution_id, questions: e.questions, status: 'waiting', expiresAt: e.expires_at ?? null })
+          break
+        }
+
+        case 'removal_required': {
+          // P-29: the model asks to remove child chats. The run waits; the dialog shows the open request, the block stays as its record.
+          const e = evt as SSERemovalRequired
+          setActiveExecution(e.execution_id)
+          if (msgIdRef.current) addRemoval(msgIdRef.current, { kind: 'removal', token: e.removal_token, executionId: e.execution_id, plan: e.plan, status: 'waiting', expiresAt: e.expires_at ?? null })
+          break
+        }
+
+        case 'message_received': {
+          // P-30: a message from the parent, a child or a helper. The first frame of a run it woke (that turn already starts with it,
+          // so it is not added twice), or one this run took in before its next model call: shown in the turn where it was read.
+          const e = evt as SSEMessageReceived
+          useChatStore.getState().addPeerMessages([{ kind: 'peer_message', id: e.message_id, ...peerMessageOf(e.content ?? '', e) }])
+          break
+        }
+
+        case 'removal_resolved': {
+          const e = evt as SSERemovalResolved
+          resolveRemoval(e.removal_token, e.outcome, e.results)
+          if (e.outcome === 'removed') {
+            void queryClient.invalidateQueries({ queryKey: ['conversations'] })
+            void queryClient.invalidateQueries({ queryKey: ['project-conversations'] })
+            void queryClient.invalidateQueries({ queryKey: ['daemons'] })
+          }
+          break
+        }
+
+        case 'task_suggested': {
+          // The model offers a task as a card. The run goes on: nothing waits. The card's state is the server's (open until the user clicks).
+          const e = evt as SSETaskSuggested
+          seedSuggestion(queryClient, e.suggestion)
+          if (msgIdRef.current) addSuggestion(msgIdRef.current, { kind: 'suggestion', suggestionId: e.suggestion.id, title: e.suggestion.title, description: e.suggestion.description })
+          break
+        }
+
+        case 'question_resolved': {
+          const e = evt as SSEQuestionResolved
+          resolveQuestion(e.question_token, e.outcome, e.answers, e.skipped)
           break
         }
 
@@ -208,19 +327,41 @@ export function useSSE(conversationId: string | null, executionId: string | null
         case 'subagent': {
           const e = evt as SSESubagent
           if (msgIdRef.current) {
-            const ts = e.timestamp ?? Date.now()
+            // the stream's timestamps are epoch seconds; the store keeps milliseconds
+            const ts = e.timestamp ? (e.timestamp < 1e12 ? e.timestamp * 1000 : e.timestamp) : Date.now()
+            const key = laneKey(e.agent_name, e.parent_call_id)
             if (e.event === 'started') {
-              startSubagentDelegation(msgIdRef.current, e.agent_name, ts)
+              startSubagentDelegation(msgIdRef.current, {
+                agentName: e.agent_name, key, ts: e.started_at ? e.started_at * 1000 : ts, parentCallId: e.parent_call_id, parentDelegation: e.parent_delegation, depth: e.depth,
+                provider: e.provider, model: e.model, description: e.description,
+                laneId: e.lane_id ?? null, background: e.background, executionId: e.execution_id ?? null,
+              })
             } else if (e.event === 'completed' || e.event === 'failed') {
-              finalizeSubagentDelegation(msgIdRef.current, e.agent_name, e.event, ts)
+              // A failed delegation sends `failed`, then a closing `completed` with success: false: the first one decides, and a
+              // `completed` that says success: false is a failure too.
+              // (a delegation the user stopped says status: "cancelled" on both frames)
+              const status = e.status === 'cancelled' ? 'cancelled' : e.event === 'failed' || e.success === false ? 'failed' : 'completed'
+              finalizeSubagentDelegation(msgIdRef.current, key, status, ts, { durationMs: e.duration_ms, tokens: e.tokens, provider: e.provider, model: e.model })
             } else {
-              appendSubagentEvent(msgIdRef.current, e.agent_name, {
+              appendSubagentEvent(msgIdRef.current, key, {
                 event:    e.event,
                 content:  e.content,
                 toolName: e.tool_name,
                 ts,
               })
             }
+          }
+          break
+        }
+
+        case 'tasks': {
+          // T-04: the whole checklist, every time: it replaces the list with the same key (also what a reconnect replays).
+          const e = evt as SSETasks
+          if (msgIdRef.current) {
+            applyTasks(msgIdRef.current, {
+              key: laneKey(e.agent, e.parent_call_id), agent: e.agent, parentCallId: e.parent_call_id ?? null,
+              source: e.source, final: e.final, items: e.tasks ?? [],
+            })
           }
           break
         }
@@ -234,8 +375,10 @@ export function useSSE(conversationId: string | null, executionId: string | null
           // (see the 'done' case below and MessageInput.tsx's stopRequested flow).
           const e = evt as SSECancelled
           if (import.meta.env.DEV) console.debug('[useSSE] cancelled event', e)
+          if (connectedExecRef.current) closeQuestions(connectedExecRef.current)     // Stop works while a question waits
           if (msgIdRef.current) {
-            appendTextChunk(msgIdRef.current, `\n\n_Cancelled${e.reason === 'user' ? ' by user' : ''}._`)
+            closePlan(msgIdRef.current)
+            appendTextChunk(msgIdRef.current, `\n\n_${e.message ? `Cancelled. ${e.message}` : e.reason === 'user' ? 'Cancelled by user.' : 'Cancelled.'}_`)
           }
           break
         }
@@ -259,9 +402,11 @@ export function useSSE(conversationId: string | null, executionId: string | null
         }
 
         case 'done':
+          sawDone = true
           if (timeoutRef.current) clearTimeout(timeoutRef.current)
+          if (connectedExecRef.current) closeQuestions(connectedExecRef.current)
           // Finalise the message — usage should already be attached via attachUsage
-          if (msgIdRef.current) finalizeMessage(msgIdRef.current)
+          if (msgIdRef.current) { closeOpenSubagents(msgIdRef.current, Date.now()); closeOpenTasks(msgIdRef.current); finalizeMessage(msgIdRef.current) }
           setStreaming(false)
           connectedExecRef.current = null
           controller.abort()
@@ -304,7 +449,7 @@ export function useSSE(conversationId: string | null, executionId: string | null
         case 'step_limit_reached': {
           const e = evt as SSEStepLimitReached
           setActiveExecution(e.execution_id)
-          setStepLimitGate({ status: 'active', event: e })
+          void gateStillOpen(e.execution_id, 'awaiting_step_extension').then(open => { if (open && !stale()) setStepLimitGate({ status: 'active', event: e }) })
           break
         }
 
@@ -328,12 +473,8 @@ export function useSSE(conversationId: string | null, executionId: string | null
         const { done, value } = await reader.read()
         if (done) {
           if (import.meta.env.DEV) console.debug('[useSSE] stream ended (done)')
-          // Safety net: the SSE 'done' event case already handles the normal
-          // close path (finalize + setStreaming(false) + abort()). If the
-          // HTTP body just ends without ever sending that event (e.g. an
-          // unhandled backend exception), this is the only signal we get —
-          // without it isStreaming would stay stuck true forever.
-          setStreaming(false)
+          // the body ended without a `done` event: the connection was lost (or the server failed mid-stream)
+          lost()
           break
         }
 
@@ -360,33 +501,41 @@ export function useSSE(conversationId: string | null, executionId: string | null
         }
       }
     } catch (err: unknown) {
-      if (!(err instanceof Error && err.name === 'AbortError')) {
-        if (import.meta.env.DEV) console.error('[useSSE] stream read error', err)
-        setStreaming(false)
-      }
+      const aborted = err instanceof Error && err.name === 'AbortError'
+      if (!aborted && import.meta.env.DEV) console.error('[useSSE] stream read error', err)
+      if (!aborted || timedOutRef.current) lost()     // our own abort (a chat left, a finished stream) is not a loss
     } finally {
       reader.releaseLock()
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-      setStreaming(false)
+      // a connection that was replaced, or is being recovered, leaves the streaming state alone
+      if (!stale()) { if (timeoutRef.current) clearTimeout(timeoutRef.current); if (!recovering) setStreaming(false) }
+      else if (!useChatStore.getState().activeExecutionId) setStreaming(false)
     }
   }, [
-    resetTimeout, startAssistantMessage, appendTextChunk, appendReasoningChunk,
+    resetTimeout, startAssistantMessage, appendTextChunk, appendReasoningChunk, applyTasks, closeOpenTasks,
     addToolCall, resolveToolCall, finalizeMessage, setStreaming,
     setWorkerDown, setApproval, setActiveExecution, addStreamError, setStepProgress,
     applyStepProgress, setStatusMessage, setProviderFallbackNotice,
-    startSubagentDelegation, appendSubagentEvent, finalizeSubagentDelegation,
+    startSubagentDelegation, appendSubagentEvent, finalizeSubagentDelegation, closeOpenSubagents, closePlan, closeQuestions, addQuestion, resolveQuestion, addSuggestion, addRemoval, resolveRemoval, queryClient, recover,
   ])
+  useEffect(() => { connectRef.current = connect }, [connect])
 
   // Only open SSE when we have BOTH a conversationId AND a fresh executionId
   useEffect(() => {
     if (!conversationId || !executionId) return
     if (connectedExecRef.current === executionId) return
     connectedExecRef.current = executionId
+    // connecting to the same run again replays it: drop what this window already drew of that turn, or it would show twice
+    if (startedRef.current === executionId) useChatStore.getState().reattach(executionId, useChatStore.getState().executionStartedAt)
+    startedRef.current = executionId
+    failuresRef.current = 0
     connect(conversationId)
 
     return () => {
+      // eslint-disable-next-line react-hooks/exhaustive-deps -- a counter, not a DOM node: its latest value is what is wanted
+      genRef.current++
       abortRef.current?.abort()
       if (timeoutRef.current) clearTimeout(timeoutRef.current)
+      connectedExecRef.current = null     // coming back to this chat connects again
     }
   }, [conversationId, executionId, connect])
 }

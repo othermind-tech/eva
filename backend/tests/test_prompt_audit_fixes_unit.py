@@ -190,7 +190,7 @@ class TestAgentEntrySensitiveFlag(unittest.IsolatedAsyncioTestCase):
 
         extractor = mod.MemoryExtractor()
         mock_conv = MagicMock(spec=Conversation)
-        mock_conv.project_id = None
+        mock_conv.project_id = "proj-1"          # the agent-memory scope is the conversation's project (core/memory/scope.py)
         # MEMORY_MIN_MESSAGES_FOR_EXTRACTION defaults to 3 -- _run() returns
         # early, before ever reaching Scope 3 extraction, if fewer messages
         # are present. Three is the minimum to actually exercise this path.
@@ -200,7 +200,7 @@ class TestAgentEntrySensitiveFlag(unittest.IsolatedAsyncioTestCase):
             MagicMock(role="user", content="z" * 50),
         ]
 
-        with patch.object(mod.DBRepo, "list_messages_for_conversation", new=AsyncMock(return_value=user_messages)), \
+        with patch("core.record.readers.messages_for_reader", new=AsyncMock(return_value=user_messages)), \
              patch.object(mod.DBRepo, "get_conversation", new=AsyncMock(return_value=mock_conv)), \
              patch.object(mod.MemoryExtractor, "_has_extraction_signal", return_value=False), \
              patch.object(mod.MemoryRepo, "get_agent_entries", new=AsyncMock(return_value=[])), \
@@ -213,8 +213,7 @@ class TestAgentEntrySensitiveFlag(unittest.IsolatedAsyncioTestCase):
 
             await extractor._run(
                 conversation_id="c1", user_id="u1",
-                session={"provider": "p", "model": "m", "agent_scope_key": "proj-1",
-                         "agent_memory_enabled": True},
+                session={"provider": "p", "model": "m", "agent_memory_enabled": True},
                 execution_id="e1", execution_mode="plan_execute",
             )
 

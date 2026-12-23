@@ -2,38 +2,39 @@ import { useState, useEffect, useRef } from 'react'
 import { X, Globe, Layers, Shield, FolderOpen, BookOpen, ArrowRight, Sparkles } from 'lucide-react'
 import { useChatStore } from '@/store/chatStore'
 import { BRAND } from '@/lib/brand'
-import { useOpenWorkspace } from '@/components/layout/AppShell'
+import { useHasChangelog } from '@/hooks/useHasChangelog'
+import { useOpenWorkspace } from '@/shell/context'
 
 const FEATURES = [
   {
     icon: Globe,
-    color: 'var(--eva-primary)',
-    dim: 'rgba(0,201,255,0.07)',
-    border: 'rgba(0,201,255,0.18)',
+    color: 'var(--accent)',
+    dim: 'color-mix(in srgb, var(--accent) 7%, transparent)',
+    border: 'color-mix(in srgb, var(--accent) 18%, transparent)',
     title: 'Provider Agnostic',
     body: 'EVA is not tied to any single AI company. It works with many providers — including Anthropic, OpenAI, Groq, Gemini, Mistral AI, DeepSeek, xAI, Together AI, Ollama, and Ollama Cloud. Switch providers at any time. Your memory, projects, and tools work identically across all of them.',
   },
   {
     icon: Layers,
     color: 'var(--neural)',
-    dim: 'rgba(124,108,243,0.07)',
-    border: 'rgba(124,108,243,0.18)',
+    dim: 'color-mix(in srgb, var(--neural) 7%, transparent)',
+    border: 'color-mix(in srgb, var(--neural) 18%, transparent)',
     title: 'Multi-Provider Fallback',
     body: 'Configure an ordered chain of backup providers. If your primary hits a rate limit or outage, EVA switches automatically and continues your task without interruption — no failed requests, no manual retry, no lost work.',
   },
   {
     icon: Shield,
-    color: 'var(--success)',
-    dim: 'rgba(0,212,160,0.07)',
-    border: 'rgba(0,212,160,0.18)',
+    color: 'var(--ok)',
+    dim: 'color-mix(in srgb, var(--ok) 7%, transparent)',
+    border: 'color-mix(in srgb, var(--ok) 18%, transparent)',
     title: 'Your Machine. Your Data.',
     body: 'Conversations, memory, projects, documents, and agent configurations live in a local workspace on your machine. Nothing is locked in a cloud account you do not control. Run fully offline with Ollama — zero data leaves your device.',
   },
   {
     icon: FolderOpen,
-    color: 'var(--amber)',
-    dim: 'rgba(245,158,11,0.07)',
-    border: 'rgba(245,158,11,0.18)',
+    color: 'var(--warn)',
+    dim: 'color-mix(in srgb, var(--warn) 7%, transparent)',
+    border: 'color-mix(in srgb, var(--warn) 18%, transparent)',
     title: 'Projects & Project View',
     body: 'Projects are persistent workspaces for ongoing work. EVA maintains a living record of each project — decisions made, tasks tracked, knowledge discovered — and carries it into every conversation. Start a new session already in full context, every time.',
   },
@@ -44,6 +45,7 @@ export default function WelcomePanel() {
   const setViewDocs         = useChatStore(s => s.setViewDocs)
   const setShowWhatsNew     = useChatStore(s => s.setShowWhatsNew)
   const openWorkspace       = useOpenWorkspace()
+  const hasChangelog        = useHasChangelog()   // an edition without release notes has no What's new to open
 
   const [appVersion, setAppVersion] = useState<string | null>(null)
 
@@ -65,13 +67,13 @@ export default function WelcomePanel() {
   const closeWelcome = () => { setViewConversation(); openWorkspace() }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', background: 'var(--bg-base)', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', background: 'var(--bg)', overflow: 'hidden' }}>
 
       {/* Sticky top bar — close button */}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
         padding: '12px 20px',
-        borderBottom: '1px solid var(--border-dim)',
+        borderBottom: '1px solid var(--border)',
         flexShrink: 0,
       }}>
         <button
@@ -80,15 +82,15 @@ export default function WelcomePanel() {
           style={{
             width: 32, height: 32,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            borderRadius: 8,
-            border: '1px solid var(--border-dim)',
-            background: 'var(--bg-surface1)',
-            color: 'var(--text-muted)',
+            borderRadius: 'var(--r-ctl)',
+            border: '1px solid var(--border)',
+            background: 'var(--surface-1)',
+            color: 'var(--text-3)',
             cursor: 'pointer',
             transition: 'color 150ms, background 150ms',
           }}
-          onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-primary)'; (e.currentTarget as HTMLButtonElement).style.background = 'var(--bg-surface2)' }}
-          onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-muted)';   (e.currentTarget as HTMLButtonElement).style.background = 'var(--bg-surface1)' }}
+          onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.color = 'var(--text)'; (e.currentTarget as HTMLButtonElement).style.background = 'var(--surface-2)' }}
+          onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.color = 'var(--text-3)';   (e.currentTarget as HTMLButtonElement).style.background = 'var(--surface-1)' }}
         >
           <X size={16} />
         </button>
@@ -109,14 +111,14 @@ export default function WelcomePanel() {
             {appVersion ? (
               /* Animated clickable pill — comet traces border once version is known */
               <div
-                onClick={() => setShowWhatsNew(appVersion)}
-                title="Version Summary"
+                onClick={hasChangelog ? () => setShowWhatsNew(appVersion) : undefined}
+                title={hasChangelog ? 'Version Summary' : undefined}
                 style={{
                   position: 'relative',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  cursor: 'pointer',
+                  cursor: hasChangelog ? 'pointer' : 'default',
                   width: 200,
                   height: 28,
                 }}
@@ -180,50 +182,50 @@ export default function WelcomePanel() {
                   zIndex: 1,
                   display: 'inline-flex', alignItems: 'center', gap: 6,
                   padding: '4px 12px',
-                  borderRadius: 999,
-                  background: 'rgba(124,108,243,0.1)',
-                  border: '1px solid rgba(124,108,243,0.22)',
+                  borderRadius: '999px',
+                  background: 'color-mix(in srgb, var(--neural) 10%, transparent)',
+                  border: '1px solid color-mix(in srgb, var(--neural) 22%, transparent)',
                   color: 'var(--neural)',
-                  fontSize: 11,
-                  fontFamily: 'JetBrains Mono, monospace',
+                  fontSize: 'var(--fs-xs)',
+                  fontFamily: 'var(--font-mono)',
                   letterSpacing: '0.08em',
                   userSelect: 'none',
                   whiteSpace: 'nowrap',
                 }}>
-                  {BRAND.editionLabel} · V{appVersion}
+                  {[BRAND.editionLabel, `V${appVersion}`].filter(Boolean).join(' · ')}
                 </span>
               </div>
-            ) : (
-              /* Static pill — no animation until Electron resolves the version */
+            ) : BRAND.editionLabel ? (
+              /* Static pill — no animation until Electron resolves the version (an edition without a label has no pill until then) */
               <span style={{
                 display: 'inline-flex', alignItems: 'center', gap: 6,
                 padding: '4px 12px',
-                borderRadius: 999,
-                background: 'rgba(124,108,243,0.1)',
-                border: '1px solid rgba(124,108,243,0.25)',
+                borderRadius: '999px',
+                background: 'color-mix(in srgb, var(--neural) 10%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--neural) 25%, transparent)',
                 color: 'var(--neural)',
-                fontSize: 11,
-                fontFamily: 'JetBrains Mono, monospace',
+                fontSize: 'var(--fs-xs)',
+                fontFamily: 'var(--font-mono)',
                 letterSpacing: '0.08em',
               }}>
                 {BRAND.editionLabel}
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 
         {/* ── What is EVA ── */}
         <section style={{ marginBottom: 52 }}>
           <h2 style={{
-            fontSize: 20, fontWeight: 600, color: 'var(--text-primary)',
+            fontSize: 'var(--fs-xl)', fontWeight: 600, color: 'var(--text)',
             marginBottom: 20, paddingBottom: 12,
-            borderBottom: '1px solid var(--border-dim)',
+            borderBottom: '1px solid var(--border)',
           }}>
             What is EVA?
           </h2>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--text-secondary)', fontSize: 15, lineHeight: 1.75 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16, color: 'var(--text-2)', fontSize: 'var(--fs-md)', lineHeight: 1.75 }}>
             <p style={{ margin: 0 }}>
-              <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>EVA</strong>{BRAND.tagline ? <> — <em>{BRAND.tagline}</em> —</> : null} is a provider-agnostic AI agent built for the desktop. Unlike conventional AI tools that lock you to a single model or cloud service, EVA works with virtually any AI provider while keeping your data, conversations, and configurations entirely in your own workspace.
+              <strong style={{ color: 'var(--text)', fontWeight: 600 }}>EVA</strong>{BRAND.tagline ? <> — <em>{BRAND.tagline}</em> —</> : null} is a provider-agnostic AI agent built for the desktop. Unlike conventional AI tools that lock you to a single model or cloud service, EVA works with virtually any AI provider while keeping your data, conversations, and configurations entirely in your own workspace.
             </p>
             <p style={{ margin: 0 }}>
               The interface is a conversation window — familiar and immediate. Underneath it, an intelligence engine handles intent detection, multi-step planning, tool orchestration, and long-term memory. EVA decides when to act, which tools to call, and when to pause for your approval. You see a streaming response; behind it, an orchestrator is reasoning, acting, and verifying its own work.
@@ -237,9 +239,9 @@ export default function WelcomePanel() {
         {/* ── Why EVA is Different ── */}
         <section style={{ marginBottom: 52 }}>
           <h2 style={{
-            fontSize: 20, fontWeight: 600, color: 'var(--text-primary)',
+            fontSize: 'var(--fs-xl)', fontWeight: 600, color: 'var(--text)',
             marginBottom: 20, paddingBottom: 12,
-            borderBottom: '1px solid var(--border-dim)',
+            borderBottom: '1px solid var(--border)',
           }}>
             Why EVA is Different
           </h2>
@@ -250,14 +252,14 @@ export default function WelcomePanel() {
                 style={{
                   background: dim,
                   border: `1px solid ${border}`,
-                  borderRadius: 12,
+                  borderRadius: 'var(--r-surf)',
                   padding: '20px 22px',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
                   <div style={{
                     width: 34, height: 34,
-                    borderRadius: 8,
+                    borderRadius: 'var(--r-ctl)',
                     background: `${color}18`,
                     border: `1px solid ${color}30`,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -265,9 +267,9 @@ export default function WelcomePanel() {
                   }}>
                     <Icon size={16} />
                   </div>
-                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>{title}</span>
+                  <span style={{ fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>{title}</span>
                 </div>
-                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.7, color: 'var(--text-secondary)' }}>{body}</p>
+                <p style={{ margin: 0, fontSize: 'var(--fs-md)', lineHeight: 1.7, color: 'var(--text-2)' }}>{body}</p>
               </div>
             ))}
           </div>
@@ -276,13 +278,13 @@ export default function WelcomePanel() {
         {/* ── Know Your EVA ── */}
         <section style={{ marginBottom: 52 }}>
           <h2 style={{
-            fontSize: 20, fontWeight: 600, color: 'var(--text-primary)',
+            fontSize: 'var(--fs-xl)', fontWeight: 600, color: 'var(--text)',
             marginBottom: 20, paddingBottom: 12,
-            borderBottom: '1px solid var(--border-dim)',
+            borderBottom: '1px solid var(--border)',
           }}>
             Know Your EVA
           </h2>
-          <p style={{ margin: '0 0 20px', fontSize: 14.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+          <p style={{ margin: '0 0 20px', fontSize: 'var(--fs-md)', color: 'var(--text-2)', lineHeight: 1.7 }}>
             Start with the Getting Started guide to configure your first provider and run your first conversation. The full documentation covers every feature in depth.
           </p>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
@@ -291,26 +293,26 @@ export default function WelcomePanel() {
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                 padding: '18px 20px',
-                background: 'rgba(0,201,255,0.06)',
-                border: '1px solid rgba(0,201,255,0.2)',
-                borderRadius: 12,
+                background: 'color-mix(in srgb, var(--accent) 6%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)',
+                borderRadius: 'var(--r-surf)',
                 cursor: 'pointer',
                 textAlign: 'left',
                 transition: 'background 150ms, border-color 150ms',
               }}
-              onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(0,201,255,0.11)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(0,201,255,0.38)' }}
-              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(0,201,255,0.06)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(0,201,255,0.2)' }}
+              onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'color-mix(in srgb, var(--accent) 11%, transparent)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'color-mix(in srgb, var(--accent) 38%, transparent)' }}
+              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'color-mix(in srgb, var(--accent) 6%, transparent)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'color-mix(in srgb, var(--accent) 20%, transparent)' }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{ width: 34, height: 34, borderRadius: 8, background: 'rgba(0,201,255,0.12)', border: '1px solid rgba(0,201,255,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--eva-primary)', flexShrink: 0 }}>
+                <div style={{ width: 34, height: 34, borderRadius: 'var(--r-ctl)', background: 'color-mix(in srgb, var(--accent) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent)', flexShrink: 0 }}>
                   <BookOpen size={16} />
                 </div>
                 <div>
-                  <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Getting Started Guide</p>
-                  <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>Configure and run your first conversation</p>
+                  <p style={{ margin: 0, fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>Getting Started Guide</p>
+                  <p style={{ margin: 0, fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginTop: 2 }}>Configure and run your first conversation</p>
                 </div>
               </div>
-              <ArrowRight size={16} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
+              <ArrowRight size={16} style={{ color: 'var(--accent)', flexShrink: 0 }} />
             </button>
 
             <button
@@ -318,23 +320,23 @@ export default function WelcomePanel() {
               style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                 padding: '18px 20px',
-                background: 'rgba(124,108,243,0.06)',
-                border: '1px solid rgba(124,108,243,0.2)',
-                borderRadius: 12,
+                background: 'color-mix(in srgb, var(--neural) 6%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--neural) 20%, transparent)',
+                borderRadius: 'var(--r-surf)',
                 cursor: 'pointer',
                 textAlign: 'left',
                 transition: 'background 150ms, border-color 150ms',
               }}
-              onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(124,108,243,0.11)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(124,108,243,0.38)' }}
-              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'rgba(124,108,243,0.06)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'rgba(124,108,243,0.2)' }}
+              onMouseEnter={e => { (e.currentTarget as HTMLButtonElement).style.background = 'color-mix(in srgb, var(--neural) 11%, transparent)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'color-mix(in srgb, var(--neural) 38%, transparent)' }}
+              onMouseLeave={e => { (e.currentTarget as HTMLButtonElement).style.background = 'color-mix(in srgb, var(--neural) 6%, transparent)'; (e.currentTarget as HTMLButtonElement).style.borderColor = 'color-mix(in srgb, var(--neural) 20%, transparent)' }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={{ width: 34, height: 34, borderRadius: 8, background: 'rgba(124,108,243,0.12)', border: '1px solid rgba(124,108,243,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--neural)', flexShrink: 0 }}>
+                <div style={{ width: 34, height: 34, borderRadius: 'var(--r-ctl)', background: 'color-mix(in srgb, var(--neural) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--neural) 25%, transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--neural)', flexShrink: 0 }}>
                   <BookOpen size={16} />
                 </div>
                 <div>
-                  <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>Full Documentation</p>
-                  <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>All features, concepts, and configuration</p>
+                  <p style={{ margin: 0, fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>Full Documentation</p>
+                  <p style={{ margin: 0, fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginTop: 2 }}>All features, concepts, and configuration</p>
                 </div>
               </div>
               <ArrowRight size={16} style={{ color: 'var(--neural)', flexShrink: 0 }} />
@@ -342,60 +344,60 @@ export default function WelcomePanel() {
           </div>
         </section>
 
-        {/* ── Disclaimer ── */}
-        <section style={{ marginBottom: 40 }}>
+        {/* ── Disclaimer ── (an edition without a legal notice leaves the whole section out) */}
+        {BRAND.noticeBody && <section style={{ marginBottom: 40 }}>
           <div style={{
             padding: '18px 22px',
-            background: 'rgba(245,158,11,0.05)',
-            border: '1px solid rgba(245,158,11,0.18)',
-            borderRadius: 10,
-            borderLeft: '3px solid rgba(245,158,11,0.5)',
+            background: 'color-mix(in srgb, var(--warn) 5%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--warn) 18%, transparent)',
+            borderRadius: 'var(--r-ctl)',
+            borderLeft: '3px solid color-mix(in srgb, var(--warn) 50%, transparent)',
           }}>
-            <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.7, color: 'var(--text-muted)' }}>
-              <strong style={{ color: 'var(--amber)', fontWeight: 600 }}>{BRAND.noticeTitle}</strong>
+            <p style={{ margin: 0, fontSize: 'var(--fs-sm)', lineHeight: 1.7, color: 'var(--text-3)' }}>
+              {BRAND.noticeTitle && <strong style={{ color: 'var(--warn)', fontWeight: 600 }}>{BRAND.noticeTitle}</strong>}
               {BRAND.noticeBody}
             </p>
           </div>
-        </section>
+        </section>}
 
-        {/* ── Version Summary ── */}
-        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 32 }}>
+        {/* ── Version Summary ── (only where the build ships release notes) */}
+        {hasChangelog && <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 32 }}>
           <button
             onClick={() => setShowWhatsNew(appVersion ?? '')}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: 7,
               padding: '8px 18px',
-              borderRadius: 999,
-              border: '1px solid rgba(124,108,243,0.28)',
+              borderRadius: '999px',
+              border: '1px solid color-mix(in srgb, var(--neural) 28%, transparent)',
               background: 'transparent',
-              color: 'rgba(124,108,243,0.7)',
-              fontSize: 12,
+              color: 'color-mix(in srgb, var(--neural) 70%, transparent)',
+              fontSize: 'var(--fs-xs)',
               cursor: 'pointer',
               transition: 'background 150ms, border-color 150ms, color 150ms',
               fontFamily: 'inherit',
             }}
             onMouseEnter={e => {
               const b = e.currentTarget
-              b.style.background = 'rgba(124,108,243,0.1)'
-              b.style.borderColor = 'rgba(124,108,243,0.5)'
+              b.style.background = 'color-mix(in srgb, var(--neural) 10%, transparent)'
+              b.style.borderColor = 'color-mix(in srgb, var(--neural) 50%, transparent)'
               b.style.color = 'var(--neural)'
             }}
             onMouseLeave={e => {
               const b = e.currentTarget
               b.style.background = 'transparent'
-              b.style.borderColor = 'rgba(124,108,243,0.28)'
-              b.style.color = 'rgba(124,108,243,0.7)'
+              b.style.borderColor = 'color-mix(in srgb, var(--neural) 28%, transparent)'
+              b.style.color = 'color-mix(in srgb, var(--neural) 70%, transparent)'
             }}
           >
             <Sparkles size={12} />
             Version Summary
           </button>
-        </div>
+        </div>}
 
         {/* ── Footer ── */}
         <div style={{ textAlign: 'center', paddingTop: 8 }}>
-          <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)', letterSpacing: '0.04em' }}>
-            {BRAND.footerLead} · {BRAND.editionLabel}{appVersion ? ` V${appVersion}` : ''}
+          <p style={{ margin: 0, fontSize: 'var(--fs-xs)', color: 'var(--text-3)', letterSpacing: '0.04em' }}>
+            {[BRAND.footerLead, [BRAND.editionLabel, appVersion ? `V${appVersion}` : null].filter(Boolean).join(' ')].filter(Boolean).join(' · ')}
           </p>
         </div>
 

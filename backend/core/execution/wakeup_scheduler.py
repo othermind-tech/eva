@@ -99,14 +99,14 @@ async def resume_from_wakeup(row) -> str:
 
     trigger_text = _build_resume_trigger_text(row, watched_status)
 
-    async with AsyncSessionLocal() as db:
-        await DBRepo.add_message(
-            db=db,
-            conversation_id=row.conversation_id,
-            role="user",
-            content=trigger_text,
-            chunked=False,
-        )
+    # TR-07: the wakeup and the message it sends go on the record (the transcript).
+    from core.record.recorder import RecordWriter  # noqa: PLC0415
+    _writer = RecordWriter.for_conversation(row.user_id, row.conversation_id)
+    await _writer.event("wakeup", {
+        "wakeup_id": row.id, "original_execution_id": row.execution_id,
+        "watch_execution_id": row.watch_execution_id, "watched_status": watched_status,
+    })
+    await _writer.user_message(trigger_text, subtype="wakeup")
 
     execution = await execution_registry.create_execution_record(
         conversation_id=row.conversation_id,

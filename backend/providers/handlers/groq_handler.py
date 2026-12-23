@@ -2,9 +2,10 @@
 
 from typing import List, Dict, Any, AsyncGenerator, Optional
 from logging import getLogger
-from utils.tool_normalizer import normalize_tool_arguments
+from utils.tool_normalizer import build_tool_calls
 from groq import AsyncGroq
 import json
+import re
 from core.types import (
     TextChunk,
     ReasoningChunk,
@@ -13,10 +14,32 @@ from core.types import (
     ToolCallChunk,
     StreamChunk
 )
-from core.error_handling import classify_error
+from core.error_handling import ErrorType, classify_error
 from providers.usage import make_usage_chunk
+from providers.replay import NONE as _NO_REPLAY, policy_for, prepare_outgoing
+
+_REPLAY_POLICY = policy_for("groq")  # TR-01 / TR-04: what Groq takes back in assistant messages (reasoning models only)
+
+
+def _replay_policy_for_model(model: str):
+    """
+    TR-04: the replay policy for one Groq model. Groq takes the model's reasoning back under ``reasoning`` only for a
+    model that reasons; a model that does not rejects the field with HTTP 400. The capability registry decides, and a
+    model it does not know gets no reasoning (fail closed: a rejected request is worse than a missing hint).
+    """
+    try:
+        from core.providers.capability_registry import get_model  # noqa: PLC0415
+        capability = get_model("groq", model)
+    except Exception:
+        capability = None
+    return _REPLAY_POLICY if capability is not None and getattr(capability, "supports_reasoning", False) else _NO_REPLAY
 
 logger = getLogger(__name__)
+
+# Groq checks a tool call after the model wrote it and answers with HTTP 400. These are its wordings.
+_REJECTED_CALL_MARKERS = ("failed to call a function", "tool call validation failed", "failed to parse tool call arguments")
+# ... and this one says the model called a tool that was not in the request (EVA loads tools on demand).
+_TOOL_NOT_LOADED = re.compile(r"attempted to call tool \\*['\"]([\w.:\-]+?)\\*['\"] which was not in request\.tools")
 
 def _parse_tool_arguments(raw_args):
     if isinstance(raw_args, str):
@@ -74,6 +97,7 @@ class GroqHandler:
     def __init__(self, config: Dict[str, Any]):
         self.client = AsyncGroq(api_key=config["api_key"])
         self.model = config["model"]
+        self._replay_policy = _replay_policy_for_model(self.model)      # TR-04
 
         self.provider_tools = config.get("provider_tools", [])
         self.tool_classes = config.get("tool_classes", {})
@@ -118,6 +142,8 @@ class GroqHandler:
         reliable static data exists here to validate against anyway.
         """
         reasoning_enabled = reasoning not in (None, "off")
+
+        messages = prepare_outgoing(messages, self._replay_policy)   # TR-01: private keys never reach the provider
 
         if system_prompt:
             messages = [{"role": "system", "content": system_prompt}] + messages
@@ -182,12 +208,9 @@ class GroqHandler:
 
                 # tool call?
                 if getattr(msg, "tool_calls", None):
-                    for c in msg.tool_calls:
-                        yield ToolCallChunk(
-                            call_id=c.id,
-                            tool_name=c.function.name,
-                            arguments=normalize_tool_arguments(c.function.arguments)
-                        )
+                    for chunk in build_tool_calls(
+                            [(c.id, c.function.name, c.function.arguments) for c in msg.tool_calls], choice.finish_reason):
+                        yield chunk
                     return
 
                 # text — guard against <|python_tag|> leaking in non-streaming responses
@@ -312,15 +335,13 @@ class GroqHandler:
                             "empty_choices": _empty_choices,
                         },
                     )
-                    if choice.finish_reason == "tool_calls" and _tc_acc:
-                        # Proper function-calling format — yield assembled tool calls
-                        for idx in sorted(_tc_acc.keys()):
-                            tc_data = _tc_acc[idx]
-                            yield ToolCallChunk(
-                                call_id=tc_data["id"],
-                                tool_name=tc_data["name"],
-                                arguments=normalize_tool_arguments(tc_data["arguments"]),
-                            )
+                    if _tc_acc and choice.finish_reason in ("tool_calls", "length"):
+                        # Proper function-calling format — yield assembled tool calls. "length" too: a call cut
+                        # off at the output limit is answered, not silently dropped (or taken for an overflow).
+                        for call_chunk in build_tool_calls(
+                                [(_tc_acc[i]["id"], _tc_acc[i]["name"], _tc_acc[i]["arguments"]) for i in sorted(_tc_acc)],
+                                choice.finish_reason):
+                            yield call_chunk
                     elif _tag_acc:
                         # Llama text-based format — parse and yield as a proper ToolCallChunk
                         import uuid as _uuid
@@ -350,15 +371,17 @@ class GroqHandler:
                                 extra={
                                     "model": self.model,
                                     "total_chunks": _chunk_count,
-                                    "msg": "Input context too large — no output tokens available",
+                                    "detail": "Input context too large — no output tokens available",   # not "msg": a reserved LogRecord field
                                 },
                             )
                             yield ErrorChunk(
-                                error=(
+                                message=(
                                     "The conversation context is too large for this model to respond. "
                                     "Try starting a new conversation, removing large attachments, "
                                     "or switching to a model with a larger context window."
-                                )
+                                ),
+                                provider="groq",
+                                error_type=ErrorType.CONTEXT_LENGTH_EXCEEDED.value,
                             )
                         else:
                             yield TextChunk(content="", finish_reason=choice.finish_reason)
@@ -396,17 +419,15 @@ class GroqHandler:
 
             # Surface a user-friendly message for known Groq tool-call
             # failures that are model-specific (e.g. llama-3.3-70b).
-            _is_tool_fail = self.provider_tools and (
-                "failed to call a function" in err_msg_lower
-                or "tool call validation failed" in err_msg_lower
-            )
+            _is_tool_fail = self.provider_tools and any(m in err_msg_lower for m in _REJECTED_CALL_MARKERS)
 
             if _is_tool_fail:
+                # The agent loop retries this within its limits; the user sees it only when those are used up.
                 user_msg = (
-                    f"Model '{self.model}' failed to generate a valid tool call. "
-                    "This model has unreliable tool-calling support. "
-                    "Try a different model (e.g. openai/gpt-oss-20b) or disable tools."
+                    f"Model '{self.model}' could not make a tool call that Groq accepts. "
+                    "Try a different model, or disable tools."
                 )
+                _unloaded = _TOOL_NOT_LOADED.search(str(e))
                 logger.warning(
                     "groq_tool_call_rejected_by_server",
                     extra={
@@ -418,7 +439,8 @@ class GroqHandler:
                     message=user_msg,
                     provider="groq",
                     error_type="tool_call_failed",
-                    details={"raw_error": str(e)[:500], "model": self.model},
+                    details={"raw_error": str(e)[:500], "model": self.model,
+                             "tool_not_loaded": _unloaded.group(1) if _unloaded else None},
                 )
                 return
 

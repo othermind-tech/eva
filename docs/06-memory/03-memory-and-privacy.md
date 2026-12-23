@@ -6,9 +6,9 @@ EVA's memory is yours. It lives on your machine, it's readable in plain text, an
 
 ## Where memory is stored
 
-All memory data is stored in EVA's local database — the same database that holds your conversations and project files. Nothing is uploaded to a server. Nothing is synced to a cloud account.
+Your memory is stored in EVA's local database (`eva.db`, in `%USERPROFILE%\.eva`), together with your settings, agents and project details. A readable summary of your personal facts is also kept in your workspace folder (see below). Nothing is uploaded to a server. Nothing is synced to a cloud account.
 
-The database is a single file on your machine. Memory facts, agent entries, session configuration — all of it is local. If you delete the file, the data is gone. If you copy the file, you have a complete backup. There is no remote copy.
+The database is a single file on your machine. Memory facts, agent entries, session configuration — all of it is local, and there is no remote copy. Note that your **conversations** are not in that file: they are kept as a separate record in `%USERPROFILE%\.eva\transcripts`. A copy of only `eva.db` is therefore a backup of your memory and settings, not of your conversations; see the backup section below.
 
 ---
 
@@ -32,7 +32,7 @@ This means EVA's memory system has no special exposure compared to anything else
 The rendered version of your memory profile lives at:
 
 ```
-blob_storage/memory/{user_id}_facts.md
+~/eva_workspace/{user_id}/memory/facts.md
 ```
 
 This is a plain Markdown file, readable in any text editor. It's the exact text injected into your system prompt — no transformation, no hidden formatting. What you see in the file is what EVA sees when it constructs a prompt.
@@ -43,26 +43,23 @@ The file is rebuilt automatically within a few seconds after any memory write. I
 
 ## Backing up your memory
 
-To back up everything EVA knows about you:
+To back up everything EVA knows about you, close EVA and copy two folders: your EVA application data folder (`%USERPROFILE%\.eva`, which holds the database and your conversation record) and your workspace folder (`~/eva_workspace/`, or the one you chose). Your saved API keys are not in either folder.
 
-1. Copy your EVA workspace folder (`~/eva_workspace/` or whichever directory you set as your workspace)
-2. Copy the `eva.db` database file from the EVA application directory
-
-Both together give you a complete snapshot. To restore, copy them back to the same locations and restart EVA.
-
-For full backup and deletion instructions — including how to remove API keys from the credential store — see [Privacy & Security](../16-appendix/02-privacy-and-security.md).
+For the full backup, restore and deletion steps — including how to remove API keys from the credential store — see [Privacy & Security](../16-appendix/02-privacy-and-security.md#backing-up-your-data).
 
 ---
 
 ## Deleting your memory
 
-**Individual facts** — open the Memory panel in the workspace sidebar, find the entry, and click the delete button. Your memory profile updates automatically.
+**Individual facts** — open **Capabilities → Memory → User Facts** (account menu → Capabilities), find the entry, and click the delete button. Your memory profile updates automatically. You can also ask EVA to forget something in a conversation.
 
-**All user facts at once** — Settings → Memory → Clear all user facts. This removes every User Fact permanently. Agent Memory entries, which are task-scoped rather than personal, are not affected.
+**All user facts at once** — **Clear all user facts** on the User Facts tab deletes every fact about you after a confirmation that says it cannot be undone. Agent memory is not affected.
 
-**Agent Memory for a project** — in the project browser, find the Memory section for that project and clear it. This requires confirmation and removes all Agent Memory entries associated with that project.
+**Agent memory** — the **Agent Memory** tab shows what EVA has noted while working. Choose a scope (normally the project's name) and press **Clear scope** to delete every entry in it — again after a confirmation that cannot be undone. To remove a single entry, ask EVA in a conversation to forget it.
 
-**Everything** — if you want a complete reset, delete `eva.db`. This removes all memory, all conversations, and all project state. The application creates a fresh database on next launch.
+**Rewinding a conversation** — if EVA learned facts during a turn you rewind, you choose whether those facts are deleted or kept. You can set the default under Settings → Memory → Rewind.
+
+**Everything** — for a complete reset, follow the full-wipe steps in [Privacy & Security](../16-appendix/02-privacy-and-security.md#deleting-your-data). Deleting only `eva.db` removes your memory, settings and project details, but not your conversation record or workspace files.
 
 ---
 

@@ -81,11 +81,11 @@ export const LANGUAGE_LIST = [
 // ─── Shared input style for profile sub-components ────────────────────────────
 export const PROFILE_INPUT: React.CSSProperties = {
   width: '100%', padding: '10px 13px', boxSizing: 'border-box',
-  background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)',
-  borderRadius: 9, color: 'var(--text-primary)', fontSize: 13.5,
+  background: 'var(--surface-2)', border: '1px solid var(--border)',
+  borderRadius: 9, color: 'var(--text)', fontSize: 13.5,
   outline: 'none', transition: 'border-color 150ms ease',
 }
 export const profileFocus = (e: React.FocusEvent<HTMLInputElement>) =>
-  (e.currentTarget.style.borderColor = 'rgba(0,201,255,0.4)')
+  (e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--accent) 40%, transparent)')
 export const profileBlur  = (e: React.FocusEvent<HTMLInputElement>) =>
-  (e.currentTarget.style.borderColor = 'var(--border-dim)')
+  (e.currentTarget.style.borderColor = 'var(--border)')

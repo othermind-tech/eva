@@ -8,10 +8,19 @@
 # tests/fixtures/mock_mcp_server.py instead).
 
 import asyncio
+import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from core.mcp.session_pool import MCPSessionPool, _default_conn_factory
+
+# "Idle for a very long time" for the pool's idle reaper. The reaper compares
+# time.monotonic() - entry.last_used with _IDLE_TTL_SECONDS (15 min). On Windows
+# time.monotonic() is roughly the machine's uptime, so a literal last_used = 0.0
+# means "idle" only when the machine has been up for more than 15 minutes; on a
+# freshly started CI machine the entry was never idle and these tests failed.
+def _far_past_idle_ttl() -> float:
+    return time.monotonic() - 999999
 
 
 def _make_fake_conn(call_tool_side_effect=None, call_tool_return=None, ping_side_effect=None):
@@ -255,7 +264,6 @@ class TestMCPSessionPoolIdleReaper(unittest.IsolatedAsyncioTestCase):
     """P-06b: background idle-TTL reaper closes connections nothing has used recently."""
 
     async def test_reap_idle_closes_stale_connection(self):
-        import time
         pool = MCPSessionPool()
         config = _make_fake_config()
         conn = _make_fake_conn(call_tool_return="ok")
@@ -263,7 +271,7 @@ class TestMCPSessionPoolIdleReaper(unittest.IsolatedAsyncioTestCase):
 
         await pool.call_tool(config, "t", {}, conn_factory=factory)
         entry = pool._entries[config.id]
-        entry.last_used = time.monotonic() - 999999  # force it far past the idle TTL
+        entry.last_used = _far_past_idle_ttl()  # force it far past the idle TTL
 
         await pool._reap_idle()
 
@@ -271,7 +279,6 @@ class TestMCPSessionPoolIdleReaper(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(entry.owned)
 
     async def test_reap_idle_skips_locked_entry(self):
-        import time
         pool = MCPSessionPool()
         config = _make_fake_config()
         conn = _make_fake_conn(call_tool_return="ok")
@@ -279,13 +286,18 @@ class TestMCPSessionPoolIdleReaper(unittest.IsolatedAsyncioTestCase):
 
         await pool.call_tool(config, "t", {}, conn_factory=factory)
         entry = pool._entries[config.id]
-        entry.last_used = time.monotonic() - 999999  # far past the idle TTL, whatever the machine's uptime
+        entry.last_used = _far_past_idle_ttl()
         await entry.lock.acquire()
         try:
             await pool._reap_idle()
             conn.__aexit__.assert_not_awaited()
         finally:
             entry.lock.release()
+
+        # Control: the entry really was idle, so it is skipped only because it was
+        # locked. Without this the test also passed for an entry that was never idle.
+        await pool._reap_idle()
+        conn.__aexit__.assert_awaited_once()
 
     async def test_reap_idle_skips_recently_used_connection(self):
         pool = MCPSessionPool()
@@ -371,9 +383,8 @@ class TestMCPSessionPoolOwnerTask(unittest.IsolatedAsyncioTestCase):
             return await pool.call_tool(config, "t", {}, conn_factory=factory)
 
         async def task_d_reap():
-            import time
             entry = pool._entries[config.id]
-            entry.last_used = time.monotonic() - 999999  # far past the idle TTL, whatever the machine's uptime
+            entry.last_used = _far_past_idle_ttl()
             await pool._reap_idle()
 
         r_a = await asyncio.create_task(task_a(), name="ExecTaskA")

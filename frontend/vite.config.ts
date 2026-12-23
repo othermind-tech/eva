@@ -1,7 +1,8 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import { existsSync } from 'fs'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
 
 // Every @fontsource @font-face lists a .woff after the .woff2 as a fallback for browsers without
@@ -19,31 +20,44 @@ function dropWoffFallback(): Plugin {
   }
 }
 
-export default defineConfig({
+// The in-app docs are copied into the build from this folder. A build can point EVA_DOCS_DIR at another, assembled docs folder; unset, it is the
+// docs folder, as in development.
+const DOCS_DIR = (process.env.EVA_DOCS_DIR || '../docs').replace(/\\/g, '/').replace(/\/+$/, '')
+
+// EVA_BACKEND (in frontend/.env.local, not committed) points the dev proxy at another backend, for example a private test backend on another port.
+// An alternative brand file (wording, notice, support address) replaces lib/brand.ts when EVA_EDITION=store and the file is present.
+const ALT_BRAND = path.resolve(__dirname, './src/lib/brand.store.ts')
+
+export default defineConfig(({ mode }) => ({
   plugins: [
     dropWoffFallback(),
     react(),
     tailwindcss(),
     viteStaticCopy({
       targets: [
-        { src: '../docs/**/*', dest: '.' },  // subdirectory files
-        { src: '../docs/*.*',  dest: '.' },  // root-level files (CHANGELOG.md etc.)
+        // always into dist/docs, whatever the source folder is called (the plugin keeps the source folder's own name, so strip it)
+        { src: `${DOCS_DIR}/**/*`, dest: 'docs', rename: { stripBase: 1 } },  // subdirectory files
+        { src: `${DOCS_DIR}/*.*`,  dest: 'docs', rename: { stripBase: 1 } },  // root-level files (CHANGELOG.md etc.)
       ],
     }),
   ],
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
+    alias: [
+      // The alternative brand file, when asked for (see ALT_BRAND above). Before the '@' rule: first match wins.
+      ...(loadEnv(mode, process.cwd(), '').EVA_EDITION === 'store' && existsSync(ALT_BRAND)
+        ? [{ find: /^@\/lib\/brand$/, replacement: ALT_BRAND }]
+        : []),
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+    ],
   },
   server: {
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: loadEnv(mode, process.cwd(), '').EVA_BACKEND || 'http://127.0.0.1:8000',
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/api/, ''),
       },
     },
   },
-})
+}))

@@ -46,6 +46,7 @@ from prompts.coordinator import (
     COORDINATOR_SYNTHESIS_USER_TEMPLATE,
 )
 from config.settings import (
+    DELEGATE_TOOL_EXECUTION_TIMEOUT_SECONDS,
     MAX_COORDINATE_PHASES,
     MAX_COORDINATE_TASKS_PER_PHASE,
     MAX_COORDINATE_DYNAMIC_AGENTS,
@@ -239,6 +240,11 @@ def _fast_plan(
 # Phase execution helpers
 # ---------------------------------------------------------------------------
 
+def _child_id(call_id: Optional[str], phase: int, position: int) -> Optional[str]:
+    """The delegation id of one child of a coordinated run: '<call id>#p<phase>.<position>' (the same agent may appear in several phases)."""
+    return f"{call_id}#p{phase}.{position}" if call_id else None
+
+
 async def _execute_parallel_phase(
     phase: _PlanPhase,
     execution: Any,
@@ -248,10 +254,11 @@ async def _execute_parallel_phase(
     api_key: str,
     prior_context: str,
     dynamic_flags: Dict[str, bool],
+    call_id: Optional[str] = None,
 ) -> List[dict]:
     """Run all tasks in a phase concurrently via asyncio.gather."""
     coroutines = []
-    for pt in phase.tasks:
+    for position, pt in enumerate(phase.tasks):
         # Inject prior phase outputs as context if none was explicitly set
         effective_context = pt.context
         if prior_context and not effective_context:
@@ -262,7 +269,7 @@ async def _execute_parallel_phase(
             task=pt.task,
             context=effective_context or None,
         )
-        view = _ExecutionView(execution, pt.agent_name)
+        view = _ExecutionView(execution, pt.agent_name, _child_id(call_id, phase.phase, position))
         cfg = configs[pt.agent_name]
         coroutines.append(
             _run_one(
@@ -283,6 +290,7 @@ async def _execute_sequential_phase(
     api_key: str,
     prior_context: str,
     dynamic_flags: Dict[str, bool],
+    call_id: Optional[str] = None,
 ) -> List[dict]:
     """
     Run tasks in a phase one-by-one.
@@ -291,7 +299,7 @@ async def _execute_sequential_phase(
     results = []
     running_context = prior_context
 
-    for pt in phase.tasks:
+    for position, pt in enumerate(phase.tasks):
         effective_context = pt.context
         if running_context and not effective_context:
             effective_context = running_context
@@ -303,7 +311,7 @@ async def _execute_sequential_phase(
             task=pt.task,
             context=effective_context or None,
         )
-        view = _ExecutionView(execution, pt.agent_name)
+        view = _ExecutionView(execution, pt.agent_name, _child_id(call_id, phase.phase, position))
         cfg = configs[pt.agent_name]
         result = await _run_one(
             sequential_task, view, cfg, provider, model, api_key, True,
@@ -353,6 +361,12 @@ class CoordinateTool(ToolBase):
     synthesis falls back to returning the raw phase results.
     """
 
+    # Runs whole multi-agent phases of nested AgentEngines: the generic 300 s tool timeout would cancel and restart them
+    # (same reasoning as delegate_to_agent and parallel_delegate).
+    execution_timeout_seconds = DELEGATE_TOOL_EXECUTION_TIMEOUT_SECONDS
+
+    starts_subagents = True      # asked about first once the user has stopped a delegation in the run (core/progress/user_stops.py)
+
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         # ------------------------------------------------------------------
         # 1. Parse args
@@ -371,6 +385,11 @@ class CoordinateTool(ToolBase):
         execution = getattr(self, "execution", None)
         if execution is None:
             return ToolResult(result={"error": "coordinate: no execution context."})
+
+        from core.progress import delegation as _dgd  # noqa: PLC0415  (G-003 / T-04, 2026-12-02)
+        _too_deep = _dgd.depth_refusal(execution, "coordinate")
+        if _too_deep:
+            return ToolResult(result={"error": _too_deep})
 
         user_id = getattr(execution, "user_id", "")
 
@@ -399,6 +418,9 @@ class CoordinateTool(ToolBase):
             configs: Dict[str, Any] = {}
             for name in requested_agents:
                 cfg = await subagent_registry.get(user_id, name)
+                from core.agents.registry import turned_off as _turned_off  # noqa: PLC0415
+                if _turned_off(cfg):                         # ORG-01: the user turned this agent off
+                    return ToolResult(result={"error": _turned_off(cfg)})
                 if cfg is None:
                     return ToolResult(result={
                         "error": (
@@ -410,7 +432,7 @@ class CoordinateTool(ToolBase):
                 configs[name] = cfg
         else:
             # Use all configured subagents for this user
-            all_cfgs = await subagent_registry.list(user_id)
+            all_cfgs = [c for c in await subagent_registry.list(user_id) if getattr(c, "enabled", True) is not False]   # ORG-01
             configs = {cfg.name: cfg for cfg in all_cfgs}
 
         if not configs:
@@ -552,12 +574,12 @@ class CoordinateTool(ToolBase):
             if ph.execution == "parallel":
                 phase_results = await _execute_parallel_phase(
                     ph, execution, configs, provider, model, api_key, prior_context,
-                    dynamic_flags,
+                    dynamic_flags, call_id=getattr(self, "call_id", None),
                 )
             else:
                 phase_results = await _execute_sequential_phase(
                     ph, execution, configs, provider, model, api_key, prior_context,
-                    dynamic_flags,
+                    dynamic_flags, call_id=getattr(self, "call_id", None),
                 )
 
             all_phase_results.append({
@@ -579,6 +601,7 @@ class CoordinateTool(ToolBase):
         # 8. Synthesize all results into a final answer
         # ------------------------------------------------------------------
         results_text_parts = []
+        user_stopped = [r for phase_data in all_phase_results for r in phase_data["results"] if r.get("instruction")]
         for phase_data in all_phase_results:
             results_text_parts.append(
                 f"### Phase {phase_data['phase']} ({phase_data['execution']})"
@@ -588,6 +611,8 @@ class CoordinateTool(ToolBase):
                     results_text_parts.append(
                         f"**{r['agent_name']}**: {r.get('output', '(no output)')}"
                     )
+                elif r.get("instruction"):      # the user stopped this one: the synthesis must not call it a failure
+                    results_text_parts.append(f"**{r['agent_name']}** (stopped by the user): {r['instruction']}")
                 else:
                     results_text_parts.append(
                         f"**{r['agent_name']}** (failed): {r.get('error', 'unknown error')}"
@@ -638,6 +663,7 @@ class CoordinateTool(ToolBase):
         )
 
         return ToolResult(result={
+            **({"instruction": user_stopped[0]["instruction"]} if user_stopped else {}),
             "goal_summary":  plan.goal_summary,
             "strategy":      strategy,
             "phases_run":    len(plan.phases),

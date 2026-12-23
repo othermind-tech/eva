@@ -20,6 +20,7 @@ from logging import getLogger
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Form, HTTPException, UploadFile
+from core.storage.disk_guard import require_free_disk
 from pydantic import BaseModel
 
 from core.auth.dependencies import get_current_auth
@@ -47,14 +48,17 @@ class AttachmentResponse(BaseModel):
     size_bytes: Optional[int]
     project_id: Optional[str]
     created_at: Optional[str]
+    # DB-05: how many conversations link to this file (0 = nothing uses it). None where it was not worked out.
+    linked_conversations: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
 
-def _att_to_response(att) -> AttachmentResponse:
+def _att_to_response(att, linked_conversations: Optional[int] = None) -> AttachmentResponse:
     return AttachmentResponse(
+        linked_conversations=linked_conversations,
         attachment_id=att.id,
         attachment_type=att.attachment_type,
         filename=att.filename,
@@ -70,7 +74,7 @@ def _att_to_response(att) -> AttachmentResponse:
 # POST /attachments
 # ---------------------------------------------------------------------------
 
-@router.post("", response_model=AttachmentResponse)
+@router.post("", response_model=AttachmentResponse, dependencies=[Depends(require_free_disk)])
 async def upload_attachment(
     file: UploadFile,
     project_id: Optional[str] = Form(default=None),
@@ -163,7 +167,8 @@ async def list_attachments(
     user_id = current_auth["user_id"]
     async with AsyncSessionLocal() as db:
         items = await AttachmentRepo.list_for_user(db, user_id=user_id, project_id=project_id)
-    return [_att_to_response(a) for a in items]
+        counts = await AttachmentRepo.link_counts(db, [a.id for a in items])
+    return [_att_to_response(a, counts.get(a.id, 0)) for a in items]
 
 
 # ---------------------------------------------------------------------------

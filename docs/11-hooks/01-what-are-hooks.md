@@ -213,7 +213,7 @@ exit 2
 
 ## Configuring hooks in EVA
 
-Hooks are configured per-session in the **Hooks** panel (accessible from the sidebar). The panel has two tabs.
+Hooks are configured per-session in the **Hooks** screen (**Capabilities → Hooks**, from the account menu). It has two tabs.
 
 ### Tool Hooks tab
 

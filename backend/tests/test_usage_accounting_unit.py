@@ -167,6 +167,7 @@ class OpenAIHandlerUsageTests(unittest.IsolatedAsyncioTestCase):
         credentials.set_api_key("openai", "sk-test")
         from core.factory import HandlerFactory
         h = HandlerFactory.create_handler("openai", {"api_key": None, "model": "gpt-4o", "tools": _tools()})
+        h._api = "chat"        # TR-03: these tests are about the chat completions usage shape; the Responses path has its own tests
         create = AsyncMock(return_value=_AsyncStream(chunks))
         h.client = MagicMock()
         h.client.chat.completions.create = create
@@ -193,6 +194,7 @@ class OpenAIHandlerUsageTests(unittest.IsolatedAsyncioTestCase):
         credentials.set_api_key("openai", "sk-test")
         from core.factory import HandlerFactory
         h = HandlerFactory.create_handler("openai", {"api_key": None, "model": "gpt-4o", "tools": _tools()})
+        h._api = "chat"        # TR-03: the chat completions usage shape
         resp = NS(choices=[NS(message=NS(content="ok", tool_calls=None, reasoning=None), finish_reason="stop")],
                   usage=_usage(prompt=20, completion=8, reasoning=5, cached=16))
         h.client = MagicMock()
@@ -232,9 +234,9 @@ class GroqHandlerUsageTests(unittest.IsolatedAsyncioTestCase):
 
 class LiteLLMHandlerUsageTests(unittest.IsolatedAsyncioTestCase):
     async def test_streamed_usage_only_chunk_reported_and_requested(self):
-        credentials.set_api_key("deepseek", "ds-test")
+        credentials.set_api_key("mistral", "ms-test")
         from core.factory import HandlerFactory
-        h = HandlerFactory.create_handler("deepseek", {"api_key": None, "model": "deepseek-chat", "tools": _tools()})
+        h = HandlerFactory.create_handler("mistral", {"api_key": None, "model": "mistral-small-latest", "tools": _tools()})
         chunks = [_chunk("Hi"), _chunk(finish="stop"),
                   _chunk(usage=_usage(prompt=50, completion=12, reasoning=0, cached=40), with_choice=False)]
         acompletion = AsyncMock(return_value=_AsyncStream(chunks))
@@ -247,9 +249,9 @@ class LiteLLMHandlerUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(acompletion.await_args.kwargs.get("drop_params"))     # unsupported providers drop it, no error
 
     async def test_non_streaming_has_no_stream_options(self):
-        credentials.set_api_key("deepseek", "ds-test")
+        credentials.set_api_key("mistral", "ms-test")
         from core.factory import HandlerFactory
-        h = HandlerFactory.create_handler("deepseek", {"api_key": None, "model": "deepseek-chat", "tools": _tools()})
+        h = HandlerFactory.create_handler("mistral", {"api_key": None, "model": "mistral-small-latest", "tools": _tools()})
         resp = NS(choices=[NS(message=NS(content="ok", tool_calls=None, reasoning_content=None), finish_reason="stop")],
                   usage=_usage(prompt=5, completion=2, cached=4))
         acompletion = AsyncMock(return_value=resp)
@@ -350,6 +352,67 @@ class CostLookupTests(unittest.TestCase):
 
     def test_bare_keyed_provider_still_priced(self):
         self.assertIsNotNone(self.r.compute_call_cost("anthropic", "claude-haiku-4-5", 1000, 100))
+
+    def test_deepseek_is_priced(self):
+        """LiteLLM keys it by the bare name 'deepseek-flash', and a bare key does not say which provider it is for: every
+        DeepSeek run stored no cost (10 of 10 in the live test of 2026-11-26)."""
+        import litellm
+        # "deepseek-chat" is not in DeepSeek's own price table (providers/capability/deepseek/pricing.py), so LiteLLM prices it
+        want = sum(litellm.cost_per_token(model="deepseek-chat", custom_llm_provider="deepseek",
+                                          prompt_tokens=1_000_000, completion_tokens=100_000))
+        got = self.r.compute_call_cost("deepseek", "deepseek-chat", 1_000_000, 100_000)
+        self.assertIsNotNone(got)
+        self.assertGreater(got, 0)
+        self.assertAlmostEqual(got, want, places=6)
+
+    def test_deepseek_cache_hits_are_cheaper(self):
+        full = self.r.compute_call_cost("deepseek", "deepseek-chat", 100_000, 1_000)
+        cached = self.r.compute_call_cost("deepseek", "deepseek-chat", 100_000, 1_000, cached_tokens=90_000)
+        self.assertLess(cached, full)
+
+    def test_moonshot_is_priced(self):
+        self.assertGreater(self.r.compute_call_cost("moonshot", "kimi-k3", 1000, 100), 0)
+
+    def test_a_bare_key_is_priced_with_the_provider_litellm_names_for_it(self):
+        from unittest.mock import patch
+        import litellm
+        seen = {}
+
+        def fake(**kwargs):
+            seen.update(kwargs)
+            return (0.1, 0.2)
+
+        with patch.object(litellm, "cost_per_token", side_effect=fake):
+            self.assertAlmostEqual(self.r.compute_call_cost("deepseek", "deepseek-chat", 10, 5), 0.3)
+        self.assertEqual((seen["model"], seen.get("custom_llm_provider")), ("deepseek-chat", "deepseek"))
+
+    def test_the_provider_is_the_one_litellms_data_names_not_our_own_provider_name(self):
+        from unittest.mock import patch
+        import litellm
+        seen = {}
+
+        def fake(**kwargs):
+            seen.update(kwargs)
+            return (0.1, 0.2)
+
+        with patch.dict(litellm.model_cost, {"zz-bare-model": {"litellm_provider": "tag-from-litellm"}}), \
+             patch.object(litellm, "cost_per_token", side_effect=fake):
+            self.r.compute_call_cost("deepseek", "zz-bare-model", 10, 5)
+        self.assertEqual((seen["model"], seen.get("custom_llm_provider")), ("zz-bare-model", "tag-from-litellm"))
+
+    def test_a_prefixed_key_is_not_given_a_provider_twice(self):
+        from unittest.mock import patch
+        import litellm
+        seen = {}
+
+        def fake(**kwargs):
+            seen.update(kwargs)
+            return (0.1, 0.2)
+
+        with patch.object(litellm, "cost_per_token", side_effect=fake):
+            self.r.compute_call_cost("groq", "openai/gpt-oss-20b", 10, 5)
+        self.assertTrue(seen["model"].startswith("groq/"))
+        self.assertNotIn("custom_llm_provider", seen)
 
     def test_unpriced_models_are_none_never_fabricated(self):
         self.assertIsNone(self.r.compute_call_cost("groq", "not-a-real-model", 1000, 100))

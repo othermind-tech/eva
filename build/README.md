@@ -14,7 +14,7 @@ build/
   ws-vendor/                Vendored `ws` WebSocket library used by cdpRelay.js
   splash.html               Startup splash screen (440×320px frameless window)
   splash-preload.js         Preload for the splash window
-  custom.nsh                NSIS customisation — branding + uninstall data-deletion dialog
+  custom.nsh                NSIS customisation — branding + uninstall data-deletion dialog ; assets/license.txt: the accept-to-install page
   after-pack.js             Electron Fuses hook — bakes security flags into EVA.exe after packaging
   obfuscate-renderer.js     Optional JS bundle obfuscation (off by default; build-electron.ps1 -Obfuscate)
   sign.js                   Code signing hook stub (no-op until a signing certificate is configured)
@@ -28,7 +28,8 @@ build/
     build-all.ps1           Convenience wrapper — runs all three build scripts in sequence
     build-backend.ps1       Step 1 — PyInstaller: bundles Python backend into a self-contained .exe
     build-frontend.ps1      Step 2 — Vite: produces frontend/dist/ production bundle
-    build-electron.ps1      Step 3 — electron-builder: produces installer/EVA-Setup.exe
+    build-electron.ps1      Step 3 — electron-builder: produces installer/EVA-Setup.exe (-TestBuild: EVA-Test-Setup.exe)
+    check_fuses.js          Reads the Electron fuses of an EVA.exe (packaged or installed) and checks release/test
 ```
 
 Output (gitignored, created by the build scripts):
@@ -59,16 +60,16 @@ Critical proxy implementation details:
 | `socket.setNoDelay(true)` on both sockets | SSE sends tiny chunks (~25 bytes). Nagle's algorithm holds these waiting for a TCP ACK. Chromium uses delayed-ACK (200–500ms), creating a stall that triggers the 60s WorkerDown timeout. Applied to both the browser→proxy socket and the proxy→backend socket. |
 | `socket.setTimeout(0)` on both sockets | Prevents Node.js from closing long-lived SSE connections due to inactivity. |
 
-**Port overrides** — Set `EVA_BACKEND_PORT` / `EVA_FRONTEND_PORT` before launching to use ports other than 8000 / 5174.
-
 **Backend spawner** — Launches `resources/backend/eva-backend.exe` as a child process. Injects all required environment variables:
 
 | Variable | Value | Purpose |
 |---|---|---|
-| `EVA_CONFIG_DIR` | `%APPDATA%\EVA` | Root for all user data |
-| `DATABASE_URL` | `sqlite+aiosqlite:///%APPDATA%/EVA/eva.db` | SQLite in AppData — survives reinstalls |
+| `EVA_CONFIG_DIR` | `%USERPROFILE%\.eva` (`EVA_DATA_DIR` overrides) | Root for all of EVA's data. See "Two data folders" below |
+| `DATABASE_URL` | `sqlite+aiosqlite:///<DATA_DIR>/eva.db` | SQLite in the data folder — survives reinstalls |
+| `EVA_LEGACY_DATA_DIR` | Electron's `userData` (`%APPDATA%\EVA`) | The old data folder, for the backend's one-time copy into `DATA_DIR` (it never changes the old folder) |
+| `EVA_BACKEND_PORT` | `8000` | The port the backend listens on; the app waits on the same one. Set `EVA_BACKEND_PORT` / `EVA_FRONTEND_PORT` before launching to use other ports than 8000 / 5174 |
 | `CORS_ORIGINS` | `http://127.0.0.1:5174` | Allows frontend origin for CORS preflight |
-| `EVA_LOG_DIR` | `%APPDATA%\EVA\logs\` | Backend log output location |
+| `EVA_LOG_DIR` | `<DATA_DIR>\logs\` | Backend log output location |
 | `TIKTOKEN_CACHE_DIR` | `_internal/tiktoken_cache/` | Points to bundled BPE encoding files |
 | `PYTHONUNBUFFERED` | `1` | Forces stdout/stderr to flush immediately |
 | `PYTHONDONTWRITEBYTECODE` | `1` | Suppresses `.pyc` file creation inside the bundle |
@@ -77,11 +78,21 @@ Critical proxy implementation details:
 
 `main.js` does not set `CHROMA_PATH` or `EVA_WORKSPACE_ROOT`; the backend defaults apply (the vector store and workspace live under `~/eva_workspace`, outside `%APPDATA%\EVA`).
 
+**One instance, app id, start at sign-in** (all in `main.js`):
+
+- **Single instance.** `app.requestSingleInstanceLock()` runs first. Electron keys the lock on the user-data folder, so a copy started with another `--user-data-dir` (a test) is separate. A refused copy exits with code **73**, the same code the backend uses for "EVA is already running", before it makes a window or starts a backend. The running copy shows and focuses its window on `second-instance`, also when it is only in the tray. If the backend itself exits with 73 (another backend holds the data folder) the app says "EVA is already running" and quits, instead of "EVA Server Stopped".
+- **App user model id.** In a packaged Windows build `main.js` calls `app.setAppUserModelId()` with the `appId` that `after-pack.js` writes to `resources/app-id.txt` (electron-builder removes the `build` section from the packaged `package.json`). Windows names notification banners by this id; the installer's shortcut carries the same one. Without it banners arrived as `electron.app.EVA`.
+- **Start with Windows.** `get-login-item` / `set-login-item` read and set a per-user Windows login item (`app.setLoginItemSettings({ openAtLogin, args: ['--hidden'] })`); the registry is the store, so the state is read back from Windows. Off by default. A launch with `--hidden` creates no splash and does not show the window, only the tray (a normal second launch, or the tray icon, shows it; a second `--hidden` launch shows nothing). The login item is a Run-key value named after the app id; the uninstaller deletes it (`custom.nsh`), but not when it runs for an update, so the setting survives updates. Packaged Windows build only: elsewhere `supported` is `false`.
+
+**Two data folders.** `USER_DATA` is Electron's `userData` (`%APPDATA%\EVA`): Chromium's cache and preferences, and where the NSIS installer writes its `fresh-install` marker. `DATA_DIR` (`%USERPROFILE%\.eva`, overridable with `EVA_DATA_DIR`) is EVA's own data: database, records, logs, settings, backups. It lives in the home folder because a packaged (MSIX) install redirects new writes under AppData into the package and removes them on uninstall; the home folder is not redirected. A user who already has data in `%APPDATA%\EVA` gets a one-time copy made by the backend (copy, not move: the old folder is left as it was; if the copy fails the backend carries on with the old folder and retries at the next start; log lines start `[DATA]`). `main.js` is the only place that knows the path: it passes it as `EVA_CONFIG_DIR`, and nothing else may hard-code it.
+
+**First-run signal (D).** The Welcome / What's New event no longer depends on the NSIS marker. `main.js` keeps the version it last announced in `DATA_DIR\last-seen-version`; a different (or missing) version announces once: `app-updated` for a returning user, `app-installed` for a first-ever start. A returning user is decided in `startup()` **before** the backend runs (a `eva.db` in `DATA_DIR`, or in the old folder); the earlier check ran when the window was ready, by which time the backend had already created its database. The NSIS marker is still honoured and removed.
+
 **Health polling** — Polls `GET http://127.0.0.1:8000/health` every 1 second, up to 180 seconds. If the backend does not respond in time, shows an error dialog and quits. First launch takes ~60s (model loading); subsequent launches ~5–10s.
 
 **Graceful shutdown** — `before-quit` runs `stopBackend()`. It first POSTs to the backend's `/internal/shutdown` (3 s timeout) so the backend can sweep its background processes and exit cleanly. If that fails, or the backend is still running after 6 seconds, it falls back to SIGTERM and then SIGKILL. `win-close` goes through `handleCloseAttempt()`, which confirms with the user before quitting if work is in progress.
 
-**IPC handlers:** `open-path`, `get-version`, `win-minimize`, `win-maximize`, `win-close`, `install-update`, `preview-open`, `preview-close`, `preview-set-bounds`, `preview-navigate`, `read-image-file`. The main process also sends `win-maximize-state`, `update-status`, `app-updated`, `app-installed` and `preview-url-changed` to the renderer.
+**IPC handlers:** `open-path`, `get-version`, `get-login-item`, `set-login-item`, `win-minimize`, `win-maximize`, `win-close`, `install-update`, `preview-open`, `preview-close`, `preview-set-bounds`, `preview-navigate`, `read-image-file`. The main process also sends `win-maximize-state`, `update-status`, `app-updated`, `app-installed` and `preview-url-changed` to the renderer.
 
 ---
 
@@ -89,7 +100,7 @@ Critical proxy implementation details:
 
 Exposes `window.electronAPI` to the renderer. The renderer never accesses Node.js directly (`contextIsolation: true`, `nodeIntegration: false`).
 
-Exposed: `openPath`, `getVersion`, `platform`, `minimizeWindow`, `maximizeWindow`, `closeWindow`, `onMaximizeChange`, `offMaximizeChange`, `onUpdateStatus`, `offUpdateStatus`, `installUpdate`, `onAppUpdated`, `offAppUpdated`, `onAppInstalled`, `offAppInstalled`, `previewOpen`, `previewClose`, `previewSetBounds`, `previewNavigate`, `onPreviewUrlChanged`, `offPreviewUrlChanged`, `readImageFile`
+Exposed: `openPath`, `getVersion`, `platform`, `minimizeWindow`, `maximizeWindow`, `closeWindow`, `onMaximizeChange`, `offMaximizeChange`, `onUpdateStatus`, `offUpdateStatus`, `installUpdate`, `onAppUpdated`, `offAppUpdated`, `onAppInstalled`, `offAppInstalled`, `previewOpen`, `previewClose`, `previewSetBounds`, `previewNavigate`, `onPreviewUrlChanged`, `offPreviewUrlChanged`, `readImageFile`, `getLoginItem`, `setLoginItem`
 
 ---
 
@@ -121,7 +132,11 @@ Exposed: `openPath`, `getVersion`, `platform`, `minimizeWindow`, `maximizeWindow
 
 Output directory is `../installer` (sibling of `build/`, not inside it). This avoids a Windows case-insensitive filesystem collision where electron-builder would try to package its own output directory when both `build/` (source) and `Build/` (output) resolve to the same path.
 
-NSIS settings: `oneClick: false` (shows installer wizard), `allowToChangeInstallationDirectory: true`, `include: "custom.nsh"` (injects NSIS customisations).
+Dependencies and security pins (`build/package.json`): `electron ^44.9.3`, `electron-builder ^26.18.0` (26 is required: the per-user install code in 25.1.8's NSIS template reads 16 KB from a short string and made the installer crash by chance with an access violation in `System.dll`; 26 copies only up to the end of the string), `electron-updater ^6.8.10`, `ws ^8.23.2` (the same release is vendored in `build/ws-vendor/`, which `cdpRelay.js` actually uses: Dependabot cannot see that copy, so it is refreshed by hand with `npm install ws@latest` and a copy of `node_modules/ws` into `ws-vendor/`), `playwright ^1.64.0` (dev only), and an `overrides` entry `"js-yaml": "^4.3.2"` because `electron-updater` (shipped in the app) otherwise resolves js-yaml 4.2.0, which has CPU-exhaustion issues. The `author` field is set so electron-builder does not warn "author is missed" and the installer's file properties show the copyright holder instead of Electron's default.
+
+NSIS settings: `oneClick: false` (shows installer wizard), `allowToChangeInstallationDirectory: true`, `include: "custom.nsh"` (injects NSIS customisations), and a privacy and terms page the user must accept before installing (`assets/license.txt`, plain ASCII text, shows the public project address; added by the `customWelcomePage` macro in `custom.nsh`, not by `nsis.license`, so it shows once in an all-users install and not at all on updates; skipped by silent installs).
+
+**All-users and per-user copies.** If an all-users copy exists, the installer upgrades it and does not offer the per-user choice (`customInstallMode` in `custom.nsh`). An explicit `/currentuser` still installs per-user, so it creates a second copy next to the all-users one (two uninstall entries, two sets of shortcuts, and a silent update then goes to the per-user copy). Uninstall one of them. Both copies share one data folder and one single-instance lock, so they cannot run at the same time for the same Windows user.
 
 > **Artifact naming rule:** Never use spaces in `artifactName`. GitHub converts spaces to dots in release asset download URLs (`EVA Setup.exe` → served as `EVA.Setup.exe`), but electron-builder writes the space-literal filename into `latest.yml`. electron-updater then percent-encodes the space (`EVA%20Setup.exe`) and gets a 404, silently stalling the download. Use hyphens: `EVA-Setup.exe`.
 
@@ -134,22 +149,17 @@ NSIS settings: `oneClick: false` (shows installer wizard), `allowToChangeInstall
 1. Writes `%APPDATA%\EVA\fresh-install` containing the installed version string. `main.js` reads and deletes this file on the next launch to determine whether to show the Welcome screen or the What's New modal. Both install modes ("Only for me" and "Anyone using this computer") write to the per-user folder: for a machine-wide install NSIS resolves `$APPDATA` to `C:\ProgramData`, so `custom.nsh` switches to the current user's shell context (`EVA_UserContext` / `EVA_RestoreContext`, keyed on electron-builder's `$installMode`) around every macro that touches user data. Before this fix (v0.0.9 and earlier) a machine-wide install put the marker in `C:\ProgramData\EVA`, so the Welcome / What's New screen never showed and the uninstaller targeted the wrong folder.
 2. Deletes `%APPDATA%\EVA\Cache\` (Chromium disk cache). This forces a fresh fetch of all static assets on the next launch, preventing stale cached files (e.g. `CHANGELOG.md` from a previous version) from being served after an update. Chromium recreates the directory automatically.
 
-**`customHeader`** — Overrides the branding text on all installer pages to `"EVA <version>"`.
+**`customHeader`** — Overrides the branding text on all installer pages to `"EVA <version>"` (the installer's own version, so it follows the app).
 
-**`customUnInit`** — Uninstaller `.onInit`. Shows a checkbox dialog asking whether to delete all EVA data: `%APPDATA%\EVA\` (conversations, settings, RAG vector database) and EVA's saved API keys and sign-in key in Windows Credential Manager.
+**`customUnWelcomePage`** — Adds an uninstaller wizard page after the Welcome page, with two independent checkboxes, both ticked by default: **Delete EVA data** (`%USERPROFILE%\.eva` and the older `%APPDATA%\EVA\`: conversations and settings; the workspace folder, which holds the RAG vector database, is kept) and **Delete saved API keys and credentials** (EVA's provider keys, MCP keys and sign-in key in Windows Credential Manager). A user can, for example, delete the data but keep the keys. It is a real wizard page because `nsDialogs` cannot draw from `un.onInit`, which runs before any page exists; the earlier checkbox code in `customUnInit` never appeared and users only saw a Yes/No box.
 
-```nsis
-StrCpy $EVA_DelData "0"     ; default = KEEP data
-IfSilent EVA_SkipDialog     ; silent upgrade: skip dialog, preserve data
+**`customUnInit`** — Uninstaller `.onInit`. Sets `EVA_DelData` and `EVA_DelKeys` to `"0"` (keep). A silent uninstall shows no pages, so both stay `"0"`.
 
-StrCpy $EVA_DelData "1"     ; interactive default = delete (checkbox starts checked)
-; ... nsDialogs checkbox ...
-EVA_SkipDialog:
-```
+An uninstall of an all-users copy also removes the current user's `EVA.lnk` in their own Start menu (Electron creates it at the first notification), unless that user still has an "only for me" copy. Updates keep it; other Windows users' shortcuts are not touched.
 
-The `IfSilent` guard is critical. During an upgrade, the new installer calls the old uninstaller with `/S` (silent). Without this guard, the dialog appears mid-install — and the old default was delete, silently wiping user data on every upgrade.
+This is what protects data during an upgrade: the new installer calls the old uninstaller with `/S` (silent), no page is shown, and nothing is deleted.
 
-**`customUnInstall`** — Deletes `%APPDATA%\EVA\` and every Windows Credential Manager entry named `eva` or ending in `@eva` (provider/MCP keys and the signing key, listed with `cmdkey /list`), only if the user confirmed deletion. Silent upgrades never reach it. The service name is the `EVA_CRED_SERVICE` define (default `eva`) so tests can use dummy entries.
+**`customUnInstall`** — Deletes both data folders, `%USERPROFILE%\.eva` and the older `%APPDATA%\EVA\`, if "Delete EVA data" was ticked (the `EVA_NEW_DATA_SUBDIR` define names the first, and an empty `$PROFILE` never reaches the delete), and every Windows Credential Manager entry named `eva` or ending in `@eva` (listed with `cmdkey /list`) if "Delete saved API keys" was ticked. Silent upgrades never reach either. The service name is the `EVA_CRED_SERVICE` define (default `eva`) and the data folder is `EVA_DATA_SUBDIR` (default `EVA`) so tests can use dummy entries and a dummy folder.
 
 ---
 
@@ -163,6 +173,21 @@ Runs after ASAR packaging, before installer creation. Applies one-way binary fla
 | `EnableNodeCliInspectArguments` | false | Blocks `--inspect` debugger attachment |
 | `EnableEmbeddedAsarIntegrityValidation` | true | Verifies ASAR hash on startup |
 | `OnlyLoadAppFromAsar` | true | Blocks loading code from outside the ASAR |
+
+After flipping, the hook reads the fuses back from the binary and fails the build if they differ from what was intended, and `build-electron.ps1` checks the packaged exe again with `scripts/check_fuses.js`. A release build with the inspector fuse on therefore cannot be produced.
+
+#### Test build (`-TestBuild`)
+
+Automated tests of the **installed** app need to attach to it. There are two ways:
+
+| Goal | How | Build needed |
+|---|---|---|
+| Drive the app's pages (the whole frontend, including the Web Notification API) | Launch the normal build with `--remote-debugging-port=<port>` and `chromium.connectOverCDP('http://127.0.0.1:<port>')` | none (verified on a packaged build: the pages are reachable and `Notification` is available) |
+| Also reach the Electron **main process** (`electronApp.evaluate`, Playwright's `electron.launch()`) | A test build: `build-electron.ps1 -TestBuild` (or `build-all.ps1 -TestBuild`) turns `EnableNodeCliInspectArguments` **on**, because `electron.launch()` starts the app with `--inspect=0` | `-TestBuild` |
+
+A test build is identical to a release build except for that one fuse, the installer name (`EVA-Test-Setup.exe`) and a `TEST-BUILD.txt` marker next to `EVA.exe`. With the fuse on, any local process can attach a debugger to the app, so a test installer is **never released**: `-TestBuild` and `EVA_TEST_BUILD=1` are refused when `CI` or `GITHUB_ACTIONS` is set, a normal build clears `EVA_TEST_BUILD` before packaging, and the fuse checks above fail the build on any mismatch. To inspect any exe: `node build/scripts/check_fuses.js <EVA.exe> release|test`.
+
+To keep a test run away from real data, launch the app with `--user-data-dir=<folder>` (Electron honours it) **and `EVA_DATA_DIR=<the same folder>`** (otherwise EVA's data goes to `%USERPROFILE%\.eva`), and set `EVA_BACKEND_PORT`, `EVA_FRONTEND_PORT`, `CHROMA_PATH` and `EVA_WORKSPACE_ROOT` (`main.js` passes its environment to the backend).
 
 ---
 
@@ -208,7 +233,7 @@ On next launch: fresh-install read + deleted → eva.db exists → app-updated I
 - `installer/latest.yml` — published with the release; `electron-updater` fetches this to check for updates
 - `resources/app-update.yml` (inside ASAR) — tells `electron-updater` where to look at runtime
 
-**Silent upgrade and data safety:** `quitAndInstall(true, true)` runs the NSIS installer with `/S /FORCE_RUN`. The `IfSilent` guard in `custom.nsh` (`customUnInit`) detects this silent run and skips the "delete user data?" dialog, preserving `%APPDATA%\EVA\` unconditionally.
+**Silent upgrade and data safety:** `quitAndInstall(true, true)` runs the NSIS installer with `/S /FORCE_RUN`. A silent uninstall shows no wizard pages, so the delete-data page in `custom.nsh` never appears and `%APPDATA%\EVA\` and the saved keys are preserved unconditionally.
 
 ---
 
@@ -276,23 +301,24 @@ After the Vite build completes, the script copies `docs/CHANGELOG.md` → `front
 .\build-all.ps1 -SkipFrontend # Backend changed only
 .\build-all.ps1 -SkipBackend  # Frontend/Electron changed only
 .\build-all.ps1 -Obfuscate    # Also obfuscate the renderer bundle (default: readable)
+.\build-all.ps1 -TestBuild    # Test installer (inspector fuse on, EVA-Test-Setup.exe); never release it
 ```
 
 ---
 
 ## Releases
 
-Releases are produced by a tag-triggered GitHub Actions workflow on a GitHub-hosted Windows runner. Pushing a tag such as `v0.1.0` starts the pipeline.
+Releases are produced by `.github/workflows/release.yml` on GitHub-hosted runners. Pushing a tag such as `v0.1.0` starts it. Running the workflow by hand (`workflow_dispatch`) is a dry run: it builds the installer and uploads it as a workflow artifact, and publishes nothing. The build job needs approval on the `release` environment.
 
-| Step | What runs |
-|---|---|
-| 1. Checkout | `actions/checkout` with full history (needed to find the previous tag). |
-| 2. Sync version from tag | Patches the `version` field of `build/package.json` from the git tag (e.g. `v0.1.0` → `"0.1.0"`). The patched file is not committed back. |
-| 3. Build backend | `build-backend.ps1` (PyInstaller). The runner creates the Python environment, ONNX model and tiktoken cache itself, or restores them from the Actions cache. |
-| 3b. Sync tool plugins | Copies `tools/default/*.py` into `_internal/tools/` even when the backend build is restored from cache, so tools are never stale. |
-| 4. Build frontend | `build-frontend.ps1` (type-check, Vite build, CHANGELOG copy, ~2 min). |
-| 5. Build installer | `build-electron.ps1` (electron-builder, ~5 min). |
-| 6. Publish | `gh release create` uploads `EVA-Setup.exe`, its blockmap and `latest.yml` to this repository's GitHub Releases. |
+| Step | Job | What runs |
+|---|---|---|
+| 1. Checkout, toolchains | build (`windows-latest`) | `actions/checkout`, Python 3.11, `uv`, Node 22 (all actions pinned to a commit). |
+| 2. Version | build | The version comes from the tag (`v0.1.0` → `0.1.0`); a dry run uses `0.0.0-dryrun`. It is written into `build/package.json` for this run only; the file is not committed back. |
+| 3. Build | build | `build/scripts/build-all.ps1`: `build-frontend.ps1`, `build-backend.ps1` (PyInstaller, then the packaged-backend smoke test) and `build-electron.ps1` (electron-builder, then the fuse check). The Python environment is created from the hash-locked requirement files. |
+| 4. Checksums, provenance | build | `SHA256SUMS.txt` for `EVA-Setup.exe`, and a build provenance attestation for it. |
+| 5. Upload | build | `EVA-Setup.exe`, its blockmap, `latest.yml` and `SHA256SUMS.txt` as the `installer` workflow artifact. |
+| 6. Release notes | publish (`ubuntu-latest`, tags only) | The `## v<version>` section of `docs/CHANGELOG.md` becomes the release text; the job fails if that section is missing. |
+| 7. Publish | publish | `gh release create` (tag verified) uploads the four files to this repository's GitHub Releases; a version with a suffix (for example `0.2.0-rc1`) is marked as a pre-release. |
 
 Release notes are sourced from `docs/CHANGELOG.md`. Update it before tagging — it becomes both the GitHub release description and the in-app What's New content.
 

@@ -2,7 +2,7 @@
 """
 S-14: ShellSafety's path-traversal check was POSIX-only, with two opposite failures on
 Windows -- EVA's primary platform -- plus a third, more general bug found while fixing the
-second (see gap report S-14, and core/shell/safety.py::_check_path_traversal's docstring).
+second (see S-14, and core/shell/safety.py::_check_path_traversal's docstring).
 
   1. FALSE POSITIVE -- a Windows CLI switch (`cmd /c`, `dir /s /b`, `ping /n 1`,
      `robocopy /MIR`) was matched as an absolute path and BLOCKED as "outside the

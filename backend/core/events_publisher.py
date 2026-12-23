@@ -25,10 +25,14 @@ async def publish_user_event(
     execution_id: str,
     summary: str = "",
     daemon_name: Optional[str] = None,
+    extra: Optional[dict] = None,
 ) -> None:
     """
     Deliver a user-facing event to all open SSE connections for user_id.
     Non-fatal — any error is swallowed so the caller's hot path is never disrupted.
+
+    `extra` adds fields to the payload (the approval events carry the tool, scope, token and expiry). It never replaces
+    one of the fixed fields above.
     """
     try:
         payload = {
@@ -39,6 +43,8 @@ async def publish_user_event(
             "summary":      summary,
             "ts":           time.time(),
         }
+        for key, value in (extra or {}).items():
+            payload.setdefault(key, value)
         await _broker.publish_event(user_id, payload)
     except Exception as exc:
         logger.debug("events_publisher: publish failed (non-fatal): %s", exc)

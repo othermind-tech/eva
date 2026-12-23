@@ -30,7 +30,7 @@ All endpoints are authenticated.  The caller must be the owner of the
 execution (user_id must match the execution's user_id recorded in the broker).
 """
 
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, model_validator
@@ -157,8 +157,10 @@ async def reject_tool_call(
     Deny the pending tool call.
 
     The execution will be transitioned to CANCELLED with reason
-    ``user_rejected_tool``.  The ``approval_token`` must match the token
-    sent in the SSE ``approval_required`` event.
+    ``user_rejected_tool``, except for a request with scope ``delegation``
+    (starting a subagent after the user stopped one): there only that call is
+    not run and the execution carries on. The ``approval_token`` must match
+    the token sent in the SSE ``approval_required`` event.
     """
     user_id = auth["user_id"]
 
@@ -345,6 +347,9 @@ async def resolve_plan_decision(
 class StepExtensionRequest(BaseModel):
     decision: Literal["continue", "stop"]
     step_extension_token: str
+    # 2026-12-15, with decision "continue": also pass the step limit without asking again for the rest of this task ("Keep going for
+    # this task"). Lasts until the task ends and is never stored. Ignored with "stop".
+    keep_going: bool = False
 
 
 @router.post(
@@ -366,6 +371,8 @@ async def resolve_step_extension_decision(
       execution's ``max_step_extensions`` session limit hasn't already
       been exhausted -- see core/agent_engine.py, which checks the cap
       before ever opening this gate.
+    - decision="continue" with keep_going=true: the same, and the run also passes the step limit without asking again for the rest
+      of this task (up to the safety ceiling of tool calls, ``STEP_LIMIT_HARD_CEILING``, after which it asks as usual).
     - decision="stop": the execution transitions to COMPLETED (not an
       error, not CANCELLED) -- whatever work was already done is kept.
 
@@ -383,6 +390,7 @@ async def resolve_step_extension_decision(
             "user_id":              user_id,
             "step_extension_token": body.step_extension_token,
             "decision":             body.decision,
+            "keep_going":           bool(body.keep_going and body.decision == "continue"),
         },
     )
 
@@ -391,6 +399,7 @@ async def resolve_step_extension_decision(
     resolved = await resolve_step_extension(
         body.step_extension_token,
         continue_=(body.decision == "continue"),
+        keep_going=bool(body.keep_going),
     )
     if not resolved:
         raise HTTPException(
@@ -402,6 +411,7 @@ async def resolve_step_extension_decision(
         )
 
     status_label = "continuing" if body.decision == "continue" else "stopped"
+    keep_going = bool(body.keep_going and body.decision == "continue")
 
     logger.info(
         "Step-extension %s" % status_label,
@@ -415,4 +425,101 @@ async def resolve_step_extension_decision(
         "status": status_label,
         "execution_id": execution_id,
         "step_extension_token": body.step_extension_token,
+        "keep_going": keep_going,
     }
+
+
+# ---------------------------------------------------------------------------
+# Answer to a question the model asked (ask_user) — UX-03
+# ---------------------------------------------------------------------------
+
+class QuestionAnswerRequest(BaseModel):
+    question_token: str
+    # question text -> the option's label or what the user typed ("Other"); a list for a multi-select question
+    answers: Optional[Dict[str, Any]] = None
+    # a free reply instead of picking: with it `answers` may be left out
+    response: Optional[str] = None
+    # skip: nothing else is needed; the model is told the user chose not to answer
+    dismiss: bool = False
+    # 2026-12-07: the questions the user skipped one by one (their texts); each question is answered or skipped; all skipped = dismiss
+    skipped: Optional[List[str]] = None
+
+
+@router.post(
+    "/executions/{execution_id}/answer",
+    summary="Answer (or skip) a question the model asked in the middle of a run (UX-03)",
+    response_model=dict,
+)
+async def answer_question(
+    execution_id: str,
+    body: QuestionAnswerRequest,
+    auth=Depends(get_current_auth),
+):
+    """
+    Answer the question the run is waiting on (its ``question_required`` stream frame, or ``execution.awaiting_input`` on the app
+    feed, or the ``GET /executions/running`` row of a run with status ``awaiting_input``). Every question needs an answer unless the
+    whole thing is skipped (``dismiss``) or answered with a free ``response``.
+
+    404: the token is unknown, already answered, timed out or cancelled. 403: not your run. 422: the answer does not fit the
+    questions (``detail`` says which one).
+    """
+    from core.execution.question_gate import QuestionError, resolve_question  # noqa: PLC0415
+
+    user_id = auth["user_id"]
+    await _verify_execution_owner(execution_id, user_id)
+    try:
+        resolved = await resolve_question(execution_id, body.question_token, answers=body.answers,
+                                          response=body.response, dismiss=body.dismiss, skipped=body.skipped)
+    except QuestionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    if not resolved:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Question token not found or already resolved. The question may have been answered, timed out or cancelled.",
+        )
+    every_one_skipped = bool(body.skipped) and not body.dismiss and not body.response and not (body.answers or {})
+    return {
+        "status": "dismissed" if (body.dismiss or every_one_skipped) else "answered",
+        "execution_id": execution_id,
+        "question_token": body.question_token,
+    }
+
+
+# ---------------------------------------------------------------------------
+# P-29 (2026-12-07): the answer to a removal card (remove_children)
+# ---------------------------------------------------------------------------
+
+class RemovalAnswerRequest(BaseModel):
+    removal_token: str
+    approve: bool
+    remove_set_up: Optional[List[str]] = None             # exactly what to remove of what the children set up (what stays ticked)
+    keep_chats: Optional[List[str]] = None                # a chat kept, with everything below it
+    delete_attachment_ids: Optional[List[str]] = None     # library files only these chats use, chosen for removal
+
+
+@router.post(
+    "/executions/{execution_id}/removal",
+    summary="Answer a removal card: remove the finished child chats (with the user's choices) or decline (P-29)",
+    response_model=dict,
+)
+async def answer_removal(execution_id: str, body: RemovalAnswerRequest, auth=Depends(get_current_auth)):
+    """
+    The user's answer to the removal card the run is waiting on (``removal_required`` on the chat stream, ``execution.awaiting_removal``
+    on the app feed, or the running list's ``removal_token``). ``approve: false`` declines. On approval the removal runs in the run, with
+    everything checked again; what happened comes in ``removal_resolved`` and the history row.
+
+    404: unknown, answered, timed out or stopped. 403: not your run. 422: an id that is not in the plan.
+    """
+    from core.execution.removal_gate import RemovalError, resolve_removal  # noqa: PLC0415
+
+    user_id = auth["user_id"]
+    await _verify_execution_owner(execution_id, user_id)
+    try:
+        resolved = await resolve_removal(execution_id, body.removal_token, approve=body.approve, remove_set_up=body.remove_set_up,
+                                         keep_chats=body.keep_chats, delete_attachment_ids=body.delete_attachment_ids)
+    except RemovalError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    if not resolved:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail="Removal token not found or already resolved. It may have been answered, timed out or stopped.")
+    return {"status": "removed" if body.approve else "declined", "execution_id": execution_id, "removal_token": body.removal_token}

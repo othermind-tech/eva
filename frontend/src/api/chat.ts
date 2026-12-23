@@ -7,11 +7,14 @@ import type {
 export interface ExtendExecutionRequest {
   decision: 'continue' | 'stop'
   step_extension_token: string
+  /** P-32: with 'continue', carry on past the limit without asking again until this task ends (never stored). Ignored with 'stop'. */
+  keep_going?: boolean
 }
 export interface ExtendExecutionResponse {
   status: 'continuing' | 'stopped'
   execution_id: string
   step_extension_token: string
+  keep_going?: boolean
 }
 
 export const chatApi = {

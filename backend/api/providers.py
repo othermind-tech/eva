@@ -10,6 +10,7 @@
 #   POST /providers/models/refresh                  – invalidate resolver TTL cache
 #   GET  /providers/{provider}/models               – live model listing via resolver (+ TTL cache)
 #   GET  /providers/{provider}/models/{model_id}/capabilities  – per-model capability detail
+#   GET  /providers/{provider}/balance              – remaining account credit (TR-11; see providers/balance.py)
 #
 # IMPORTANT — FastAPI route declaration order:
 #   Fixed paths (/list, /capabilities, /costs, /models/refresh) MUST be declared before
@@ -37,6 +38,7 @@ from core.providers.resolver import resolver
 from core.db.session import AsyncSessionLocal
 from core.db.repository import ExecutionMetricsRepo
 from providers import registry as _registry
+from providers import balance as _balance
 from providers.capability.base import (
     get_provider_env_key,
     is_provider_key_configured,
@@ -780,3 +782,72 @@ async def get_model_capabilities(
         cost_per_output_token=None,
         source="unknown",
     )
+
+
+# ---------------------------------------------------------------------------
+# Account balance (TR-11)
+# ---------------------------------------------------------------------------
+
+class BalanceOut(BaseModel):
+    """The remaining credit on a provider account. See providers/balance.py for what each field means."""
+    provider: str
+    supported: bool                       # False: this provider has no balance API; `reason` says why
+    reason: Optional[str] = None
+    available: Optional[float] = None     # one number in `currency`; None with several currencies or only a percentage
+    currency: Optional[str] = None
+    usable: Optional[bool] = None         # will a call work right now (None = unknown)
+    details: Optional[dict] = None        # provider-specific amounts; currencies are never added together
+    source: str                           # "provider_api" | "none"
+    as_of: Optional[str] = None           # ISO-8601 UTC time the figure was read
+    stale: bool = False                   # True: an older figure, because the provider could not be reached just now
+
+
+@router.get(
+    "/{provider}/balance",
+    response_model=BalanceOut,
+    summary="Remaining account credit for a provider",
+)
+async def get_provider_balance(
+    provider: str,
+    auth=Depends(get_current_auth),
+):
+    """
+    The remaining credit on the provider account, in one shape for every provider.
+
+    - **Kimi, DeepSeek, Ollama Cloud** have a balance API: `supported: true` with the figure.
+    - **OpenAI, Anthropic, local Ollama and every other provider** have none EVA can use:
+      `supported: false` with a plain `reason`. This is a normal answer (HTTP 200), not an error.
+    - Answers are cached for a minute; if the provider cannot be reached the last figure is
+      returned with `stale: true`.
+    - **404** unknown provider. **424** `EVA_KEY_NOT_CONFIGURED` (no key stored) or `EVA_KEY_REJECTED`
+      (the provider refused it); never 401, which the frontend reads as an expired EVA session.
+      **429** `EVA_BALANCE_RATE_LIMITED` (with a `Retry-After` header and `detail.retry_after`, in seconds) and **502** `EVA_BALANCE_UNAVAILABLE`
+      only when there is no earlier figure to fall back on.
+    - The API key is never part of a response.
+    """
+    resolution = resolver.resolve(provider, "")
+    if not resolution.supported:
+        raise HTTPException(status_code=404, detail=f"Provider '{provider}' is not supported by EVA.")
+
+    name = resolution.provider
+    if not _balance.has_balance_api(name):
+        return BalanceOut(**_balance.unsupported_answer(name))
+
+    session_api_key = auth.get("api_key")
+    if not is_provider_key_configured(name, explicit_key=session_api_key):
+        raise HTTPException(
+            status_code=424,
+            detail={
+                "code": "EVA_KEY_NOT_CONFIGURED",
+                "provider": name,
+                "message": f"API key for '{name}' is not configured. Use POST /secrets/{name} to set your API key.",
+            },
+        )
+    try:
+        return BalanceOut(**await _balance.get_balance(name, api_key=session_api_key))
+    except _balance.BalanceError as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        detail = {"code": exc.code, "provider": name, "message": exc.message}
+        if exc.retry_after:      # also in the body: a client that cannot read response headers still gets the wait
+            detail["retry_after"] = exc.retry_after
+        raise HTTPException(status_code=exc.status, detail=detail, headers=headers) from None

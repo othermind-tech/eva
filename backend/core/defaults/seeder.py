@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
 import sys
@@ -31,308 +32,76 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
+# ORG-01 (2026-12-08): every default lives in one pack, backend/defaults/ (core/defaults/pack.py), with a manifest. These names are kept
+# for the code and tests that still read a kind's folder.
+from core.defaults.pack import PACK_DIR as _PACK_DIR  # noqa: E402
 
-# Repo root is two levels up from this file (core/defaults/seeder.py)
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-
-# Default agent YAML definitions
-DEFAULT_AGENTS_DIR = _REPO_ROOT / "default_agents"
-
-# Default skills (shipped with the repo, copied into each user's workspace)
-DEFAULT_SKILLS_DIR = _REPO_ROOT / "skills"
-
-# Default MCP server definitions (M-01)
-DEFAULT_MCPS_DIR = _REPO_ROOT / "default_mcps"
+DEFAULT_AGENTS_DIR = _PACK_DIR / "agents"
+DEFAULT_SKILLS_DIR = _PACK_DIR / "skills"
+DEFAULT_MCPS_DIR = _PACK_DIR / "mcps"
 
 
-# ── Public API ────────────────────────────────────────────────────────────────
+# ── Public API: the sync (core/defaults/sync.py) does the work ─────────────────
 
 async def seed_user_defaults(user_id: str, force: bool = False) -> dict:
     """
-    Seed default agents and skills for *user_id*.
-
-    Safe to call at signup and on re-seed requests.  Returns a summary dict:
-    {
-        "agents_seeded": int,
-        "agents_skipped": int,
-        "skills_seeded": int,
-        "skills_skipped": int,
-        "errors": [str],
-    }
-
-    Args:
-        force: When True, existing default agents are overwritten from the YAML
-               definitions (useful after YAML changes like tool list updates).
-               Skills are never force-overwritten — user edits are preserved.
+    Bring a user's defaults in line with the pack (at signup, and on the manual re-sync endpoints). ``force`` is kept for old callers and
+    has no effect: defaults are read-only now, so a sync always applies the pack (keeping the settings the user chose and the defaults
+    they deleted). Returns the sync's result plus the old counters.
     """
-    result: dict[str, Any] = {
-        "agents_seeded": 0,
-        "agents_skipped": 0,
-        "skills_seeded": 0,
-        "skills_skipped": 0,
-        "mcps_seeded": 0,
-        "mcps_skipped": 0,
-        "mcps_pending_install": [],
-        "errors": [],
-    }
-
-    # ── 1. Seed skills (disk copy, sync) ──────────────────────────────────────
-    _seed_skills(user_id, result)
-
-    # ── 2. Seed agents (DB upsert, async) ─────────────────────────────────────
-    await _seed_agents(user_id, result, force=force)
-
-    # ── 3. Seed default MCP configs (DB insert, async) ────────────────────────
-    await _seed_mcps(user_id, result)
-
-    logger.info(
-        "[DEFAULTS] Seeding complete for user %s: %d agents seeded, "
-        "%d skills seeded, %d errors",
-        user_id,
-        result["agents_seeded"],
-        result["skills_seeded"],
-        len(result["errors"]),
-    )
-    return result
+    from core.defaults.sync import sync_user  # noqa: PLC0415
+    res = await sync_user(user_id)
+    def count(action: str, kind: str) -> int:
+        return sum(1 for x in res.get(action, []) if x.startswith(kind + " "))
+    def skipped(kind: str) -> int:                   # already up to date (or deleted by the user, or theirs by name)
+        from core.defaults.pack import current  # noqa: PLC0415
+        return max(0, len(current().of(kind)) - sum(count(a, kind) for a in ("installed", "updated", "converted", "kept_as_own")))
+    res.update({"agents_seeded": count("installed", "agent") + count("updated", "agent"),
+                "skills_seeded": count("installed", "skill"), "mcps_seeded": count("installed", "mcp"),
+                "agents_skipped": skipped("agent"), "skills_skipped": skipped("skill"), "mcps_skipped": skipped("mcp"),
+                "mcps_pending_install": [
+                    {"name": x.split(" ")[1], "missing": x.split("(needs ", 1)[1].rstrip(")").split(", ")}
+                    for x in res.get("installed", []) if x.startswith("mcp ") and "(needs " in x]})
+    return res
 
 
 async def seed_default_mcps(user_id: str) -> dict:
-    """
-    Seed only the default MCP configs for *user_id* (POST /mcp/seed-defaults).
-
-    Insert-only and name-keyed: a config whose name the user already has is
-    skipped, never overwritten, so user edits (args, enabled flag) survive
-    every re-seed. Seeded rows honour the YAML's `enabled` flag (default
-    False) and never connect to the server -- no npx launch, no tool sync --
-    so seeding is fast and side-effect free; enabling a config later
-    auto-syncs its tools (api/mcp.py::update_mcp_config).
-
-    Returns {"mcps_seeded", "mcps_skipped", "mcps_pending_install", "errors"}.
-    "mcps_pending_install" lists seeded configs whose `requires` executables
-    are not on PATH ([{"name", "missing"}]) -- still seeded (disabled), so the
-    user can install the dependency and enable them.
-    """
-    result: dict[str, Any] = {
-        "mcps_seeded": 0,
-        "mcps_skipped": 0,
-        "mcps_pending_install": [],
-        "errors": [],
-    }
-    await _seed_mcps(user_id, result)
-    return result
+    """The default MCPs only (POST /mcp/seed-defaults): the same sync, for MCPs. Returns the old counters with the sync's result."""
+    from core.defaults.sync import sync_user  # noqa: PLC0415
+    res = await sync_user(user_id, kinds=("mcp",))
+    from core.defaults.pack import current  # noqa: PLC0415
+    done = sum(len(res[a]) for a in ("installed", "updated", "converted", "kept_as_own"))
+    return {"mcps_seeded": len(res["installed"]), "mcps_skipped": max(0, len(current().of("mcp")) - done),
+            "mcps_pending_install": [{"name": x.split(" ")[1], "missing": x.split("(needs ", 1)[1].rstrip(")").split(", ")}
+                                     for x in res["installed"] if "(needs " in x],
+            "errors": res["errors"], **res}
 
 
 async def backfill_new_skills_for_all_users() -> dict:
-    """
-    Re-run skill seeding for every existing user -- adds any skill folders
-    shipped since that user's last seed (e.g. agent-builder/daemon-builder
-    added after the user already signed up), while leaving everything else
-    in their workspace untouched.
-
-    Safe to call on every boot: mirrors config/env_loader.py::load_eva_env()'s
-    own "idempotent, call every startup" migration pattern -- no persisted
-    "have I already backfilled" flag needed, since _seed_skills()'s own
-    per-folder existence check already makes repeated calls a no-op once a
-    skill has been copied once. Given EVA's single-tenant/single-machine
-    scale (typically one user, occasionally a handful), the cost of
-    checking every user on every boot is negligible -- a few filesystem
-    stats per user, no network calls.
-
-    Deliberately scoped to skills only, not default agents: agent
-    re-seeding for existing users is already a separate, human-triggered
-    action (POST /agents/seed-defaults?force=true) precisely because
-    overwriting an agent's config needs an explicit opt-in; skills are
-    always additive-only (never overwritten), so no such gate is needed
-    here.
-    """
-    from sqlalchemy import select
-    from core.db.session import AsyncSessionLocal
-    from core.db.models import User
-
-    summary: dict[str, Any] = {"users_checked": 0, "skills_seeded": 0, "errors": []}
-
-    try:
-        async with AsyncSessionLocal() as db:
-            db_result = await db.execute(select(User.id))
-            user_ids = [row[0] for row in db_result.all()]
-    except Exception as exc:
-        msg = f"Cannot list users for skill backfill: {exc}"
-        logger.warning("[DEFAULTS] %s", msg)
-        summary["errors"].append(msg)
-        return summary
-
-    for user_id in user_ids:
-        summary["users_checked"] += 1
-        per_user: dict[str, Any] = {"skills_seeded": 0, "skills_skipped": 0, "errors": []}
-        try:
-            _seed_skills(user_id, per_user)
-        except Exception as exc:
-            per_user["errors"].append(str(exc))
-        summary["skills_seeded"] += per_user["skills_seeded"]
-        summary["errors"].extend(f"user {user_id}: {e}" for e in per_user["errors"])
-
-    if summary["skills_seeded"]:
-        logger.info(
-            "[DEFAULTS] Skill backfill: seeded %d new skill instance(s) across %d user(s) checked",
-            summary["skills_seeded"], summary["users_checked"],
-        )
-    else:
-        logger.debug(
-            "[DEFAULTS] Skill backfill: nothing new to seed (%d user(s) checked)",
-            summary["users_checked"],
-        )
-    return summary
+    """Kept for old callers: the sync of every user's defaults (on every start), which covers skills, agents and MCPs."""
+    from core.defaults.sync import sync_all_users  # noqa: PLC0415
+    return await sync_all_users()
 
 
 def list_default_agents() -> list[dict]:
-    """
-    Return parsed data for all default agent YAML files.
-    Useful for the management endpoint and tests.
-    """
-    agents = []
-    if not DEFAULT_AGENTS_DIR.exists():
-        return agents
-    for yaml_file in sorted(DEFAULT_AGENTS_DIR.glob("*.yaml")):
-        data = _parse_agent_yaml(yaml_file)
-        if data:
-            agents.append(data)
-    return agents
+    """The parsed definition of every default agent in the pack."""
+    from core.defaults.pack import current  # noqa: PLC0415
+    return [dict(i.data) for i in current().of("agent")]
 
 
 def list_default_mcps() -> list[dict]:
-    """Return parsed data (placeholders unresolved) for all default MCP YAML files."""
-    mcps = []
-    if not DEFAULT_MCPS_DIR.exists():
-        return mcps
-    for yaml_file in sorted(DEFAULT_MCPS_DIR.glob("*.yaml")):
-        data = _parse_agent_yaml(yaml_file)
-        if data:
-            mcps.append(data)
-    return mcps
+    """The parsed definition (placeholders unresolved) of every default MCP in the pack."""
+    from core.defaults.pack import current  # noqa: PLC0415
+    return [dict(i.data) for i in current().of("mcp")]
 
 
 def list_default_skills() -> list[str]:
-    """
-    Return the names of all default skills (directory names under skills/).
-    """
-    if not DEFAULT_SKILLS_DIR.exists():
-        return []
-    return sorted(
-        d.name
-        for d in DEFAULT_SKILLS_DIR.iterdir()
-        if d.is_dir() and (d / "SKILL.md").exists()
-    )
+    """The names of the default skills in the pack."""
+    from core.defaults.pack import current  # noqa: PLC0415
+    return sorted(i.name for i in current().of("skill"))
 
 
-# ── Skills seeding ────────────────────────────────────────────────────────────
-
-def _seed_skills(user_id: str, result: dict) -> None:
-    """Copy default skills to the user's workspace skills directory."""
-    if not DEFAULT_SKILLS_DIR.exists():
-        logger.debug("[DEFAULTS] No default skills directory found at %s", DEFAULT_SKILLS_DIR)
-        return
-
-    try:
-        from utils.workspace import get_user_skills_dir  # noqa: PLC0415
-        user_skills_dir = get_user_skills_dir(user_id)
-        user_skills_dir.mkdir(parents=True, exist_ok=True)
-    except Exception as exc:
-        msg = f"Cannot resolve user skills directory: {exc}"
-        logger.warning("[DEFAULTS] %s", msg)
-        result["errors"].append(msg)
-        return
-
-    for skill_src in sorted(DEFAULT_SKILLS_DIR.iterdir()):
-        if not skill_src.is_dir():
-            continue
-        skill_md = skill_src / "SKILL.md"
-        if not skill_md.exists():
-            continue
-
-        skill_name = skill_src.name
-        skill_dest = user_skills_dir / skill_name
-
-        if skill_dest.exists():
-            result["skills_skipped"] += 1
-            logger.debug("[DEFAULTS] Skill '%s' already exists for user %s — skipping", skill_name, user_id)
-            continue
-
-        try:
-            shutil.copytree(str(skill_src), str(skill_dest))
-            result["skills_seeded"] += 1
-            logger.info("[DEFAULTS] Seeded skill '%s' for user %s", skill_name, user_id)
-        except Exception as exc:
-            msg = f"Failed to copy skill '{skill_name}': {exc}"
-            logger.warning("[DEFAULTS] %s", msg)
-            result["errors"].append(msg)
-
-
-# ── Agent seeding ─────────────────────────────────────────────────────────────
-
-async def _seed_agents(user_id: str, result: dict, force: bool = False) -> None:
-    """Upsert default SubagentConfig rows for the user.
-
-    Args:
-        force: When True, overwrite existing agents from the YAML definitions.
-               When False (default), skip agents that already exist in the DB.
-    """
-    if not DEFAULT_AGENTS_DIR.exists():
-        logger.debug("[DEFAULTS] No default agents directory found at %s", DEFAULT_AGENTS_DIR)
-        return
-
-    try:
-        from core.agents.registry import subagent_registry  # noqa: PLC0415
-    except Exception as exc:
-        msg = f"Cannot import subagent_registry: {exc}"
-        logger.warning("[DEFAULTS] %s", msg)
-        result["errors"].append(msg)
-        return
-
-    for yaml_file in sorted(DEFAULT_AGENTS_DIR.glob("*.yaml")):
-        data = _parse_agent_yaml(yaml_file)
-        if not data:
-            continue
-
-        name = data.get("name", "")
-        if not name:
-            logger.warning("[DEFAULTS] Agent YAML %s has no name — skipping", yaml_file.name)
-            continue
-
-        # Check if this agent already exists for the user
-        try:
-            existing = await subagent_registry.get(user_id, name)
-        except Exception as exc:
-            msg = f"DB lookup failed for agent '{name}': {exc}"
-            logger.warning("[DEFAULTS] %s", msg)
-            result["errors"].append(msg)
-            continue
-
-        if existing is not None and not force:
-            result["agents_skipped"] += 1
-            logger.debug("[DEFAULTS] Agent '%s' already exists for user %s — skipping", name, user_id)
-            continue
-
-        action = "Updated" if existing is not None else "Seeded"
-        try:
-            await subagent_registry.upsert(user_id, {
-                "name":          data.get("name"),
-                "description":   data.get("description", ""),
-                "system_prompt": data.get("system_prompt", ""),
-                "model":         data.get("model") or None,
-                "provider":      data.get("provider") or None,
-                "tools":         data.get("tools") or None,
-                "max_steps":     int(data.get("max_steps", 10)),
-                "is_default":    True,
-            })
-            result["agents_seeded"] += 1
-            logger.info("[DEFAULTS] %s agent '%s' for user %s", action, name, user_id)
-        except Exception as exc:
-            msg = f"Failed to upsert agent '{name}': {exc}"
-            logger.warning("[DEFAULTS] %s", msg)
-            result["errors"].append(msg)
-
-
-# ── MCP seeding ───────────────────────────────────────────────────────────────
+# ── MCP helpers (used by the sync) ────────────────────────────────────────────
 
 _MCP_TRANSPORTS = ("stdio", "http", "sse")
 
@@ -382,73 +151,18 @@ def _validate_mcp_definition(data: dict) -> Optional[str]:
     return None
 
 
-async def _seed_mcps(user_id: str, result: dict) -> None:
-    """Insert default MCPConfig rows the user does not already have (by name)."""
-    if not DEFAULT_MCPS_DIR.exists():
-        logger.debug("[DEFAULTS] No default MCPs directory found at %s", DEFAULT_MCPS_DIR)
-        return
-
-    try:
-        from core.db.session import AsyncSessionLocal  # noqa: PLC0415
-        from core.db.repository import MCPRepo  # noqa: PLC0415
-        async with AsyncSessionLocal() as db:
-            existing_names = {c.name for c in await MCPRepo.list_configs(db, user_id)}
-        placeholders = _mcp_placeholders(user_id)
-    except Exception as exc:
-        msg = f"Cannot prepare MCP seeding: {exc}"
-        logger.warning("[DEFAULTS] %s", msg)
-        result["errors"].append(msg)
-        return
-
-    for yaml_file in sorted(DEFAULT_MCPS_DIR.glob("*.yaml")):
-        data = _parse_agent_yaml(yaml_file)
-        if not data:
-            continue
-
-        problem = _validate_mcp_definition(data)
-        if problem:
-            msg = f"Default MCP {yaml_file.name} is invalid: {problem}"
-            logger.warning("[DEFAULTS] %s", msg)
-            result["errors"].append(msg)
-            continue
-
-        name = data["name"]
-        if name in existing_names:
-            result["mcps_skipped"] += 1
-            logger.debug("[DEFAULTS] MCP '%s' already exists for user %s — skipping", name, user_id)
-            continue
-
-        missing = [exe for exe in (data.get("requires") or []) if shutil.which(exe) is None]
-
-        row: dict[str, Any] = {
-            "name": name,
-            "transport": data["transport"],
-            "enabled": bool(data.get("enabled", False)),
-        }
-        for field in ("command", "args", "env", "cwd", "url", "headers"):
-            if data.get(field) is not None:
-                row[field] = _resolve_placeholders(data[field], placeholders)
-
-        try:
-            async with AsyncSessionLocal() as db:
-                await MCPRepo.create_config(db, user_id, row)
-        except Exception as exc:
-            msg = f"Failed to seed MCP '{name}': {exc}"
-            logger.warning("[DEFAULTS] %s", msg)
-            result["errors"].append(msg)
-            continue
-
-        result["mcps_seeded"] += 1
-        if missing:
-            result["mcps_pending_install"].append({"name": name, "missing": missing})
-        logger.info(
-            "[DEFAULTS] Seeded MCP '%s' for user %s (enabled=%s%s)",
-            name, user_id, row["enabled"],
-            f", missing on PATH: {', '.join(missing)}" if missing else "",
-        )
-
-
 # ── YAML parsing ──────────────────────────────────────────────────────────────
+
+def read_definitions(directory: Path) -> list[tuple[Path, dict]]:
+    """Every readable `*.yaml` definition in a bundled folder, sorted by file name (Q-10: reads files, so callers in
+    async code run it in a worker thread)."""
+    out = []
+    for yaml_file in sorted(directory.glob("*.yaml")):
+        data = _parse_agent_yaml(yaml_file)
+        if data:
+            out.append((yaml_file, data))
+    return out
+
 
 def _parse_agent_yaml(yaml_file: Path) -> Optional[dict]:
     """

@@ -29,6 +29,17 @@ export function extractErrorDetail(e: unknown, fallback: string): string {
   return fallback
 }
 
+// TR-07 — a conversation that was created before the conversation record existed can be read but not
+// continued: POST /chat answers 409 "...created before the conversation record existed...Start a new
+// conversation." The same status also means "a response is already in progress" (which a retry can fix),
+// and the backend gives no error code, so the two are told apart by this phrase only. The backend's own
+// conversion of old conversations removes the case; until it ships, and for anything it cannot convert,
+// this is the fallback.
+export function isLegacyConversationError(e: unknown): boolean {
+  const err = e as APIError | undefined
+  return err?.status === 409 && typeof err.detail === 'string' && /before the conversation record existed/i.test(err.detail)
+}
+
 // Section 106 - PDF text extraction (pypdf) reports a locked file as "PDF is password-protected",
 // inside "PDF extraction failed: ..." on a chat attachment (422 detail) and bare on a
 // knowledge-base ingest job (`error`). Match only that substring, as the backend asks: its exact

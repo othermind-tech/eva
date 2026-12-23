@@ -176,25 +176,29 @@ class TestSeedDefaultMcps(_DbHarnessMixin, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("{", joined, "every placeholder must be resolved before it is stored")
         self.assertIn(cfg.args[cfg.args.index("--browser") + 1], ("msedge", "chrome"))
 
-    async def test_second_seed_is_a_noop_and_preserves_user_edits(self):
+    async def test_second_seed_is_a_noop_and_keeps_the_users_switch(self):
+        # ORG-01 (2026-12-08): a default MCP is read-only except its on/off switch, which a sync never overrides
+        from core.defaults import rules
         from core.defaults.seeder import seed_default_mcps
         from core.db.repository import MCPRepo
 
         await seed_default_mcps(self.USER)
         async with self.Session() as db:
             cfg = (await MCPRepo.list_configs(db, self.USER))[0]
-            await MCPRepo.update_config(db, cfg, {"enabled": True, "args": ["-y", "custom", "--headless"]})
+            await MCPRepo.update_config(db, cfg, {"enabled": True})
+        rules.remember_settings(self.USER, "mcp", "playwright", {"enabled": True})
 
         again = await seed_default_mcps(self.USER)
         self.assertEqual(again["mcps_seeded"], 0)
-        self.assertEqual(again["mcps_skipped"], 1)
-
+        self.assertEqual((again["installed"], again["updated"]), ([], []))
         cfgs = await self._configs(self.USER)
         self.assertEqual(len(cfgs), 1)
         self.assertIs(cfgs[0].enabled, True)
-        self.assertEqual(cfgs[0].args, ["-y", "custom", "--headless"])
+        self.assertIs(cfgs[0].is_default, True)
 
-    async def test_existing_config_with_same_name_is_never_overwritten(self):
+    async def test_a_users_own_config_with_that_name_is_kept_as_their_own(self):
+        # ORG-01: an earlier config of that name that is not the default (here another server) stays the user's, renamed; the
+        # default is installed beside it
         from core.defaults.seeder import seed_default_mcps
         from core.db.repository import MCPRepo
 
@@ -203,11 +207,10 @@ class TestSeedDefaultMcps(_DbHarnessMixin, unittest.IsolatedAsyncioTestCase):
                 "name": "playwright", "transport": "http", "url": "http://example.test/mcp", "enabled": True,
             })
         result = await seed_default_mcps(self.USER)
-        self.assertEqual(result["mcps_seeded"], 0)
-        self.assertEqual(result["mcps_skipped"], 1)
-        cfg = (await self._configs(self.USER))[0]
-        self.assertEqual(cfg.transport, "http")
-        self.assertEqual(cfg.url, "http://example.test/mcp")
+        self.assertEqual(result["kept_as_own"], ["mcp playwright -> playwright-edited"])
+        cfgs = {c.name: c for c in await self._configs(self.USER)}
+        self.assertEqual((cfgs["playwright-edited"].transport, cfgs["playwright-edited"].url), ("http", "http://example.test/mcp"))
+        self.assertEqual((cfgs["playwright"].transport, cfgs["playwright"].is_default, cfgs["playwright"].enabled), ("stdio", True, False))
 
     async def test_seeding_is_per_user(self):
         from core.defaults.seeder import seed_default_mcps
@@ -240,34 +243,39 @@ class TestSeedDefaultMcps(_DbHarnessMixin, unittest.IsolatedAsyncioTestCase):
         connect.assert_not_called()
 
     async def test_invalid_definitions_are_reported_and_skipped(self):
-        from core.defaults import seeder
+        import json
+        from core.defaults import pack, seeder
+        L = chr(10)
         cases = {
-            "no_name.yaml": "transport: stdio\ncommand: npx\n",
-            "bad_transport.yaml": "name: a\ntransport: carrier-pigeon\n",
-            "stdio_no_command.yaml": "name: b\ntransport: stdio\n",
-            "http_no_url.yaml": "name: c\ntransport: http\n",
-            "reserved_delimiter.yaml": "name: has__delimiter\ntransport: stdio\ncommand: npx\n",
+            "no-name": "transport: stdio" + L + "command: npx" + L,
+            "bad-transport": "name: bad-transport" + L + "transport: carrier-pigeon" + L,
+            "stdio-no-command": "name: stdio-no-command" + L + "transport: stdio" + L,
+            "http-no-url": "name: http-no-url" + L + "transport: http" + L,
+            "has__delimiter": "name: has__delimiter" + L + "transport: stdio" + L + "command: npx" + L,
         }
         with tempfile.TemporaryDirectory() as tmp:
-            for fname, body in cases.items():
-                (Path(tmp) / fname).write_text(body, encoding="utf-8")
-            with patch.object(seeder, "DEFAULT_MCPS_DIR", Path(tmp)):
+            (Path(tmp) / "mcps").mkdir()
+            for name, body in cases.items():
+                (Path(tmp) / "mcps" / f"{name}.yaml").write_text(body, encoding="utf-8")
+            (Path(tmp) / "manifest.json").write_text(json.dumps({"items": [
+                {"kind": "mcp", "name": n, "path": f"mcps/{n}.yaml"} for n in cases]}), encoding="utf-8")
+            with patch.object(pack, "current", return_value=pack.load(Path(tmp))):
                 result = await seeder.seed_default_mcps(self.USER)
         self.assertEqual(result["mcps_seeded"], 0)
         self.assertEqual(len(result["errors"]), len(cases))
         self.assertEqual(await self._configs(self.USER), [])
 
-    async def test_missing_directory_is_a_silent_noop(self):
-        from core.defaults import seeder
-        with patch.object(seeder, "DEFAULT_MCPS_DIR", Path("Z:/definitely/not/here")):
+    async def test_a_missing_pack_is_reported_and_installs_nothing(self):
+        from core.defaults import pack, seeder
+        with patch.object(pack, "current", return_value=pack.load(Path("Z:/definitely/not/here"))):
             result = await seeder.seed_default_mcps(self.USER)
         self.assertEqual(result["mcps_seeded"], 0)
-        self.assertEqual(result["errors"], [])
+        self.assertTrue(any("manifest" in e for e in result["errors"]))
+        self.assertEqual(await self._configs(self.USER), [])
 
     async def test_seed_user_defaults_also_seeds_mcps(self):
-        from core.defaults import seeder
-        with patch.object(seeder, "_seed_skills"), \
-             patch.object(seeder, "_seed_agents", new_callable=AsyncMock):
+        from core.defaults import seeder, sync
+        with patch.object(sync, "_sync_skills"), patch.object(sync, "_sync_agents", new_callable=AsyncMock):
             result = await seeder.seed_user_defaults(self.USER)
         self.assertEqual(result["mcps_seeded"], 1)
         self.assertEqual([c.name for c in await self._configs(self.USER)], ["playwright"])

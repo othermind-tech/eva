@@ -29,12 +29,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel, Field
 
 from core.tools.base import ToolBase, ToolAuthority, ToolResult
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,9 @@ class TriggerDaemonTool(ToolBase):
     returns immediately) or synchronously with a timeout (wait=True, blocks
     until the daemon finishes or the timeout elapses).
     """
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("external",)
+    effect_line = "Triggered the daemon {daemon_name}"
 
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         parsed          = TriggerDaemonArgs(**args)
@@ -149,44 +152,32 @@ class TriggerDaemonTool(ToolBase):
             )
 
         # ------------------------------------------------------------------
-        # 4. Pre-generate execution_id and mark daemon as running
+        # 4. Start it. One run of a daemon at a time (core/daemons/run_queue.py).
         # ------------------------------------------------------------------
-        execution_id = str(uuid.uuid4())
-        try:
-            await daemon_registry.set_lifecycle_status(
-                user_id, daemon_name, "running", execution_id=execution_id
-            )
-        except Exception as exc:
-            logger.warning("trigger_daemon: could not update lifecycle status: %s", exc)
+        from core.daemons.run_queue import AGENT, BUSY, FULL, STARTED, run_queue
+
+        submitted = await run_queue.submit(daemon, AGENT, override_trigger=override_trigger, queue=not wait)
+        execution_id = submitted.execution_id
+        if submitted.state in (BUSY, FULL):
+            why = ("is already running, and its result cannot be waited for. Try again after it ends, or use wait=false to "
+                   "queue a run." if submitted.state == BUSY else "is running and its line of waiting runs is full. Try again later.")
+            return ToolResult(result={"triggered": False, "daemon_name": daemon_name, "error": f"Daemon '{daemon_name}' {why}"})
+        if submitted.state != STARTED:
+            return ToolResult(result={
+                "triggered":    True,
+                "queued":       True,
+                "daemon_name":  daemon_name,
+                "execution_id": execution_id,
+                "note": (
+                    f"Daemon '{daemon_name}' is running; this run starts when it ends. To find out how it went, "
+                    "call get_daemon_config later."
+                ),
+            })
 
         # ------------------------------------------------------------------
-        # 5a. wait=False — fire-and-forget background task
+        # 5a. wait=False — fire-and-forget
         # ------------------------------------------------------------------
-        from core.daemons.runner import run_daemon as _run_daemon_core
-
         if not wait:
-            async def _run_and_record() -> None:
-                result    = await _run_daemon_core(
-                    daemon=daemon,
-                    execution_id=execution_id,
-                    override_trigger=override_trigger,
-                )
-                success   = result.get("success", False)
-                error_msg = result.get("error", "")
-                try:
-                    if success:
-                        await daemon_registry.record_success(
-                            user_id=daemon.user_id, name=daemon.name
-                        )
-                    else:
-                        await daemon_registry.record_failure(
-                            user_id=daemon.user_id, name=daemon.name, error=error_msg
-                        )
-                except Exception as exc:
-                    logger.error("trigger_daemon: lifecycle update failed: %s", exc)
-
-            asyncio.create_task(_run_and_record(), name=f"trigger-daemon-{daemon_name}")
-
             logger.info(
                 "trigger_daemon: triggered (wait=False)",
                 extra={"daemon_name": daemon_name, "caller": caller, "execution_id": execution_id},
@@ -204,34 +195,19 @@ class TriggerDaemonTool(ToolBase):
             })
 
         # ------------------------------------------------------------------
-        # 5b. wait=True — run synchronously with timeout
+        # 5b. wait=True — wait for the result, with a timeout
         # ------------------------------------------------------------------
         try:
-            result = await asyncio.wait_for(
-                _run_daemon_core(
-                    daemon=daemon,
-                    execution_id=execution_id,
-                    override_trigger=override_trigger,
-                ),
-                timeout=float(timeout_seconds),
-            )
+            # shield: giving up on waiting must not cancel the run (it did, while saying it was still running)
+            result = await asyncio.wait_for(asyncio.shield(submitted.task), timeout=float(timeout_seconds))
         except asyncio.TimeoutError:
-            # Daemon is still running in the background — record as a soft failure.
-            try:
-                await daemon_registry.record_failure(
-                    user_id=user_id,
-                    name=daemon_name,
-                    error=f"trigger_daemon (wait=True) timed out after {timeout_seconds}s",
-                )
-            except Exception:
-                pass
             return ToolResult(result={
                 "daemon_name":  daemon_name,
                 "execution_id": execution_id,
                 "success":      False,
                 "error": (
                     f"Daemon '{daemon_name}' did not finish within "
-                    f"{timeout_seconds}s. It may still be running. Call get_daemon_config to "
+                    f"{timeout_seconds}s. It is still running. Call get_daemon_config to "
                     f"check on it, or call schedule_wakeup with watch_execution_id='{execution_id}' "
                     "to be resumed when it finishes."
                 ),
@@ -239,16 +215,6 @@ class TriggerDaemonTool(ToolBase):
 
         success   = result.get("success", False)
         error_msg = result.get("error", "")
-        try:
-            if success:
-                await daemon_registry.record_success(user_id=daemon.user_id, name=daemon.name)
-            else:
-                await daemon_registry.record_failure(
-                    user_id=daemon.user_id, name=daemon.name, error=error_msg
-                )
-        except Exception as exc:
-            logger.error("trigger_daemon: lifecycle update failed: %s", exc)
-
         logger.info(
             "trigger_daemon: completed (wait=True)",
             extra={

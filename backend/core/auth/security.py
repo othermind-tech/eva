@@ -1,3 +1,4 @@
+import logging
 import secrets
 from logging import getLogger
 from passlib.context import CryptContext
@@ -13,6 +14,19 @@ from config.settings import (
 )
 
 logger = getLogger(__name__)
+
+class _DropPasslibBcryptVersionNoise(logging.Filter):
+    """
+    passlib 1.7.4 reads `bcrypt.__about__.__version__`, which bcrypt 4.1 and later no longer have. It traps the error and logs it
+    as a warning with a traceback on the first hash (seen on every sign-up in the installed app, 2026-12-14). Hashing is not
+    affected. Only that one message is dropped: any other passlib warning still gets through, and no dependency pin changes.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "error reading bcrypt version" not in record.getMessage()
+
+
+logging.getLogger("passlib.handlers.bcrypt").addFilter(_DropPasslibBcryptVersionNoise())
 
 pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
 

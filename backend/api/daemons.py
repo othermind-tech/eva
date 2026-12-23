@@ -26,10 +26,11 @@ from pydantic import BaseModel, Field
 
 from api.auth import get_current_auth
 from api._provider_validation import validate_provider_override
+from core.daemons import schedule as _schedule
 from core.daemons.registry import daemon_registry
+from core.daemons.scripts import check_script_mode
 from core.db.session import AsyncSessionLocal
 from core.db.repository import ProjectRepo, ExecutionMetricsRepo
-from core.memory.conversation_journal import ConversationJournal
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class CancelDaemonExecutionResponse(BaseModel):
     daemon_name: str
     execution_id: str
     note: str
+    queued_dropped: int = 0              # waiting runs that were dropped with it
 
 
 class DeleteDaemonWebhookResponse(BaseModel):
@@ -175,6 +177,22 @@ class DaemonConfigRequest(BaseModel):
             "None = manual trigger only (no automatic scheduling)."
         ),
     )
+    schedule_cron: Optional[str] = Field(
+        default=None,
+        description=(
+            "Clock schedule: a 5-field cron line (minute hour day-of-month month day-of-week), e.g. '30 8 * * 1-5' = weekdays at "
+            "08:30. A daemon has either run_interval_seconds or schedule_cron, not both. Not more often than once an hour (the "
+            "agent tool may go lower). When both a day of the month and a day of the week are given, either one matches (as in "
+            "Debian's cron). Like every field of this request it is replaced on each save: null clears the schedule."
+        ),
+    )
+    schedule_timezone: Optional[str] = Field(
+        default=None,
+        description=(
+            "IANA time zone the schedule is read in (e.g. 'Europe/London'), saved with the daemon. Omitted: the daemon's current "
+            "one, else the profile's user_timezone, else the computer's zone, else UTC."
+        ),
+    )
     enabled: bool = Field(
         default=True,
         description="Whether the scheduler should automatically fire this daemon.",
@@ -209,6 +227,19 @@ class DaemonConfigRequest(BaseModel):
             "null / [] = not event-driven (scheduled/manual trigger only)."
         ),
     )
+    execution_mode: Literal["agent", "script"] = Field(
+        default="agent",
+        description=(
+            "'agent' (default): every run asks a model what to do. 'script': every run executes the saved script named in "
+            "script_name and makes no model call (no provider or key needed; system_prompt, trigger_message, tools, model, "
+            "provider and max_steps are not used). Like every field of this request, it is replaced on each save: send it "
+            "again when you update a script daemon."
+        ),
+    )
+    script_name: Optional[str] = Field(
+        default=None,
+        description="Script mode only: the name of a saved script (GET /daemon-scripts), e.g. 'disk_report.py'.",
+    )
 
 
 class DaemonConfigResponse(BaseModel):
@@ -239,6 +270,15 @@ class DaemonConfigResponse(BaseModel):
     last_failure_at:      Optional[datetime]
     project_id:           Optional[str] = None
     event_subscriptions:  Optional[List[str]] = None
+    execution_mode:       str = "agent"
+    script_name:          Optional[str] = None
+    queued_runs:          int = 0     # runs waiting behind the one that is going (one run of a daemon at a time)
+    # Clock schedule (P-17)
+    schedule_cron:        Optional[str] = None
+    schedule_timezone:    Optional[str] = None
+    schedule_text:        Optional[str] = None    # the schedule in words, e.g. "At 08:30 on Monday through Friday (Europe/London)"
+    last_run_late_seconds: Optional[int] = None   # the last run was a catch-up for a time missed while EVA was closed: how late
+    recent_skips:         Optional[List[dict]] = None   # scheduled turns that did not run: [{at, slot, reason}], newest last
 
 
 class DaemonStatusResponse(BaseModel):
@@ -253,6 +293,27 @@ class DaemonStatusResponse(BaseModel):
     last_run_at:          Optional[datetime]
     next_run_at:          Optional[datetime]
     enabled:              bool
+    queued_runs:          int = 0             # runs waiting behind the one that is going
+
+
+class DaemonTriggerRequest(BaseModel):
+    """Optional body of POST /daemons/{name}/trigger."""
+    context_message: Optional[str] = Field(
+        default=None, max_length=4000,
+        description=(
+            "Extra context for this one run (what the user types in the monitor's 'Add context for this trigger' box). It is added to the "
+            "daemon's configured task for this run only; it is not saved. A script daemon makes no model call and refuses it (422)."
+        ),
+    )
+
+
+    queue_if_running: bool = Field(
+        default=False,
+        description=(
+            "A daemon runs once at a time. While a run is going, a trigger without this is refused (409, "
+            "code daemon_already_running); with it, one manual run waits and starts when that one ends."
+        ),
+    )
 
 
 class DaemonTriggerResponse(BaseModel):
@@ -260,6 +321,8 @@ class DaemonTriggerResponse(BaseModel):
     daemon_name:  str
     execution_id: Optional[str] = None
     note:         Optional[str] = None
+    context_used: bool = False          # True when a context_message was given and went into this run
+    queued:       bool = False          # True when it waits behind a run that is going (execution_id is known; status is 404 until it starts)
 
 
 class DaemonCloneRequest(BaseModel):
@@ -289,8 +352,15 @@ def _strip_kind_if_system(data: dict, existing: Any) -> None:
         data.pop("kind", None)
 
 
+def _queued_runs(row: Any) -> int:
+    from core.daemons.run_queue import run_queue  # noqa: PLC0415
+    return run_queue.waiting_count(row)
+
+
 def _to_response(row: Any) -> DaemonConfigResponse:
+    from core.daemons.run_queue import run_queue  # noqa: PLC0415
     return DaemonConfigResponse(
+        queued_runs=run_queue.waiting_count(row),
         id=row.id,
         name=row.name,
         kind=getattr(row, "kind", "standard"),
@@ -302,6 +372,11 @@ def _to_response(row: Any) -> DaemonConfigResponse:
         tools=row.tools,
         max_steps=row.max_steps,
         run_interval_seconds=row.run_interval_seconds,
+        schedule_cron=getattr(row, "schedule_cron", None),
+        schedule_timezone=getattr(row, "schedule_timezone", None),
+        schedule_text=_schedule.explain(row.schedule_cron, getattr(row, "schedule_timezone", None)) if getattr(row, "schedule_cron", None) else None,
+        last_run_late_seconds=getattr(row, "last_run_late_seconds", None),
+        recent_skips=getattr(row, "recent_skips", None),
         enabled=row.enabled,
         last_run_at=row.last_run_at,
         next_run_at=row.next_run_at,
@@ -318,12 +393,74 @@ def _to_response(row: Any) -> DaemonConfigResponse:
         last_failure_at      = getattr(row, "last_failure_at",      None),
         project_id           = getattr(row, "project_id",           None),
         event_subscriptions  = getattr(row, "event_subscriptions",  None),
+        execution_mode       = getattr(row, "execution_mode",       "agent") or "agent",
+        script_name          = getattr(row, "script_name",          None),
     )
 
 
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+def _profile_timezone(user_id: str) -> Optional[str]:
+    from config.settings import get_user_session  # noqa: PLC0415
+    return ((get_user_session(user_id) or {}).get("user_timezone") or "").strip() or None
+
+
+def _resolve_schedule(data: dict, existing: Any, user_id: str) -> None:
+    """
+    Check the schedule of a save (the API's rules: 5 fields, a known zone, never-ending lines refused, not more often than once an
+    hour) and write the normalised line and the zone into ``data``. 422 with the reason when it cannot be saved.
+    """
+    import config.settings as _s  # noqa: PLC0415
+    cron = data.get("schedule_cron")
+    if not cron:
+        data["schedule_cron"], data["schedule_timezone"] = None, None
+        return
+    if data.get("run_interval_seconds"):
+        raise HTTPException(status_code=422, detail="A daemon has either an interval (run_interval_seconds) or a schedule (schedule_cron), not both.")
+    zone = (data.get("schedule_timezone") or getattr(existing, "schedule_timezone", None)
+            or _schedule.default_timezone(_profile_timezone(user_id)))
+    try:
+        data["schedule_cron"], data["schedule_timezone"] = _schedule.check(
+            cron, zone, min_gap_seconds=_s.DAEMON_SCHEDULE_MIN_GAP_SECONDS)
+    except _schedule.ScheduleError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class SchedulePreviewRequest(BaseModel):
+    schedule_cron: str = Field(description="A 5-field cron line, e.g. '30 8 * * 1-5'.")
+    schedule_timezone: Optional[str] = Field(default=None, description="IANA zone; omitted = the profile's user_timezone, else the computer's zone, else UTC.")
+    count: int = Field(default=3, ge=1, le=10, description="How many coming run times to return.")
+
+
+class SchedulePreviewResponse(BaseModel):
+    valid: bool
+    error: Optional[str] = None                 # why it cannot be saved, in words, when valid is false
+    schedule_cron: Optional[str] = None         # the line as it will be saved
+    schedule_timezone: Optional[str] = None
+    text: Optional[str] = None                  # the schedule in words
+    next_runs: List[datetime] = Field(default_factory=list)     # the coming run times (UTC), before the daemon's small start delay
+    min_gap_seconds: int                        # the least time between runs the API accepts
+
+
+@router.post("/daemons/schedule/preview", response_model=SchedulePreviewResponse)
+async def preview_schedule(body: SchedulePreviewRequest, auth=Depends(get_current_auth)):
+    """
+    Check a schedule and show its next run times before it is saved (the screen calls this as the user types). Always 200: a line
+    that cannot be saved comes back with ``valid: false`` and the reason, so the form can show it in place.
+    """
+    import config.settings as _s  # noqa: PLC0415
+    zone = body.schedule_timezone or _schedule.default_timezone(_profile_timezone(auth["user_id"]))
+    try:
+        line, zone = _schedule.check(body.schedule_cron, zone, min_gap_seconds=_s.DAEMON_SCHEDULE_MIN_GAP_SECONDS)
+    except _schedule.ScheduleError as exc:
+        return SchedulePreviewResponse(valid=False, error=str(exc), min_gap_seconds=_s.DAEMON_SCHEDULE_MIN_GAP_SECONDS)
+    now = datetime.now(timezone.utc)
+    return SchedulePreviewResponse(
+        valid=True, schedule_cron=line, schedule_timezone=zone, text=_schedule.explain(line, zone),
+        next_runs=_schedule.next_times(line, zone, now, body.count), min_gap_seconds=_s.DAEMON_SCHEDULE_MIN_GAP_SECONDS)
+
 
 @router.get("/daemons", response_model=List[DaemonConfigResponse])
 async def list_daemons(
@@ -353,6 +490,9 @@ async def upsert_daemon(body: DaemonConfigRequest, auth=Depends(get_current_auth
         _eff_project = getattr(_existing, "project_id", None) if _existing else None
         if _eff_project:
             await _check_enable_allowed(_eff_project, user_id)
+    _script_problem = await check_script_mode(user_id, body.execution_mode, body.script_name)
+    if _script_problem:
+        raise HTTPException(status_code=422, detail=_script_problem)
     _provider = validate_provider_override(
         body.provider, body.model,
         existing_provider=getattr(_existing, "provider", None),
@@ -360,19 +500,11 @@ async def upsert_daemon(body: DaemonConfigRequest, auth=Depends(get_current_auth
     data = body.model_dump()
     data["provider"] = _provider
     _strip_kind_if_system(data, _existing)
+    _resolve_schedule(data, _existing, user_id)
     try:
         row = await daemon_registry.upsert(user_id, data)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
-    # Write / refresh daemon meta.json in the journal folder (idempotent).
-    # row.id is the stable UUID used as the journal folder name.
-    ConversationJournal.write_daemon_meta(user_id, row.id, {
-        "daemon_id":   row.id,
-        "daemon_name": row.name,
-        "description": row.description,
-        "model":       row.model,
-        "provider":    row.provider,
-    })
     return _to_response(row)
 
 
@@ -406,6 +538,9 @@ async def update_daemon(
         _eff_project = body.project_id or getattr(existing, "project_id", None)
         if _eff_project:
             await _check_enable_allowed(_eff_project, user_id)
+    _script_problem = await check_script_mode(user_id, body.execution_mode, body.script_name)
+    if _script_problem:
+        raise HTTPException(status_code=422, detail=_script_problem)
     _provider = validate_provider_override(
         body.provider, body.model,
         existing_provider=getattr(existing, "provider", None),
@@ -414,14 +549,11 @@ async def update_daemon(
     data["provider"] = _provider
     data["name"] = name   # ensure name stays consistent with the path param
     _strip_kind_if_system(data, existing)
-    row = await daemon_registry.upsert(user_id, data)
-    ConversationJournal.write_daemon_meta(user_id, row.id, {
-        "daemon_id":   row.id,
-        "daemon_name": row.name,
-        "description": row.description,
-        "model":       row.model,
-        "provider":    row.provider,
-    })
+    _resolve_schedule(data, existing, user_id)
+    try:
+        row = await daemon_registry.upsert(user_id, data)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     return _to_response(row)
 
 
@@ -494,21 +626,17 @@ async def clone_daemon(name: str, body: DaemonCloneRequest, auth=Depends(get_cur
         "tools":                source.tools,
         "max_steps":            source.max_steps,
         "run_interval_seconds": source.run_interval_seconds,
+        "schedule_cron":        getattr(source, "schedule_cron", None),
+        "schedule_timezone":    getattr(source, "schedule_timezone", None),
         "enabled":              False,           # clone starts disabled — enable when ready
         "retry_on_failure":     source.retry_on_failure,
         "max_retries":          source.max_retries,
         "retry_delay_seconds":  source.retry_delay_seconds,
         "project_id":           target_project_id,
+        "execution_mode":       getattr(source, "execution_mode", "agent") or "agent",
+        "script_name":          getattr(source, "script_name", None),
     })
 
-    # Write journal meta for the new daemon (mirrors the upsert endpoint behaviour)
-    ConversationJournal.write_daemon_meta(user_id, row.id, {
-        "daemon_id":   row.id,
-        "daemon_name": row.name,
-        "description": row.description,
-        "model":       row.model,
-        "provider":    row.provider,
-    })
 
     logger.info(
         "Daemon cloned",
@@ -518,9 +646,13 @@ async def clone_daemon(name: str, body: DaemonCloneRequest, auth=Depends(get_cur
 
 
 @router.post("/daemons/{name}/trigger", response_model=DaemonTriggerResponse)
-async def trigger_daemon(name: str, auth=Depends(get_current_auth)):
+async def trigger_daemon(name: str, body: Optional[DaemonTriggerRequest] = None, auth=Depends(get_current_auth)):
     """
     Manually trigger an immediate daemon run.
+
+    An optional body ``{"context_message": "..."}`` adds context to this one run (appended to the daemon's configured task, not saved).
+    A script daemon (``execution_mode == "script"``) runs a saved script with no model call, so context has nowhere to go: it is refused
+    with 422 instead of being silently ignored. A blank context counts as none.
 
     Returns the execution_id immediately so the caller can poll
     ``GET /executions/{execution_id}/status`` for the run outcome.
@@ -568,30 +700,43 @@ async def trigger_daemon(name: str, auth=Depends(get_current_auth)):
                 ),
             )
 
-    execution_id = str(uuid.uuid4())
-    await daemon_registry.set_lifecycle_status(user_id, name, "running", execution_id=execution_id)
+    # Context for this run (the monitor's "Add context for this trigger" box). Checked before anything is started.
+    context = ((body.context_message if body is not None else None) or "").strip()
+    override_trigger: Optional[str] = None
+    if context:
+        if getattr(daemon, "execution_mode", "agent") == "script":
+            raise HTTPException(
+                status_code=422,
+                detail=(f"Daemon '{name}' runs a saved script and makes no model call, so it cannot take extra context. "
+                        "Trigger it without context, or change the script."),
+            )
+        from core.daemons.runner import _DEFAULT_TRIGGER  # noqa: PLC0415
+        override_trigger = (f"{daemon.trigger_message or _DEFAULT_TRIGGER}\n\n"
+                            f"Additional context for this run, from the user:\n{context}")
 
-    from core.daemons.runner import run_daemon
+    # One run at a time (core/daemons/run_queue.py). While one is going the caller is told, and asks the user before queueing.
+    from core.daemons.run_queue import MANUAL, STARTED, run_queue  # noqa: PLC0415
 
-    async def _run_and_update() -> None:
-        result = await run_daemon(daemon=daemon, execution_id=execution_id)
-        success = result.get("success", False)
-        error_msg = result.get("error", "")
-        try:
-            if success:
-                await daemon_registry.record_success(user_id=daemon.user_id, name=daemon.name)
-            else:
-                await daemon_registry.record_failure(user_id=daemon.user_id, name=daemon.name, error=error_msg)
-        except Exception as exc:
-            logger.error("trigger_daemon: lifecycle update failed: %s", exc)
-
-    asyncio.create_task(_run_and_update(), name=f"daemon-trigger-{name}")
+    queue = bool(body is not None and body.queue_if_running)
+    going = run_queue.running_id(daemon)
+    if going is not None and not queue:
+        raise HTTPException(status_code=409, detail={
+            "code": "daemon_already_running",
+            "message": f"Daemon '{name}' is already running.",
+            "execution_id": going,
+            "queued": run_queue.has_manual_waiting(daemon),        # a manual run is already waiting
+        })
+    submitted = await run_queue.submit(daemon, MANUAL, override_trigger=override_trigger)
+    started = submitted.state == STARTED
 
     return DaemonTriggerResponse(
         triggered=True,
         daemon_name=name,
-        execution_id=execution_id,
-        note="Daemon run started. Poll GET /executions/{execution_id}/status for outcome.",
+        execution_id=submitted.execution_id,
+        note=("Daemon run started. Poll GET /executions/{execution_id}/status for outcome." if started else
+              "The daemon is running. This run starts when it ends."),
+        context_used=override_trigger is not None,
+        queued=not started,
     )
 
 
@@ -609,6 +754,7 @@ async def get_daemon_status(name: str, auth=Depends(get_current_auth)):
     if row is None:
         raise HTTPException(status_code=404, detail=f"Daemon '{name}' not found.")
     return DaemonStatusResponse(
+        queued_runs          = _queued_runs(row),
         name                 = row.name,
         lifecycle_status     = getattr(row, "lifecycle_status",     "idle"),
         current_execution_id = getattr(row, "current_execution_id", None),
@@ -683,6 +829,9 @@ async def resume_daemon(name: str, auth=Depends(get_current_auth)):
         # inside the registry's upsert logic.
         **({"run_interval_seconds": row.run_interval_seconds}
            if row.run_interval_seconds else {}),
+        # a clock schedule counts from now too: the next clock time, not a run for what was missed while paused
+        **({"schedule_cron": row.schedule_cron, "schedule_timezone": row.schedule_timezone}
+           if getattr(row, "schedule_cron", None) else {}),
     })
     await daemon_registry.set_lifecycle_status(user_id, name, "idle")
     logger.info("Daemon resumed", extra={"user_id": user_id, "daemon_name": name})
@@ -783,6 +932,73 @@ async def list_daemon_executions(
     ]
 
 
+class DaemonRunDetail(BaseModel):
+    """One run of a daemon with what it did: the run's row (as in the history list) plus the steps read from its record."""
+    daemon_name:        str
+    execution_id:       str
+    status:             str
+    termination_reason: Optional[str] = None
+    error_message:      Optional[str] = None
+    duration_ms:        Optional[int] = None
+    created_at:         Optional[str] = None
+    completed_at:       Optional[str] = None
+    model_used:         Optional[str] = None
+    provider_used:      Optional[str] = None
+    prompt_tokens:      Optional[int] = None
+    completion_tokens:  Optional[int] = None
+    execution_mode:     str = "agent"
+    # False when the run's record is gone (older runs are pruned) or was never written; `steps` is then empty
+    record_available:   bool = True
+    steps:              List[dict] = []
+    truncated:          bool = False           # the answer was cut: it holds the first steps only
+    records_total:      int = 0
+
+
+@router.get("/daemons/{name}/runs/last", response_model=DaemonRunDetail)
+async def get_last_daemon_run(
+    name: str,
+    outcome: Literal["any", "completed", "failed", "cancelled"] = "any",
+    auth=Depends(get_current_auth),
+):
+    """
+    What the daemon's most recent run did (``outcome=any``), or its most recent run that ended ``completed``, ``failed`` or
+    ``cancelled``: the run's row plus its steps (trigger, model calls, tool calls and results, approvals, errors, and for a
+    script daemon the script's exit code and what it printed), read from the run's record.
+
+    One run per call, bounded: every text is clipped, the whole answer is capped (``truncated`` says so), a tool result that touched
+    a protected file is left out and managed credentials are masked. A daemon can run every minute, so only the newest 50 runs have
+    a row: ``outcome=failed`` finds a failure among those 50 even after later runs succeeded, but once 50 more runs have happened
+    the run is no longer found here (a failed run's record stays on disk for 30 days, but the row that points to it does not).
+    404 when the daemon has no run of that outcome among its last 50.
+    """
+    user_id = auth["user_id"]
+    daemon = await daemon_registry.get(user_id, name)
+    if daemon is None:
+        raise HTTPException(status_code=404, detail=f"Daemon '{name}' not found.")
+    async with AsyncSessionLocal() as db:
+        rows = await ExecutionMetricsRepo.list_for_daemon(db, user_id, name, limit=50)
+    row = next((r for r in rows if outcome == "any" or r.status == outcome), None)
+    if row is None:
+        what = "run" if outcome == "any" else f"{outcome} run"
+        raise HTTPException(status_code=404, detail=f"Daemon '{name}' has no {what} on record.")
+
+    from config.settings import get_user_session
+    from core.record import daemon_run
+    patterns = (get_user_session(user_id) or {}).get("protected_paths") or []
+    detail = await asyncio.to_thread(daemon_run.describe, user_id, daemon.id, row.execution_id, patterns)
+    return DaemonRunDetail(
+        daemon_name=name, execution_id=row.execution_id, status=row.status or "unknown",
+        termination_reason=getattr(row, "termination_reason", None), error_message=getattr(row, "error_message", None),
+        duration_ms=row.duration_ms,
+        created_at=row.created_at.isoformat() if row.created_at else None,
+        completed_at=row.completed_at.isoformat() if row.completed_at else None,
+        model_used=getattr(row, "model_used", None), provider_used=getattr(row, "provider_used", None),
+        prompt_tokens=getattr(row, "prompt_tokens", None), completion_tokens=getattr(row, "completion_tokens", None),
+        execution_mode=getattr(daemon, "execution_mode", "agent") or "agent",
+        **detail,
+    )
+
+
 # ---------------------------------------------------------------------------
 # B-063: POST /daemons/{name}/cancel — cancel a currently-running daemon run
 # ---------------------------------------------------------------------------
@@ -805,6 +1021,10 @@ async def cancel_daemon_execution(name: str, auth=Depends(get_current_auth)):
     row = await daemon_registry.get(user_id, name)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Daemon '{name}' not found.")
+
+    # Stop means stop: what is waiting is dropped too, or the next run would start right after.
+    from core.daemons.run_queue import run_queue  # noqa: PLC0415
+    dropped = run_queue.clear(row)
 
     lifecycle = getattr(row, "lifecycle_status", "idle")
     execution_id = getattr(row, "current_execution_id", None)
@@ -856,6 +1076,7 @@ async def cancel_daemon_execution(name: str, auth=Depends(get_current_auth)):
         "cancelled":    cancelled,
         "daemon_name":  name,
         "execution_id": execution_id,
+        "queued_dropped": dropped,
         "note": (
             "Cancellation signal sent. "
             "Poll GET /executions/{execution_id}/status for confirmation."

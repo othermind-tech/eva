@@ -5,7 +5,7 @@ from core.types import (
     StreamChunk, TextChunk, UsageChunk,
     ReasoningChunk, ErrorChunk, StepProgressChunk,
     ToolCallChunk, ToolResultChunk, StatusChunk,
-    ProviderFallbackChunk,
+    ProviderFallbackChunk, TasksChunk,
 )
 
 
@@ -55,6 +55,9 @@ class BufferedStream:
                 # captures them and the SSE endpoint can replay them as
                 # `event: step_progress` frames.
                 elif isinstance(chunk, StepProgressChunk):
+                    yield chunk
+                # T-04: the live checklist of the run (the plan's steps), forwarded the same way.
+                elif isinstance(chunk, TasksChunk):
                     yield chunk
                 # Tool calls and their results must also reach the shadow buffer
                 # so that the trace endpoint can surface them even after the

@@ -9,11 +9,13 @@ import { fmtDuration } from './projectFormat'
 // Module-level: declared inside ExecutionFooter it was a new component type on every render (react-hooks/static-components).
 function SecLabel({ children }: { children: string }) {
   return (
-    <div style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', marginBottom: 6 }}>
+    <div style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-3)', fontFamily: 'var(--font-mono)', marginBottom: 6 }}>
       {children}
     </div>
   )
 }
+
+const notKept = (e: unknown): boolean => (e as { status?: number } | null)?.status === 410
 
 // ── Execution footer (Section 76 — Gaps 8–11) ────────────────────────────────
 // Shown below the message list once an execution completes. Fetches
@@ -21,13 +23,15 @@ function SecLabel({ children }: { children: string }) {
 export function ExecutionFooter({ executionId }: { executionId: string }) {
   const [open, setOpen] = useState(false)
 
-  const { data: m } = useQuery<ExecutionMetrics>({
+  const { data: m, error } = useQuery<ExecutionMetrics>({
     queryKey: ['exec-metrics', executionId],
     queryFn:  () => executionsApi.getMetrics(executionId),
     staleTime: Infinity,
-    retry: 1,
+    retry: (failures, e) => !notKept(e) && failures < 1,
   })
 
+  // Q-14: a finished run whose detail is gone answers 410. Any other failure keeps the footer away, as before.
+  if (notKept(error)) return <p className="u-help u-footer-gone u-run-foot">Run details are no longer kept. What it cost is still counted in your usage totals.</p>
   if (!m) return null
 
   const model      = m.model_used    || m.model
@@ -52,71 +56,72 @@ export function ExecutionFooter({ executionId }: { executionId: string }) {
   const hasDetail    = hasFallbacks || hasSubagents || hasTools
 
   return (
-    <div style={{ marginTop: 16, borderTop: '1px solid var(--border-dim)' }}>
+    // No divider: the row sits in the same column as the answer and reads as its last line (a full-width line cut across the page)
+    <div className="u-run-foot" style={{ marginTop: 8 }}>
 
       {/* ── Collapsed summary bar ── */}
       <div
         onClick={() => hasDetail && setOpen(o => !o)}
         style={{
           display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
-          padding: '7px 2px',
+          padding: '4px 2px',
           cursor: hasDetail ? 'pointer' : 'default',
         }}
       >
         {/* model/provider */}
-        <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+        <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>
           {provider}/{model}
         </span>
-        <span style={{ color: 'var(--border-mid)' }}>·</span>
+        <span style={{ color: 'var(--border)' }}>·</span>
 
         {/* tokens in/out */}
-        <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+        <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
           ↑{formatTokens(m.prompt_tokens ?? 0)} · ↓{formatTokens(m.completion_tokens ?? 0)}
         </span>
 
         {/* cached prompt tokens (Section 103) — only when the provider actually reported a cache hit */}
         {cached > 0 && <>
-          <span style={{ color: 'var(--border-mid)' }}>·</span>
-          <span title={cachedTip} style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+          <span style={{ color: 'var(--border)' }}>·</span>
+          <span title={cachedTip} style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
             {formatTokens(cached)} cached
           </span>
         </>}
 
         {/* cost */}
         {costStr && <>
-          <span style={{ color: 'var(--border-mid)' }}>·</span>
-          <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>{costStr}</span>
+          <span style={{ color: 'var(--border)' }}>·</span>
+          <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>{costStr}</span>
         </>}
 
         {/* duration — Gap 11: uses duration_ms (DB-persisted) */}
-        <span style={{ color: 'var(--border-mid)' }}>·</span>
-        <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>{durStr}</span>
+        <span style={{ color: 'var(--border)' }}>·</span>
+        <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>{durStr}</span>
 
         {/* tool count */}
         {toolRows.length > 0 && <>
-          <span style={{ color: 'var(--border-mid)' }}>·</span>
-          <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+          <span style={{ color: 'var(--border)' }}>·</span>
+          <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)' }}>
             {toolRows.length} tool{toolRows.length !== 1 ? 's' : ''}
           </span>
         </>}
 
         {/* Gap 8 chip — fallbacks occurred */}
         {hasFallbacks && (
-          <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: 'rgba(245,158,11,0.12)', color: 'var(--amber)', border: '1px solid rgba(245,158,11,0.3)', whiteSpace: 'nowrap' }}>
+          <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: '999px', background: 'color-mix(in srgb, var(--warn) 12%, transparent)', color: 'var(--warn)', border: '1px solid color-mix(in srgb, var(--warn) 30%, transparent)', whiteSpace: 'nowrap' }}>
             {fallbacks.length} fallback{fallbacks.length > 1 ? 's' : ''}
           </span>
         )}
 
         {/* Gap 10 chip — subagents used */}
         {hasSubagents && (
-          <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: 'rgba(124,108,243,0.12)', color: 'var(--neural)', border: '1px solid rgba(124,108,243,0.3)', whiteSpace: 'nowrap' }}>
+          <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: '999px', background: 'color-mix(in srgb, var(--neural) 12%, transparent)', color: 'var(--neural)', border: '1px solid color-mix(in srgb, var(--neural) 30%, transparent)', whiteSpace: 'nowrap' }}>
             {subCalls} agent{subCalls > 1 ? 's' : ''}
           </span>
         )}
 
         {/* expand chevron */}
         {hasDetail && (
-          <span style={{ marginLeft: 'auto', color: 'var(--text-muted)', display: 'flex' }}>
+          <span style={{ marginLeft: 'auto', color: 'var(--text-3)', display: 'flex' }}>
             {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
           </span>
         )}
@@ -124,7 +129,7 @@ export function ExecutionFooter({ executionId }: { executionId: string }) {
 
       {/* ── Expanded detail panel ── */}
       {open && hasDetail && (
-        <div style={{ borderTop: '1px solid var(--border-dim)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 16 }}>
 
           {/* Gap 8 — Provider fallback chain */}
           {hasFallbacks && (
@@ -132,14 +137,14 @@ export function ExecutionFooter({ executionId }: { executionId: string }) {
               <SecLabel>Provider fallbacks</SecLabel>
               {fallbacks.map((f: FallbackDetail, i: number) => (
                 <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '3px 0', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 9.5, fontWeight: 700, padding: '1px 5px', borderRadius: 4, background: 'rgba(245,158,11,0.12)', color: 'var(--amber)', border: '1px solid rgba(245,158,11,0.25)', fontFamily: 'var(--font-mono)' }}>
+                  <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 5px', borderRadius: 4, background: 'color-mix(in srgb, var(--warn) 12%, transparent)', color: 'var(--warn)', border: '1px solid color-mix(in srgb, var(--warn) 25%, transparent)', fontFamily: 'var(--font-mono)' }}>
                     {f.failure_reason}
                   </span>
-                  <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                  <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>
                     {f.failed_provider}/{f.failed_model}
                   </span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>→</span>
-                  <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+                  <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>→</span>
+                  <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>
                     {f.fallback_provider}/{f.fallback_model}
                   </span>
                 </div>
@@ -151,9 +156,9 @@ export function ExecutionFooter({ executionId }: { executionId: string }) {
           {hasSubagents && (
             <div>
               <SecLabel>Subagents</SecLabel>
-              <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+              <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>
                 {subCalls} called{subFails > 0
-                  ? <span style={{ color: 'var(--danger)' }}> · {subFails} failed</span>
+                  ? <span style={{ color: 'var(--bad)' }}> · {subFails} failed</span>
                   : ' · all succeeded'}
               </span>
             </div>
@@ -165,24 +170,24 @@ export function ExecutionFooter({ executionId }: { executionId: string }) {
               <SecLabel>{`Tools (${toolRows.length})`}</SecLabel>
               <div style={{ display: 'flex', flexDirection: 'column' }}>
                 {toolRows.map((t: ToolCallMetric) => (
-                  <div key={t.tool_name} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0', borderBottom: '1px solid var(--border-dim)' }}>
-                    <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <div key={t.tool_name} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '3px 0', borderBottom: '1px solid var(--border)' }}>
+                    <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {t.tool_name}
                     </span>
-                    <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', flexShrink: 0 }}>
+                    <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', flexShrink: 0 }}>
                       {t.call_count}×
                     </span>
                     {t.avg_latency_ms != null && (
-                      <span style={{ fontSize: 10, fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', flexShrink: 0 }}>
+                      <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--text-3)', flexShrink: 0 }}>
                         {Math.round(t.avg_latency_ms)}ms
                       </span>
                     )}
                     {t.last_denial_reason ? (
-                      <span title={t.last_denial_reason} style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: 'var(--amber)', flexShrink: 0, cursor: 'help' }}>
+                      <span title={t.last_denial_reason} style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--warn)', flexShrink: 0, cursor: 'help' }}>
                         ⚠ denied
                       </span>
                     ) : t.failure_count > 0 ? (
-                      <span style={{ fontSize: 9.5, fontFamily: 'var(--font-mono)', color: 'var(--danger)', flexShrink: 0 }}>
+                      <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: 'var(--bad)', flexShrink: 0 }}>
                         {t.failure_count} failed
                       </span>
                     ) : null}

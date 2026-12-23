@@ -1,5 +1,8 @@
 import client, { get, del, patch, post } from './client'
-import type { Conversation, PaginatedMessagesResponse, PromoteResponse } from '@/types/api'
+import type {
+  Conversation, DeleteConversationResult, DeletePreview, PaginatedMessagesResponse, PromoteResponse,
+  RewindPreview, RewindRequest, RewindResult, RewindState, UndoRewindResult, ForkResult, SummarizeFromResult,
+} from '@/types/api'
 
 export type ExportFormat = 'json' | 'markdown' | 'text'
 
@@ -58,13 +61,47 @@ export const conversationsApi = {
 
   // Truncate conversation history from fromMessageId onwards (inclusive).
   // Called before edit/retry to keep the backend DB in sync with UI truncation.
-  truncateFrom: (conversationId: string, fromMessageId: string) =>
+  // `undoChanges` (TR-08): also put back the files and other changes EVA made in the removed turns. Off by default:
+  // the changes stay and the model is told what is still in place.
+  truncateFrom: (conversationId: string, fromMessageId: string, undoChanges = false) =>
     del<{ deleted: number }>(
-      `/conversations/${conversationId}/messages?from_message_id=${encodeURIComponent(fromMessageId)}`
+      `/conversations/${conversationId}/messages?from_message_id=${encodeURIComponent(fromMessageId)}${undoChanges ? '&undo_changes=true' : ''}`
     ),
 
-  delete: (conversationId: string) =>
-    del<void>(`/conversations/${conversationId}`),
+  // TR-08 / TR-09: rewind. Every message id is a turn's user message (the backend cuts at the start of the turn).
+  rewindPreview: (conversationId: string, toMessageId: string) =>
+    get<RewindPreview>(`/conversations/${conversationId}/rewind-preview`, { params: { to: toMessageId } }),
+
+  rewind: (conversationId: string, body: RewindRequest) =>
+    post<RewindResult>(`/conversations/${conversationId}/rewind`, body),
+
+  rewindState: (conversationId: string) =>
+    get<RewindState>(`/conversations/${conversationId}/rewind/state`),
+
+  undoRewind: (conversationId: string) =>
+    post<UndoRewindResult>(`/conversations/${conversationId}/rewind/undo`),
+
+  fork: (conversationId: string, body: { from_message_id: string; include_turn?: boolean; title?: string }) =>
+    post<ForkResult>(`/conversations/${conversationId}/fork`, body),
+
+  summarizeFrom: (conversationId: string, fromMessageId: string) =>
+    post<SummarizeFromResult>(`/conversations/${conversationId}/summarize-from`, { from_message_id: fromMessageId }),
+
+  // DB-05: what deleting would take with it. `deleteAttachmentIds` is the library files to delete too: an empty list keeps every file;
+  // leave it out (undefined) only when the dialog was skipped because of the user's standing choice, and the server applies that choice.
+  deletePreview: (conversationId: string) =>
+    get<DeletePreview>(`/conversations/${conversationId}/delete-preview`),
+
+  // P-29: `children` also removes the chats this one started (to the trash, or deleted when too large); without it they stay. 422: an id not in the plan.
+  delete: (conversationId: string, deleteAttachmentIds?: string[], children?: { remove_set_up: string[]; keep_chats: string[] }) => {
+    const body = { ...(deleteAttachmentIds ? { delete_attachment_ids: deleteAttachmentIds } : {}), ...(children ? { remove_children: true, ...children } : {}) }
+    return del<DeleteConversationResult>(`/conversations/${conversationId}`, Object.keys(body).length ? { data: body } : undefined)
+  },
+
+  deleteAllPreview: () => get<DeletePreview>('/conversations/all/delete-preview'),
+
+  deleteAll: (deleteAttachmentIds?: string[]) =>
+    del<DeleteConversationResult>('/conversations', deleteAttachmentIds ? { data: { delete_attachment_ids: deleteAttachmentIds } } : undefined),
 
   // B-075 (V5.2): Attach conversation to project (Scenario 1) or copy files (Scenario 2)
   // Omit `files` (or pass []) for Scenario 1 (attach); pass filenames for Scenario 2 (file copy)

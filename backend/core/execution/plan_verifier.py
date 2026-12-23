@@ -96,6 +96,7 @@ class PlanVerifierEngine:
         user_id: str,
         max_tokens: int = 800,
         temperature: float = 0.0,
+        user_stops_block: str = "",
     ) -> PlanVerificationResult:
         """
         Parameters
@@ -156,6 +157,8 @@ class PlanVerifierEngine:
                 step_record_trail=step_record_trail or "(no step record)",
                 draft_closing_summary=draft_closing_summary or "(no closing summary produced)",
             )
+            if user_stops_block:
+                user_content = f"{user_stops_block}\n\n{user_content}"
 
             logger.info(
                 "[PlanVerifierEngine] Verifying plan outcome",

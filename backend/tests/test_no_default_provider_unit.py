@@ -87,8 +87,7 @@ class TestDaemonRunnerNoDefault(unittest.IsolatedAsyncioTestCase):
 
         mock_metrics_db = AsyncMock()
 
-        with patch("core.daemons.runner.ConversationJournal") as mock_journal, \
-             patch("core.execution.redis_registry.redis_execution_registry") as mock_redis_reg, \
+        with patch("core.execution.redis_registry.redis_execution_registry") as mock_redis_reg, \
              patch("core.db.session.AsyncSessionLocal") as mock_session_local, \
              patch("core.db.repository.ExecutionMetricsRepo") as mock_metrics_repo, \
              patch("core.blackboard.ExecutionBlackboard"), \

@@ -41,10 +41,12 @@ Safe to call more than once (idempotent):
 
 import logging
 import os
+import re
 import time
 import uuid
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+from typing import List, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -80,6 +82,7 @@ class ExtraFormatter(logging.Formatter):
     }
 
     def format(self, record: logging.LogRecord) -> str:
+        from core.security import known_secrets  # noqa: PLC0415  (S-13: no managed credential in any log line)
         base = super().format(record)
         extras = {
             k: v
@@ -87,8 +90,8 @@ class ExtraFormatter(logging.Formatter):
             if k not in self._STANDARD_KEYS
         }
         if extras:
-            return f"{base} | extra={extras}"
-        return base
+            return known_secrets.mask_text(f"{base} | extra={extras}")
+        return known_secrets.mask_text(base)
 
 
 # ---------------------------------------------------------------------------
@@ -123,10 +126,22 @@ class HybridRotatingFileHandler(TimedRotatingFileHandler):
     backupCount is inherited from TimedRotatingFileHandler and counts rollover
     events (not calendar days) — the oldest file is deleted when the count is
     exceeded regardless of whether it was a date or size rollover.
+
+    Retention (gap item Q-12):
+      The standard library only recognises a rolled-over file when its WHOLE
+      suffix is a plain date, so the sequenced same-day files above
+      (``.2``, ``.3`` …) were never counted and never deleted, whatever
+      backupCount said.  getFilesToDelete() is overridden to count them too,
+      in true date-then-sequence order, and to apply an optional age limit
+      (max_age_days; 0 = no age limit).
     """
 
+    # "2026-05-29" or "2026-05-29.12" — the date part, then an optional sequence number.
+    _ROLLOVER_SUFFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:\.(\d+))?$")
+
     def __init__(self, filename: str, max_bytes: int = 50 * 1024 * 1024,
-                 backup_count: int = 30, encoding: str = "utf-8"):
+                 backup_count: int = 30, encoding: str = "utf-8",
+                 max_age_days: int = 0):
         super().__init__(
             filename,
             when="midnight",
@@ -135,6 +150,65 @@ class HybridRotatingFileHandler(TimedRotatingFileHandler):
             utc=False,
         )
         self.max_bytes = max_bytes
+        self.max_age_days = max_age_days
+        # Every rolled-over file this handler has removed, whether by prune() or by the cleanup inside doRollover().
+        self.removed_count = 0
+
+    # ---- retention -------------------------------------------------------
+
+    def doRollover(self) -> None:  # type: ignore[override]
+        """The standard rollover also deletes (it applies getFilesToDelete()); count what it removes."""
+        before = set(self._rollover_files())
+        super().doRollover()
+        self.removed_count += len(before - set(self._rollover_files()))
+
+    def _rollover_files(self) -> List[str]:
+        """Every rolled-over file of this stream, oldest first (date, then sequence)."""
+        dir_name, base_name = os.path.split(self.baseFilename)
+        prefix = base_name + "."
+        found: List[Tuple[Tuple[str, int], str]] = []
+        try:
+            names = os.listdir(dir_name)
+        except OSError:
+            return []
+        for name in names:
+            if not name.startswith(prefix):
+                continue
+            m = self._ROLLOVER_SUFFIX.match(name[len(prefix):])
+            if m:
+                found.append(((m.group(1), int(m.group(2)) if m.group(2) else 1), os.path.join(dir_name, name)))
+        found.sort(key=lambda item: item[0])
+        return [path for _, path in found]
+
+    def getFilesToDelete(self) -> List[str]:  # type: ignore[override]
+        """Rolled-over files to remove: everything beyond backupCount, plus anything older than max_age_days."""
+        files = self._rollover_files()
+        doomed: List[str] = []
+        if self.backupCount > 0 and len(files) > self.backupCount:
+            doomed = files[: len(files) - self.backupCount]
+        if self.max_age_days and self.max_age_days > 0:
+            cutoff = time.time() - self.max_age_days * 86400
+            for path in files:
+                if path in doomed:
+                    continue
+                try:
+                    if os.path.getmtime(path) < cutoff:
+                        doomed.append(path)
+                except OSError:
+                    continue
+        return doomed
+
+    def prune(self) -> int:
+        """Apply the retention rules now (the standard library only does so at a rollover). Returns the number removed."""
+        removed = 0
+        for path in self.getFilesToDelete():
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                continue
+        self.removed_count += removed
+        return removed
 
     def shouldRollover(self, record: logging.LogRecord) -> int:  # type: ignore[override]
         """Return 1 if either the time condition or size condition is met."""
@@ -181,6 +255,10 @@ class _WarningFilter(logging.Filter):
 # Shared filter instance — one instance is enough; all handlers share state-free filter.
 _session_filter = _SessionFilter()
 
+# Log files already rolled over by the rotate-on-start step in THIS process (resolved paths).  A restart is a new
+# process, so this starts empty and the previous run's logs are rolled over exactly once per start.
+_rotated_on_start: set = set()
+
 
 def configure_logging(
     log_dir: str | None = None,
@@ -211,6 +289,8 @@ def configure_logging(
         If a log file already exists and is non-empty when this function runs
         for the first time (i.e. a new handler is being created), it is rotated
         immediately so that the current server session starts with a clean file.
+        This happens once per process and file: a later call that has to rebuild a
+        dropped handler (the lifespan guard in main.py) appends to the file instead.
 
     Safe to call more than once (idempotent).
     """
@@ -219,8 +299,11 @@ def configure_logging(
         LOG_DIR,
         LOG_SERVER_MAX_BYTES, LOG_OBS_MAX_BYTES, LOG_ERROR_MAX_BYTES,
         LOG_SERVER_BACKUP_COUNT, LOG_OBS_BACKUP_COUNT, LOG_ERROR_BACKUP_COUNT,
+        LOG_MAX_AGE_DAYS,
         LOG_OBS_PROPAGATE,
     )
+    # Files removed by the retention pass below (reported in one startup log line, Q-12).
+    pruned = {"count": 0, "streams": 0}
 
     resolved_dir = Path(log_dir if log_dir is not None else LOG_DIR).resolve()
     resolved_dir.mkdir(parents=True, exist_ok=True)
@@ -259,7 +342,15 @@ def configure_logging(
         If the log file already exists and has content, rotate it immediately.
         This ensures each server session starts with a fresh, empty log file.
         Errors during rotation are silently ignored — logging must never crash startup.
+
+        Once per process and file: the lifespan guard in main.py configures logging a second time, and when
+        Alembic's fileConfig() has dropped the handlers it builds new ones.  By then the file holds this
+        run's first seconds, not a previous run's logs, so it is appended to, not rolled over again.
         """
+        key = str(path.resolve())
+        if key in _rotated_on_start:
+            return
+        _rotated_on_start.add(key)
         try:
             if path.exists() and path.stat().st_size > 0:
                 handler.doRollover()
@@ -273,10 +364,12 @@ def configure_logging(
             str(server_path),
             max_bytes=LOG_SERVER_MAX_BYTES,
             backup_count=LOG_SERVER_BACKUP_COUNT,
+            max_age_days=LOG_MAX_AGE_DAYS,
         )
         fh.setFormatter(ExtraFormatter(_LOG_FORMAT))
         fh.addFilter(_session_filter)
         _rotate_if_nonempty(fh, server_path)   # Option B
+        fh.prune(); pruned["count"] += fh.removed_count; pruned["streams"] += 1
         root.addHandler(fh)
     else:
         for h in existing_server:
@@ -291,11 +384,13 @@ def configure_logging(
             str(errors_path),
             max_bytes=LOG_ERROR_MAX_BYTES,
             backup_count=LOG_ERROR_BACKUP_COUNT,
+            max_age_days=LOG_MAX_AGE_DAYS,
         )
         eh.setFormatter(ExtraFormatter(_LOG_FORMAT))
         eh.addFilter(_WarningFilter())
         eh.addFilter(_session_filter)
         _rotate_if_nonempty(eh, errors_path)   # Option B
+        eh.prune(); pruned["count"] += eh.removed_count; pruned["streams"] += 1
         root.addHandler(eh)
     else:
         for h in existing_errors:
@@ -313,13 +408,23 @@ def configure_logging(
             str(obs_path),
             max_bytes=LOG_OBS_MAX_BYTES,
             backup_count=LOG_OBS_BACKUP_COUNT,
+            max_age_days=LOG_MAX_AGE_DAYS,
         )
         oh.setFormatter(ExtraFormatter(_LOG_FORMAT))
         oh.addFilter(_session_filter)
         _rotate_if_nonempty(oh, obs_path)      # Option B
+        oh.prune(); pruned["count"] += oh.removed_count; pruned["streams"] += 1
         obs_logger.addHandler(oh)
     else:
         for h in existing_obs:
             h.setFormatter(ExtraFormatter(_LOG_FORMAT))
             if _session_filter not in h.filters:
                 h.addFilter(_session_filter)
+
+    # ── Q-12: make the retention pass visible, so a regression can't hide ──
+    if pruned["streams"]:
+        logging.getLogger(__name__).info(
+            "Log retention applied: removed %d old log file(s) across %d stream(s) "
+            "(max age %s days; per-stream file caps from config.settings)",
+            pruned["count"], pruned["streams"], LOG_MAX_AGE_DAYS or "no limit",
+        )

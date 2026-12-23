@@ -325,8 +325,7 @@ class TestDaemonCancellationReachesRealToken(unittest.IsolatedAsyncioTestCase):
 
         mock_metrics_db = AsyncMock()
 
-        with patch("core.daemons.runner.ConversationJournal"), \
-             patch("core.db.session.AsyncSessionLocal") as mock_session_local, \
+        with patch("core.db.session.AsyncSessionLocal") as mock_session_local, \
              patch("core.db.repository.ExecutionMetricsRepo") as mock_metrics_repo, \
              patch("core.blackboard.ExecutionBlackboard"), \
              patch.object(_local_broker, "connect", new=AsyncMock()), \
@@ -335,7 +334,6 @@ class TestDaemonCancellationReachesRealToken(unittest.IsolatedAsyncioTestCase):
              patch("core.agent_engine.AgentEngine", return_value=_FakeAgent()), \
              patch("core.events_publisher.publish_user_event", new=AsyncMock()), \
              patch.object(worker_mod, "_CANCEL_WATCH_POLL_SECONDS", 0.05):
-
             mock_session_local.return_value.__aenter__ = AsyncMock(return_value=mock_metrics_db)
             mock_session_local.return_value.__aexit__ = AsyncMock(return_value=False)
             mock_metrics_repo.upsert = AsyncMock()
@@ -404,8 +402,7 @@ class TestDaemonCancellationReachesRealToken(unittest.IsolatedAsyncioTestCase):
 
         mock_metrics_db = AsyncMock()
 
-        with patch("core.daemons.runner.ConversationJournal"), \
-             patch("core.execution.execution_registry.create_execution_record",
+        with patch("core.execution.execution_registry.create_execution_record",
                    new=AsyncMock(side_effect=RuntimeError("broker unreachable"))), \
              patch("core.db.session.AsyncSessionLocal") as mock_session_local, \
              patch("core.db.repository.ExecutionMetricsRepo") as mock_metrics_repo, \
@@ -415,7 +412,6 @@ class TestDaemonCancellationReachesRealToken(unittest.IsolatedAsyncioTestCase):
              patch("core.mcp.manager.MCPManager") as mock_mcp_mgr, \
              patch("core.agent_engine.AgentEngine", return_value=_FakeAgent()), \
              patch("core.events_publisher.publish_user_event", new=AsyncMock()):
-
             mock_session_local.return_value.__aenter__ = AsyncMock(return_value=mock_metrics_db)
             mock_session_local.return_value.__aexit__ = AsyncMock(return_value=False)
             mock_metrics_repo.upsert = AsyncMock()

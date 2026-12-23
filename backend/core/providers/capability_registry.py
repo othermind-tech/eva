@@ -84,6 +84,10 @@ _PROVIDER_FOLDER_MAP: Dict[str, str] = {
     "groq":      "groq",
     "anthropic": "anthropic",
     "litellm":   "litellm",
+    # TR-05: the two native providers that were never mapped, so the registry knew nothing about them and the context
+    # watchdog fell back to 8,192 tokens for a model with a 1,048,576 window (found live 2026-11-26).
+    "deepseek":  "deepseek",
+    "moonshot":  "moonshot",
     # "ollama" intentionally omitted (V4.3): Ollama has no fixed model set.
     # Models are listed live via resolver.list_models("ollama") on demand.
 }
@@ -94,6 +98,8 @@ _LITELLM_PROVIDER_MAP: Dict[str, str] = {
     "groq":      "groq",
     "anthropic": "anthropic",
     "litellm":   "litellm",
+    "deepseek":  "deepseek",
+    "moonshot":  "moonshot",
     # "ollama" is deliberately NOT mapped here -- see
     # _resolve_ollama_cloud_model_name() below. LiteLLM tags both local and
     # cloud Ollama under this same single tag, and only Ollama Cloud should
@@ -236,8 +242,56 @@ def _make_capability(provider: str, model: str, d: Dict[str, Any]) -> ModelCapab
 
 
 def _cache_path(provider: str) -> Path:
+    """The copy shipped with the program (read-only in a packaged install)."""
     folder = _PROVIDER_FOLDER_MAP.get(provider, provider)
     return _CAPABILITY_BASE_PATH / folder / _CACHE_FILENAME
+
+
+def _data_cache_path(provider: str) -> Optional[Path]:
+    """
+    The refreshed copy in the user's data folder, or None without one (a development checkout).
+
+    A packaged install leaves the program folder read-only (a machine-wide one cannot be written by the user), so a refresh must
+    be written under EVA_CONFIG_DIR. Read at call time, so a test can set it.
+    """
+    from config import settings  # noqa: PLC0415
+    base = getattr(settings, "EVA_CONFIG_DIR", None)
+    if not base:
+        return None
+    folder = _PROVIDER_FOLDER_MAP.get(provider, provider)
+    return Path(base) / "capability" / folder / _CACHE_FILENAME
+
+
+def _write_path(provider: str) -> Path:
+    """Where a refresh is written: the data folder when there is one, else beside the code as before."""
+    return _data_cache_path(provider) or _cache_path(provider)
+
+
+def _last_updated(data: Dict[str, Any]) -> datetime.datetime:
+    stamp = (data.get("__meta__") or {}).get("last_updated")
+    try:
+        parsed = datetime.datetime.fromisoformat(str(stamp))
+    except (TypeError, ValueError):
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.timezone.utc)
+
+
+def _read_provider_file(provider: str) -> Optional[Dict[str, Any]]:
+    """
+    The newest of the shipped copy and the data folder's refreshed copy, or None if neither can be read.
+
+    The refreshed copy normally wins, but a new version of the program ships newer data than an old refresh, so the later
+    `__meta__.last_updated` decides. A copy that cannot be read is skipped, not fatal.
+    """
+    found: List[Dict[str, Any]] = []
+    for path in (_cache_path(provider), _data_cache_path(provider)):
+        if path is None or not path.exists():
+            continue
+        try:
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+        except Exception as exc:
+            logger.warning("Could not read capability cache for '%s' at %s: %s — skipped", provider, path, exc)
+    return max(found, key=_last_updated) if found else None
 
 
 # ---------------------------------------------------------------------------
@@ -264,20 +318,11 @@ def _build_from_local() -> None:
     _provider_caps.clear()
 
     for provider, folder in _PROVIDER_FOLDER_MAP.items():
-        path = _cache_path(provider)
-        if not path.exists():
+        data = _read_provider_file(provider)
+        if data is None:
             logger.warning(
                 "No capability cache found for provider '%s' at %s — skipped",
-                provider, path,
-            )
-            continue
-
-        try:
-            data: Dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as exc:
-            logger.warning(
-                "Could not read capability cache for '%s': %s — skipped",
-                provider, exc,
+                provider, _cache_path(provider),
             )
             continue
 
@@ -330,20 +375,13 @@ def _write_json_caches() -> None:
             logger.debug("No cache folder defined for provider '%s', skipping", provider)
             continue
 
-        path = _cache_path(provider)
-        path.parent.mkdir(parents=True, exist_ok=True)
-
         # Read existing file to preserve manually-curated fields (e.g.
         # tool_call_reliability) that LiteLLM knows nothing about.  If the
         # in-memory value is None but the file already has a non-null value,
         # the file's value takes precedence so hand-edited flags survive
-        # a live LiteLLM refresh without a server restart.
-        existing_file_data: Dict[str, Any] = {}
-        if path.exists():
-            try:
-                existing_file_data = json.loads(path.read_text(encoding="utf-8"))
-            except Exception:
-                pass
+        # a live LiteLLM refresh without a server restart.  The shipped copy
+        # counts too: the first refresh in a data folder has no copy of its own yet.
+        existing_file_data: Dict[str, Any] = _read_provider_file(provider) or {}
 
         payload: Dict[str, Any] = {
             "__meta__": {
@@ -378,16 +416,18 @@ def _write_json_caches() -> None:
                 "source":                   cap.source,
             }
 
-        path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        logger.info(
-            "Cached %d %s models → %s",
-            len(caps),
-            provider,
-            path.relative_to(_CAPABILITY_BASE_PATH.parent.parent),
-        )
+        path = _write_path(provider)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            # One provider's cache that cannot be written (a read-only folder) must not stop the others.
+            logger.warning("Could not write the %s capability cache to %s (non-fatal): %s", provider, path, exc)
+            continue
+        logger.info("Cached %d %s models → %s", len(caps), provider, path)
 
 
 # ---------------------------------------------------------------------------

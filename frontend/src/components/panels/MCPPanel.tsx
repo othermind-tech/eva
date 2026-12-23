@@ -12,6 +12,8 @@ import { projectsApi } from '@/api/projects'
 import type { Project } from '@/api/projects'
 import type { MCPConfig, MCPHealth, MCPResource, MCPPrompt, MCPTool, SeedDefaultMCPsResponse } from '@/types/api'
 import { useChatStore } from '@/store/chatStore'
+import { DefaultMarks, DeletedDefaults, ReadOnlyNotice } from '@/components/defaults/DefaultsBits'
+import { deleteDefaultText } from '@/lib/defaults'
 
 // ─── Form shape ──────────────────────────────────────────────────────────────
 type Transport = 'stdio' | 'sse' | 'http'
@@ -33,16 +35,16 @@ const BLANK: FormState = {
 // ─── Transport badge ─────────────────────────────────────────────────────────
 function TransportBadge({ t }: { t: Transport }) {
   const cfg = {
-    stdio: { icon: Terminal, label: 'STDIO', color: 'var(--neural)',   bg: 'rgba(124,108,243,0.12)', border: 'rgba(124,108,243,0.28)' },
-    sse:   { icon: Activity, label: 'SSE',   color: 'var(--amber)',    bg: 'rgba(245,158,11,0.10)', border: 'rgba(245,158,11,0.28)' },
-    http:  { icon: Globe,    label: 'HTTP',  color: 'var(--eva-primary)', bg: 'rgba(0,201,255,0.08)', border: 'rgba(0,201,255,0.25)' },
+    stdio: { icon: Terminal, label: 'STDIO', color: 'var(--neural)',   bg: 'color-mix(in srgb, var(--neural) 12%, transparent)', border: 'color-mix(in srgb, var(--neural) 28%, transparent)' },
+    sse:   { icon: Activity, label: 'SSE',   color: 'var(--warn)',    bg: 'color-mix(in srgb, var(--warn) 10%, transparent)', border: 'color-mix(in srgb, var(--warn) 28%, transparent)' },
+    http:  { icon: Globe,    label: 'HTTP',  color: 'var(--accent)', bg: 'color-mix(in srgb, var(--accent) 8%, transparent)', border: 'color-mix(in srgb, var(--accent) 25%, transparent)' },
   }[t]
   const Icon = cfg.icon
   return (
     <span
       style={{
         display: 'inline-flex', alignItems: 'center', gap: 3,
-        fontSize: 9, fontWeight: 600, padding: '2px 6px', borderRadius: 999,
+        fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '2px 6px', borderRadius: '999px',
         color: cfg.color, background: cfg.bg, border: `1px solid ${cfg.border}`,
         flexShrink: 0, whiteSpace: 'nowrap',
       }}
@@ -56,19 +58,16 @@ function TransportBadge({ t }: { t: Transport }) {
 // ─── Health dot ──────────────────────────────────────────────────────────────
 function HealthDot({ health }: { health?: MCPHealth }) {
   if (!health) return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: 'var(--text-dim)' }}>
-      <span style={{ width: 6, height: 6, borderRadius: 999, background: 'var(--text-dim)', display: 'inline-block', flexShrink: 0 }} />
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
+      <span style={{ width: 6, height: 6, borderRadius: '999px', background: 'var(--text-3)', display: 'inline-block', flexShrink: 0 }} />
       Unknown
     </span>
   )
   const { status, latency_ms, error } = health
-  const color = status === 'healthy'        ? 'var(--success)'
-              : status === 'unhealthy'       ? 'var(--danger)'
-              : status === 'project_paused'  ? 'var(--amber)'
-              : 'var(--text-dim)'
-  const glow  = status === 'healthy'   ? '0 0 5px rgba(0,212,160,0.5)'
-              : status === 'unhealthy' ? '0 0 5px rgba(255,77,109,0.5)'
-              : 'none'
+  const color = status === 'healthy'        ? 'var(--ok)'
+              : status === 'unhealthy'       ? 'var(--bad)'
+              : status === 'project_paused'  ? 'var(--warn)'
+              : 'var(--text-3)'
   const label = status === 'healthy'
     ? `${latency_ms != null ? `${latency_ms} ms` : 'Healthy'}${health.tool_count != null ? ` · ${health.tool_count} tools` : ''}`
     : status === 'unhealthy'      ? 'Error'
@@ -79,8 +78,8 @@ function HealthDot({ health }: { health?: MCPHealth }) {
     ? 'This MCP is paused because its project is paused. Resume the project to re-enable.'
     : (error ?? undefined)
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, color }} title={tip}>
-      <span style={{ width: 6, height: 6, borderRadius: 999, background: color, boxShadow: glow, display: 'inline-block', flexShrink: 0 }} />
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--fs-xs)', color }} title={tip}>
+      <span style={{ width: 6, height: 6, borderRadius: '999px', background: color, display: 'inline-block', flexShrink: 0 }} />
       {label}
     </span>
   )
@@ -93,12 +92,12 @@ function ServerResources({ configId }: { configId: string }) {
     queryFn:  () => mcpApi.getResources(configId),
   })
   if (isLoading) return (
-    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading resources…
+    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading resources…
     </div>
   )
   if (resources.length === 0) return (
-    <p className="text-xs py-2" style={{ color: 'var(--text-dim)' }}>No resources exposed by this server.</p>
+    <p className="text-xs py-2" style={{ color: 'var(--text-3)' }}>No resources exposed by this server.</p>
   )
   return (
     <div className="flex flex-col gap-1.5">
@@ -106,16 +105,16 @@ function ServerResources({ configId }: { configId: string }) {
         <div
           key={r.uri}
           className="flex items-start gap-2 px-3 py-2 rounded-lg"
-          style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)' }}
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
         >
-          <FileText size={13} style={{ color: 'var(--text-muted)', marginTop: 1 }} />
+          <FileText size={13} style={{ color: 'var(--text-3)', marginTop: 1 }} />
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium truncate" style={{ color: 'var(--text-primary)' }}>{r.name ?? r.uri}</p>
-            <p className="text-xs truncate" style={{ color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>{r.uri}</p>
-            {r.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-dim)' }}>{r.description}</p>}
+            <p className="text-xs font-medium truncate" style={{ color: 'var(--text)' }}>{r.name ?? r.uri}</p>
+            <p className="text-xs truncate" style={{ color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>{r.uri}</p>
+            {r.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-3)' }}>{r.description}</p>}
           </div>
           {r.mime_type && (
-            <span className="text-xs shrink-0 px-1.5 py-0.5 rounded" style={{ background: 'var(--bg-surface3)', color: 'var(--text-dim)' }}>
+            <span className="text-xs shrink-0 px-1.5 py-0.5 rounded" style={{ background: 'var(--surface-3)', color: 'var(--text-3)' }}>
               {r.mime_type}
             </span>
           )}
@@ -132,12 +131,12 @@ function ServerPrompts({ configId }: { configId: string }) {
     queryFn:  () => mcpApi.getPrompts(configId),
   })
   if (isLoading) return (
-    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading prompts…
+    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading prompts…
     </div>
   )
   if (prompts.length === 0) return (
-    <p className="text-xs py-2" style={{ color: 'var(--text-dim)' }}>No prompts exposed by this server.</p>
+    <p className="text-xs py-2" style={{ color: 'var(--text-3)' }}>No prompts exposed by this server.</p>
   )
   return (
     <div className="flex flex-col gap-1.5">
@@ -145,12 +144,12 @@ function ServerPrompts({ configId }: { configId: string }) {
         <div
           key={p.name}
           className="flex items-start gap-2 px-3 py-2 rounded-lg"
-          style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)' }}
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
         >
-          <BookOpen size={13} style={{ color: 'var(--text-muted)', marginTop: 1 }} />
+          <BookOpen size={13} style={{ color: 'var(--text-3)', marginTop: 1 }} />
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium" style={{ color: 'var(--text-primary)', fontFamily: 'JetBrains Mono, monospace' }}>{p.name}</p>
-            {p.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-dim)' }}>{p.description}</p>}
+            <p className="text-xs font-medium" style={{ color: 'var(--text)', fontFamily: 'var(--font-mono)' }}>{p.name}</p>
+            {p.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-3)' }}>{p.description}</p>}
           </div>
         </div>
       ))}
@@ -165,12 +164,12 @@ function ServerTools({ configId }: { configId: string }) {
     queryFn:  () => mcpApi.getTools(configId),
   })
   if (isLoading) return (
-    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading tools…
+    <div className="flex items-center gap-2 py-3 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading tools…
     </div>
   )
   if (tools.length === 0) return (
-    <p className="text-xs py-2" style={{ color: 'var(--text-dim)' }}>No tools exposed by this server. Try syncing first.</p>
+    <p className="text-xs py-2" style={{ color: 'var(--text-3)' }}>No tools exposed by this server. Try syncing first.</p>
   )
   return (
     <div className="flex flex-col gap-1.5" style={{ maxHeight: 168, overflowY: 'auto' }}>
@@ -178,12 +177,12 @@ function ServerTools({ configId }: { configId: string }) {
         <div
           key={t.name}
           className="flex items-start gap-2 px-3 py-2 rounded-lg"
-          style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)' }}
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}
         >
-          <Wrench size={13} style={{ color: 'var(--eva-primary)', marginTop: 1, flexShrink: 0 }} />
+          <Wrench size={13} style={{ color: 'var(--accent)', marginTop: 1, flexShrink: 0 }} />
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium" style={{ color: 'var(--text-primary)', fontFamily: 'JetBrains Mono, monospace' }}>{t.name}</p>
-            {t.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-dim)' }}>{t.description}</p>}
+            <p className="text-xs font-medium" style={{ color: 'var(--text)', fontFamily: 'var(--font-mono)' }}>{t.name}</p>
+            {t.description && <p className="text-xs mt-0.5" style={{ color: 'var(--text-3)' }}>{t.description}</p>}
           </div>
         </div>
       ))}
@@ -198,44 +197,44 @@ export function ServerDetail({ server }: { server: MCPConfig }) {
   const [tab, setTab] = useState<DetailTab>('tools')
 
   return (
-    <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--border-dim)' }}>
+    <div className="mt-3 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
       {/* Config details row */}
-      <div className="flex flex-wrap gap-4 mb-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+      <div className="flex flex-wrap gap-4 mb-3 text-xs" style={{ color: 'var(--text-3)' }}>
         {server.command && (
           <span className="flex items-center gap-1">
-            <Terminal size={11} style={{ color: 'var(--text-dim)' }} />
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-secondary)' }}>{server.command}</span>
+            <Terminal size={11} style={{ color: 'var(--text-3)' }} />
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>{server.command}</span>
           </span>
         )}
         {server.args && server.args.length > 0 && (
           <span className="flex items-center gap-1">
             Args:
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-secondary)' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>
               {server.args.join(' ')}
             </span>
           </span>
         )}
         {server.url && (
           <span className="flex items-center gap-1">
-            <Globe size={11} style={{ color: 'var(--text-dim)' }} />
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', color: 'var(--text-secondary)' }}>{server.url}</span>
+            <Globe size={11} style={{ color: 'var(--text-3)' }} />
+            <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-2)' }}>{server.url}</span>
           </span>
         )}
-        <span style={{ color: 'var(--text-dim)' }}>
+        <span style={{ color: 'var(--text-3)' }}>
           Added {new Date(server.created_at).toLocaleDateString()}
         </span>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-0.5 mb-3 p-0.5 rounded-lg w-fit" style={{ background: 'var(--bg-surface2)' }}>
+      <div className="flex gap-0.5 mb-3 p-0.5 rounded-lg w-fit" style={{ background: 'var(--surface-2)' }}>
         {([['tools', 'Tools', Wrench], ['resources', 'Resources', FileText], ['prompts', 'Prompts', BookOpen]] as const).map(([id, label, Icon]) => (
           <button
             key={id}
             onClick={() => setTab(id as DetailTab)}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
             style={tab === id
-              ? { background: 'var(--bg-surface3)', color: 'var(--text-primary)', border: '1px solid var(--border-mid)' }
-              : { color: 'var(--text-muted)', border: '1px solid transparent' }
+              ? { background: 'var(--surface-3)', color: 'var(--text)', border: '1px solid var(--border)' }
+              : { color: 'var(--text-3)', border: '1px solid transparent' }
             }
           >
             <Icon size={11} />
@@ -266,11 +265,16 @@ interface ServerRowProps {
   syncing:          boolean          // true while this row's sync is in-flight
   projectName?:     string | null   // resolved from project_id (V5.7)
   syncError?:       string | null   // Section 91 — from the last enable/update call, not the health poll
+  /** ORG-01: deleting one of EVA's defaults asks first */
+  confirmingDelete: boolean
+  onAskDelete:      () => void
+  onCancelDelete:   () => void
 }
 
 function ServerRow({
   server, health, expanded, onToggleExpand,
   onEdit, onDelete, onToggleEnabled, onSync, deleting, toggling, syncing, projectName, syncError,
+  confirmingDelete, onAskDelete, onCancelDelete,
 }: ServerRowProps) {
   const isPaused = server.project_paused
 
@@ -279,8 +283,8 @@ function ServerRow({
       className="kn-card"
       style={{
         opacity: server.enabled && !isPaused ? 1 : 0.65,
-        borderColor: isPaused ? 'rgba(245,158,11,0.2)' : undefined,
-        background: isPaused ? 'rgba(245,158,11,0.03)' : undefined,
+        borderColor: isPaused ? 'color-mix(in srgb, var(--warn) 20%, transparent)' : undefined,
+        background: isPaused ? 'color-mix(in srgb, var(--warn) 3%, transparent)' : undefined,
       }}
     >
       {/* Main row */}
@@ -290,9 +294,9 @@ function ServerRow({
         <div
           className="row-icon"
           style={{
-            width: 32, height: 32, borderRadius: 9, flexShrink: 0,
-            background: isPaused ? 'rgba(245,158,11,0.1)' : 'rgba(124,108,243,0.12)',
-            color: isPaused ? 'var(--amber)' : 'var(--neural)',
+            width: 32, height: 32, borderRadius: 'var(--r-ctl)', flexShrink: 0,
+            background: isPaused ? 'color-mix(in srgb, var(--warn) 10%, transparent)' : 'color-mix(in srgb, var(--neural) 12%, transparent)',
+            color: isPaused ? 'var(--warn)' : 'var(--neural)',
           }}
         >
           <Cpu size={14} />
@@ -301,14 +305,15 @@ function ServerRow({
         {/* Name + badges + health */}
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 2 }}>
-            <span style={{ fontSize: 13.5, fontWeight: 500, color: 'var(--text-primary)' }}>
+            <span style={{ fontSize: 'var(--fs-md)', fontWeight: 500, color: 'var(--text)' }}>
               {server.name}
             </span>
             <TransportBadge t={server.transport} />
+            <DefaultMarks isDefault={server.is_default} />
             {isPaused && (
               <span
                 title="This MCP is paused because its project is paused. Resume the project to re-enable."
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.3)', color: 'var(--amber)' }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: 4, background: 'color-mix(in srgb, var(--warn) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--warn) 30%, transparent)', color: 'var(--warn)' }}
               >
                 ⊘ PROJECT PAUSED
               </span>
@@ -316,7 +321,7 @@ function ServerRow({
             {!isPaused && server.project_id && (
               <span
                 title={`Scoped to project: ${projectName ?? server.project_id}`}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 4, background: 'rgba(0,212,160,0.1)', border: '1px solid rgba(0,212,160,0.25)', color: 'var(--success)' }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: 4, background: 'color-mix(in srgb, var(--ok) 10%, transparent)', border: '1px solid color-mix(in srgb, var(--ok) 25%, transparent)', color: 'var(--ok)' }}
               >
                 <FolderOpen size={9} />
                 {projectName ?? 'PROJECT'}
@@ -325,12 +330,12 @@ function ServerRow({
           </div>
           <HealthDot health={health} />
           {server.name === 'playwright' && (
-            <p style={{ margin: '3px 0 0', fontSize: 10.5, color: 'var(--text-dim)' }}>
+            <p style={{ margin: '3px 0 0', fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
               Browser automation — lets the agent open and test the app it builds.
             </p>
           )}
           {syncError && (
-            <p style={{ margin: '3px 0 0', fontSize: 10.5, color: 'var(--danger)' }}>
+            <p style={{ margin: '3px 0 0', fontSize: 'var(--fs-xs)', color: 'var(--bad)' }}>
               {syncError} — use Sync to retry.
             </p>
           )}
@@ -344,7 +349,7 @@ function ServerRow({
             className="icon-btn"
             style={{
               width: 26, height: 26, padding: 0,
-              color: syncing ? 'var(--eva-primary)' : 'var(--text-muted)',
+              color: syncing ? 'var(--accent)' : 'var(--text-3)',
               opacity: (!server.enabled || isPaused) ? 0.35 : 1,
               cursor: (!server.enabled || isPaused || syncing) ? 'default' : 'pointer',
             }}
@@ -352,28 +357,28 @@ function ServerRow({
             disabled={!server.enabled || isPaused || syncing}
             onClick={onSync}
           >
-            <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
+            <RefreshCw size={13} className={syncing ? 'u-spin' : ''} />
           </button>
 
           {/* Enable toggle — paused / loading / normal */}
           {isPaused ? (
             <span
               title="This MCP is paused because its project is paused. Resume the project to re-enable."
-              style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--amber)', opacity: 0.5, cursor: 'not-allowed' }}
+              style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--warn)', opacity: 0.5, cursor: 'not-allowed' }}
             >
               <ToggleLeft size={18} />
             </span>
           ) : toggling ? (
             <span
               title={server.enabled ? 'Disabling…' : 'Connecting…'}
-              style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', color: server.enabled ? 'var(--text-dim)' : 'var(--success)' }}
+              style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', color: server.enabled ? 'var(--text-3)' : 'var(--ok)' }}
             >
-              <Loader2 size={13} className="animate-spin" />
+              <Loader2 size={13} className="u-spin" />
             </span>
           ) : (
             <button
               className="icon-btn"
-              style={{ width: 26, height: 26, padding: 0, color: server.enabled ? 'var(--success)' : 'var(--text-muted)' }}
+              style={{ width: 26, height: 26, padding: 0, color: server.enabled ? 'var(--ok)' : 'var(--text-3)' }}
               title={server.enabled ? 'Disable server' : 'Enable server'}
               onClick={() => onToggleEnabled(!server.enabled)}
             >
@@ -381,15 +386,17 @@ function ServerRow({
             </button>
           )}
 
-          {/* Edit */}
-          <button
-            className="icon-btn"
-            style={{ width: 26, height: 26, padding: 0 }}
-            title="Edit"
-            onClick={onEdit}
-          >
-            <Edit3 size={13} />
-          </button>
+          {/* Edit (not on one of EVA's defaults: only its switch can change; add your own MCP to change the rest) */}
+          {!server.is_default && (
+            <button
+              className="icon-btn"
+              style={{ width: 26, height: 26, padding: 0 }}
+              title="Edit"
+              onClick={onEdit}
+            >
+              <Edit3 size={13} />
+            </button>
+          )}
 
           {/* Delete */}
           <button
@@ -397,11 +404,11 @@ function ServerRow({
             style={{ width: 26, height: 26, padding: 0 }}
             title="Delete"
             disabled={deleting}
-            onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
+            onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
             onMouseLeave={e => (e.currentTarget.style.color = '')}
-            onClick={onDelete}
+            onClick={() => { if (server.is_default) onAskDelete(); else onDelete() }}
           >
-            {deleting ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+            {deleting ? <Loader2 size={13} className="u-spin" /> : <Trash2 size={13} />}
           </button>
         </div>
 
@@ -416,7 +423,17 @@ function ServerRow({
         </button>
       </div>
 
+      {/* Deleting one of EVA's defaults: it stays deleted through updates until restored */}
+      {confirmingDelete && (
+        <div className="flex items-center gap-2" style={{ padding: '8px 14px', borderTop: '1px solid var(--border)', background: 'color-mix(in srgb, var(--bad) 5%, transparent)' }}>
+          <span style={{ flex: 1, fontSize: 'var(--fs-xs)', color: 'var(--text-2)' }}>{deleteDefaultText('mcp', server.name)}</span>
+          <button className="btn danger" style={{ fontSize: 'var(--fs-xs)' }} onClick={onDelete} disabled={deleting}>Delete</button>
+          <button className="btn ghost" style={{ fontSize: 'var(--fs-xs)' }} onClick={onCancelDelete}>Cancel</button>
+        </div>
+      )}
+
       {/* Expanded detail */}
+      {expanded && server.is_default && <div style={{ padding: '10px 14px 0' }}><ReadOnlyNotice kind="mcp" /></div>}
       {expanded && <ServerDetail server={server} />}
     </div>
   )
@@ -442,20 +459,20 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
   return (
     <div
       className="m-6 rounded-xl"
-      style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-mid)' }}
+      style={{ background: 'var(--surface-1)', border: '1px solid var(--border)' }}
     >
       {/* Form header */}
       <div
         className="flex items-center justify-between px-5 py-4"
-        style={{ borderBottom: '1px solid var(--border-dim)' }}
+        style={{ borderBottom: '1px solid var(--border)' }}
       >
         <div className="flex items-center gap-2">
           <Plug2 size={15} style={{ color: 'var(--neural)' }} />
-          <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+          <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
             {isNew ? 'Add MCP Server' : 'Edit MCP Server'}
           </span>
         </div>
-        <button onClick={onCancel} style={{ color: 'var(--text-muted)' }}>
+        <button onClick={onCancel} style={{ color: 'var(--text-3)' }}>
           <X size={15} />
         </button>
       </div>
@@ -465,15 +482,15 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
 
         {/* Name */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-            Server Name <span style={{ color: 'var(--danger)' }}>*</span>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
+            Server Name <span style={{ color: 'var(--bad)' }}>*</span>
           </label>
           <input
             className="w-full px-3 py-2 rounded-lg text-sm"
             style={{
-              background: 'var(--bg-surface2)',
-              border: `1px solid ${nameHasDelimiter ? 'rgba(255,77,109,0.4)' : 'var(--border-mid)'}`,
-              color: 'var(--text-primary)',
+              background: 'var(--surface-2)',
+              border: `1px solid ${nameHasDelimiter ? 'color-mix(in srgb, var(--bad) 40%, transparent)' : 'var(--border)'}`,
+              color: 'var(--text)',
               outline: 'none',
             }}
             placeholder="e.g. my-filesystem-server"
@@ -481,7 +498,7 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
             onChange={e => f('name', e.target.value)}
           />
           {nameHasDelimiter && (
-            <p style={{ fontSize: 11.5, color: 'var(--danger)', margin: 0 }}>
+            <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', margin: 0 }}>
               "__" is reserved and can't be used in a server name
             </p>
           )}
@@ -489,7 +506,7 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
 
         {/* Transport */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Transport</label>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Transport</label>
           <div className="flex gap-2">
             {(['stdio', 'sse', 'http'] as const).map(t => (
               <button
@@ -497,8 +514,8 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
                 onClick={() => f('transport', t)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all"
                 style={form.transport === t
-                  ? { background: 'rgba(124,108,243,0.18)', border: '1px solid rgba(124,108,243,0.4)', color: 'var(--neural)' }
-                  : { background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-muted)' }
+                  ? { background: 'color-mix(in srgb, var(--neural) 18%, transparent)', border: '1px solid color-mix(in srgb, var(--neural) 40%, transparent)', color: 'var(--neural)' }
+                  : { background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }
                 }
               >
                 {t === 'stdio' ? <Terminal size={11} /> : t === 'sse' ? <Activity size={11} /> : <Globe size={11} />}
@@ -506,7 +523,7 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
               </button>
             ))}
           </div>
-          <p className="text-xs" style={{ color: 'var(--text-dim)' }}>
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>
             {form.transport === 'stdio'
               ? 'Launches a local process via standard I/O. Requires a command.'
               : form.transport === 'sse'
@@ -517,17 +534,17 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
 
         {/* Project scope — V5.7 */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-            Project <span className="font-normal" style={{ color: 'var(--text-dim)' }}>(optional — leave blank for global)</span>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
+            Project <span className="font-normal" style={{ color: 'var(--text-3)' }}>(optional — leave blank for global)</span>
           </label>
           <select
             value={form.project_id}
             onChange={e => f('project_id', e.target.value)}
             className="w-full px-3 py-2 rounded-lg text-sm"
             style={{
-              background: 'var(--bg-surface2)',
-              border: '1px solid var(--border-mid)',
-              color: form.project_id ? 'var(--text-primary)' : 'var(--text-dim)',
+              background: 'var(--surface-2)',
+              border: '1px solid var(--border)',
+              color: form.project_id ? 'var(--text)' : 'var(--text-3)',
               outline: 'none',
             }}
           >
@@ -536,7 +553,7 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
-          <p className="text-xs" style={{ color: 'var(--text-dim)' }}>
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>
             Global MCPs are available to all conversations. Project MCPs are paused automatically when the project is paused or archived.
           </p>
         </div>
@@ -545,16 +562,16 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
         {form.transport === 'stdio' && (
           <>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                Command <span style={{ color: 'var(--danger)' }}>*</span>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
+                Command <span style={{ color: 'var(--bad)' }}>*</span>
               </label>
               <input
                 className="w-full px-3 py-2 rounded-lg text-sm"
                 style={{
-                  background: 'var(--bg-surface2)',
-                  border: '1px solid var(--border-mid)',
-                  color: 'var(--text-primary)',
-                  fontFamily: 'JetBrains Mono, monospace',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text)',
+                  fontFamily: 'var(--font-mono)',
                   outline: 'none',
                 }}
                 placeholder="e.g. npx or /usr/local/bin/mcp-server"
@@ -563,16 +580,16 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                Arguments <span className="font-normal" style={{ color: 'var(--text-dim)' }}>(comma-separated)</span>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
+                Arguments <span className="font-normal" style={{ color: 'var(--text-3)' }}>(comma-separated)</span>
               </label>
               <input
                 className="w-full px-3 py-2 rounded-lg text-sm"
                 style={{
-                  background: 'var(--bg-surface2)',
-                  border: '1px solid var(--border-mid)',
-                  color: 'var(--text-primary)',
-                  fontFamily: 'JetBrains Mono, monospace',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text)',
+                  fontFamily: 'var(--font-mono)',
                   outline: 'none',
                 }}
                 placeholder="e.g. @modelcontextprotocol/server-filesystem, /home/user"
@@ -586,16 +603,16 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
         {/* SSE / HTTP URL */}
         {form.transport !== 'stdio' && (
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-              URL <span style={{ color: 'var(--danger)' }}>*</span>
+            <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
+              URL <span style={{ color: 'var(--bad)' }}>*</span>
             </label>
             <input
               className="w-full px-3 py-2 rounded-lg text-sm"
               style={{
-                background: 'var(--bg-surface2)',
-                border: '1px solid var(--border-mid)',
-                color: 'var(--text-primary)',
-                fontFamily: 'JetBrains Mono, monospace',
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                color: 'var(--text)',
+                fontFamily: 'var(--font-mono)',
                 outline: 'none',
               }}
               placeholder={form.transport === 'sse'
@@ -610,12 +627,12 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
         {/* Enabled */}
         <div className="flex items-center justify-between">
           <div>
-            <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Enable on save</p>
-            <p className="text-xs" style={{ color: 'var(--text-dim)' }}>Disabled servers are not connected or available to agents</p>
+            <p className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Enable on save</p>
+            <p className="text-xs" style={{ color: 'var(--text-3)' }}>Disabled servers are not connected or available to agents</p>
           </div>
           <button
             onClick={() => f('enabled', !form.enabled)}
-            style={{ color: form.enabled ? 'var(--success)' : 'var(--text-dim)' }}
+            style={{ color: form.enabled ? 'var(--ok)' : 'var(--text-3)' }}
           >
             {form.enabled ? <ToggleRight size={26} /> : <ToggleLeft size={26} />}
           </button>
@@ -625,12 +642,12 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
       {/* Footer */}
       <div
         className="flex items-center justify-end gap-2 px-5 py-4"
-        style={{ borderTop: '1px solid var(--border-dim)' }}
+        style={{ borderTop: '1px solid var(--border)' }}
       >
         <button
           onClick={onCancel}
           className="px-4 py-2 rounded-lg text-xs font-medium transition-colors"
-          style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-muted)' }}
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-3)' }}
         >
           Cancel
         </button>
@@ -639,13 +656,13 @@ function ServerForm({ form, setForm, onSave, onCancel, isNew, isPending, canSave
           disabled={!canSave || isPending}
           className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-all"
           style={{
-            background: canSave && !isPending ? 'rgba(124,108,243,0.2)' : 'rgba(255,255,255,0.04)',
-            border: `1px solid ${canSave && !isPending ? 'rgba(124,108,243,0.4)' : 'var(--border-dim)'}`,
-            color: canSave && !isPending ? 'var(--neural)' : 'var(--text-dim)',
+            background: canSave && !isPending ? 'color-mix(in srgb, var(--neural) 20%, transparent)' : 'color-mix(in srgb, var(--text) 4%, transparent)',
+            border: `1px solid ${canSave && !isPending ? 'color-mix(in srgb, var(--neural) 40%, transparent)' : 'var(--border)'}`,
+            color: canSave && !isPending ? 'var(--neural)' : 'var(--text-3)',
             cursor: canSave && !isPending ? 'pointer' : 'not-allowed',
           }}
         >
-          {isPending ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} />}
+          {isPending ? <Loader2 size={12} className="u-spin" /> : <CheckCircle2 size={12} />}
           {isPending ? 'Saving…' : isNew ? 'Add Server' : 'Save Changes'}
         </button>
       </div>
@@ -661,15 +678,15 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
         className="flex items-center justify-center rounded-2xl"
         style={{
           width: 64, height: 64,
-          background: 'linear-gradient(135deg, rgba(124,108,243,0.14), rgba(0,201,255,0.08))',
-          border: '1px solid rgba(124,108,243,0.22)',
+          background: 'linear-gradient(135deg, color-mix(in srgb, var(--neural) 14%, transparent), color-mix(in srgb, var(--accent) 8%, transparent))',
+          border: '1px solid color-mix(in srgb, var(--neural) 22%, transparent)',
         }}
       >
         <Plug2 size={28} style={{ color: 'var(--neural)', opacity: 0.7 }} />
       </div>
       <div className="text-center max-w-xs">
-        <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>No MCP servers configured</p>
-        <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+        <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text)' }}>No MCP servers configured</p>
+        <p className="text-xs" style={{ color: 'var(--text-3)' }}>
           Connect external tools, databases, and services via the Model Context Protocol. Servers expose resources and prompts that agents can use.
         </p>
       </div>
@@ -677,8 +694,8 @@ function EmptyState({ onAdd }: { onAdd: () => void }) {
         onClick={onAdd}
         className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all"
         style={{
-          background: 'rgba(124,108,243,0.16)',
-          border: '1px solid rgba(124,108,243,0.32)',
+          background: 'color-mix(in srgb, var(--neural) 16%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--neural) 32%, transparent)',
           color: 'var(--neural)',
         }}
       >
@@ -747,6 +764,8 @@ export default function MCPPanel() {
     onSuccess:  () => {
       qc.invalidateQueries({ queryKey: ['mcp'] })
       qc.invalidateQueries({ queryKey: ['mcp-health'] })
+      qc.invalidateQueries({ queryKey: ['defaults'] })
+      setConfirmDeleteId(null)
     },
   })
 
@@ -784,11 +803,14 @@ export default function MCPPanel() {
   // Section 91 — (re)seed default MCP configs (e.g. Playwright). Insert-only
   // and idempotent, so this is safe to click repeatedly — a config that
   // already exists is reported in mcps_skipped, never duplicated/overwritten.
+  // ORG-01: this is now the defaults sync for MCPs: brings EVA's default MCPs up to date; one the user deleted stays deleted (Restore below)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [seedResult, setSeedResult] = useState<SeedDefaultMCPsResponse | null>(null)
   const { mutate: seedDefaults, isPending: seeding } = useMutation({
     mutationFn: () => mcpApi.seedDefaults(),
     onSuccess:  data => {
       qc.invalidateQueries({ queryKey: ['mcp'] })
+      qc.invalidateQueries({ queryKey: ['defaults'] })
       setSeedResult(data)
       setTimeout(() => setSeedResult(null), 6000)
     },
@@ -830,7 +852,9 @@ export default function MCPPanel() {
     if (!mcpBrowseId || servers.length === 0) return
     const target = servers.find(s => s.id === mcpBrowseId)
     if (target) {
-      openEdit(target)
+      // one of EVA's defaults has no edit form (only its switch changes): show its details instead
+      if (target.is_default) setExpandedId(target.id)
+      else openEdit(target)
       clearMCPBrowse()   // clear so re-opening the panel later shows the list
     }
   // openEdit is stable within the render — safe to omit from deps
@@ -875,8 +899,8 @@ export default function MCPPanel() {
         <div
           className="dh-icon"
           style={{
-            background: 'linear-gradient(135deg, rgba(124,108,243,0.18), rgba(0,201,255,0.1))',
-            borderColor: 'rgba(124,108,243,0.3)',
+            background: 'linear-gradient(135deg, color-mix(in srgb, var(--neural) 18%, transparent), color-mix(in srgb, var(--accent) 10%, transparent))',
+            borderColor: 'color-mix(in srgb, var(--neural) 30%, transparent)',
             color: 'var(--neural)',
           }}
         >
@@ -897,14 +921,14 @@ export default function MCPPanel() {
             <div
               style={{
                 position: 'absolute', bottom: '100%', right: 0, marginBottom: 8,
-                background: 'var(--bg-surface3)', border: '1px solid var(--border-mid)',
-                borderRadius: 8, padding: '8px 12px', fontSize: 11.5, color: 'var(--text-secondary)',
-                whiteSpace: 'nowrap', boxShadow: '0 4px 20px rgba(0,0,0,0.5)', zIndex: 10,
+                background: 'var(--surface-3)', border: '1px solid var(--border)',
+                borderRadius: 'var(--r-ctl)', padding: '8px 12px', fontSize: 'var(--fs-xs)', color: 'var(--text-2)',
+                whiteSpace: 'nowrap', boxShadow: 'var(--shadow-pop)', zIndex: 10,
               }}
             >
-              {seedResult.mcps_seeded} added, {seedResult.mcps_skipped} already present
+              {seedResult.mcps_seeded} added, {seedResult.mcps_skipped} unchanged
               {seedResult.mcps_pending_install.length > 0 && (
-                <div style={{ marginTop: 4, color: 'var(--amber)' }}>
+                <div style={{ marginTop: 4, color: 'var(--warn)' }}>
                   {seedResult.mcps_pending_install.map(p => `${p.name} needs ${p.missing.join(', ')}`).join(' · ')}
                 </div>
               )}
@@ -912,12 +936,12 @@ export default function MCPPanel() {
           )}
           <button
             className="btn ghost"
-            style={{ fontSize: 12, gap: 5 }}
-            title="Add any default MCPs (e.g. Playwright) this account is missing — safe to click again, existing ones are skipped"
+            style={{ fontSize: 'var(--fs-xs)', gap: 5 }}
+            title="Bring EVA's default MCP servers up to date. One you deleted stays deleted: restore it under Deleted defaults."
             onClick={() => seedDefaults()}
             disabled={seeding}
           >
-            <RefreshCw size={12} className={seeding ? 'animate-spin' : ''} /> Restore default MCPs
+            <RefreshCw size={12} className={seeding ? 'u-spin' : ''} /> Sync defaults
           </button>
           <button
             className="icon-btn"
@@ -954,8 +978,8 @@ export default function MCPPanel() {
         {!editingId && (
           <>
             {isLoading && (
-              <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                <Loader2 size={16} className="animate-spin" /> Loading servers…
+              <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-sm)' }}>
+                <Loader2 size={16} className="u-spin" /> Loading servers…
               </div>
             )}
 
@@ -979,10 +1003,16 @@ export default function MCPPanel() {
                     syncing={syncing && syncVars === s.id}
                     projectName={s.project_id ? (projectMap[s.project_id] ?? null) : null}
                     syncError={syncErrors[s.id]}
+                    confirmingDelete={confirmDeleteId === s.id}
+                    onAskDelete={() => setConfirmDeleteId(s.id)}
+                    onCancelDelete={() => setConfirmDeleteId(null)}
                   />
                 ))}
               </>
             )}
+
+            {/* ORG-01: EVA's default MCP servers the user deleted (Restore), or that a server of their own keeps out */}
+            {!isLoading && <DeletedDefaults kind="mcp" />}
           </>
         )}
       </div>

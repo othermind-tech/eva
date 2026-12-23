@@ -376,6 +376,29 @@ if ($pyzText -notmatch "'pypdf'") {
 }
 Write-Host "  Bundle check OK: pypdf present, no PyMuPDF." -ForegroundColor Gray
 
+# EVA's defaults pack (ORG-01: manifest, agents, skills, MCPs) is one folder that eva.spec copies to
+# _internal/defaults. The backend reads its manifest.json at start-up, so check here that the manifest
+# and every file of the source pack made it into the bundle, and that every manifest item has its file.
+# (The smoke test also compares the served counts with the manifest; this fails earlier and says which file.)
+$packSrc = Join-Path $BackendDir "defaults"
+$packDst = Join-Path $internalDir "defaults"
+$packManifest = Join-Path $packDst "manifest.json"
+if (-not (Test-Path $packManifest)) {
+  Write-Host "  ERROR: defaults pack missing from the bundle ($packManifest). Is ('defaults', 'defaults') still in eva.spec?" -ForegroundColor Red
+  exit 1
+}
+$packFiles = @(Get-ChildItem $packSrc -Recurse -File | ForEach-Object { $_.FullName.Substring($packSrc.Length).TrimStart('\') })
+$packMissing = @($packFiles | Where-Object { -not (Test-Path (Join-Path $packDst $_)) })
+$packItems = @((Get-Content $packManifest -Raw | ConvertFrom-Json).items)
+$itemsMissing = @($packItems | Where-Object { -not (Test-Path (Join-Path $packDst $_.path)) })
+if ($packMissing.Count -or $itemsMissing.Count) {
+  Write-Host "  ERROR: the defaults pack in the bundle is incomplete." -ForegroundColor Red
+  $packMissing | ForEach-Object { Write-Host "    not bundled: $_" -ForegroundColor Red }
+  $itemsMissing | ForEach-Object { Write-Host "    manifest item without a file: $($_.kind) $($_.name) ($($_.path))" -ForegroundColor Red }
+  exit 1
+}
+Write-Host "  Defaults pack OK: $($packItems.Count) manifest items, $($packFiles.Count) files bundled." -ForegroundColor Gray
+
 # ── Step 7: Smoke test the packaged exe ──────────────────────────────────────
 # Runs the real eva-backend.exe against a throw-away database on port 8000 and
 # checks tools, agents, skills, MCPs, a PDF through ingest + search, a locked PDF.

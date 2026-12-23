@@ -32,13 +32,15 @@ from core.types import (
     ReasoningChunk,
     StreamChunk,
     TextChunk,
-    ToolCallChunk,
     UsageChunk,
 )
 from core.error_handling import classify_error
 from providers.usage import make_usage_chunk
 from core.providers.reasoning_support import ollama_think_value
-from utils.tool_normalizer import normalize_tool_arguments
+from utils.tool_normalizer import build_tool_calls
+from providers.replay import policy_for, prepare_outgoing
+
+_REPLAY_POLICY = policy_for("ollama_cloud")  # TR-01: what this provider needs back in assistant messages
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +75,7 @@ class OllamaCloudHandler:
     Key behavioural notes
     ----------------------
     - Uses the openai Python SDK with base_url="https://ollama.com/v1".
-    - Tool arguments arrive as JSON strings (OpenAI format) — normalize_tool_arguments
+    - Tool arguments arrive as JSON strings (OpenAI format) — build_tool_calls (utils/tool_normalizer.py)
       is applied exactly as in openai_handler.
     - Streaming: accumulates tool-call fragments across deltas; yields complete
       ToolCallChunks only when finish_reason == "tool_calls".
@@ -138,6 +140,7 @@ class OllamaCloudHandler:
         # the cost angle regardless: this handler's own docstring notes
         # Ollama Cloud is subscription-based with no per-token pricing, so
         # even if caching lands it would show up as latency, not $ savings.
+        messages = prepare_outgoing(messages, _REPLAY_POLICY)   # TR-01: private keys never reach the provider
         msg_list = (
             [{"role": "system", "content": system_prompt}] + messages
             if system_prompt
@@ -217,12 +220,9 @@ class OllamaCloudHandler:
                     yield ReasoningChunk(content=r)
 
                 if getattr(msg, "tool_calls", None):
-                    for c in msg.tool_calls:
-                        yield ToolCallChunk(
-                            call_id=c.id,
-                            tool_name=c.function.name,
-                            arguments=normalize_tool_arguments(c.function.arguments),
-                        )
+                    for chunk in build_tool_calls(
+                            [(c.id, c.function.name, c.function.arguments) for c in msg.tool_calls], choice.finish_reason):
+                        yield chunk
                     # Usage comes after tool calls too
                     if getattr(response, "usage", None):
                         u = response.usage
@@ -361,14 +361,12 @@ class OllamaCloudHandler:
 
                     # Finish
                     if choice.finish_reason is not None:
-                        if choice.finish_reason == "tool_calls" and _tc_acc:
-                            for idx in sorted(_tc_acc.keys()):
-                                tc = _tc_acc[idx]
-                                yield ToolCallChunk(
-                                    call_id=tc["id"],
-                                    tool_name=tc["name"],
-                                    arguments=normalize_tool_arguments(tc["arguments"]),
-                                )
+                        if _tc_acc and choice.finish_reason in ("tool_calls", "length"):
+                            # also when cut off ("length"): the call is answered, never silently dropped
+                            for call_chunk in build_tool_calls(
+                                    [(_tc_acc[i]["id"], _tc_acc[i]["name"], _tc_acc[i]["arguments"]) for i in sorted(_tc_acc)],
+                                    choice.finish_reason):
+                                yield call_chunk
                         else:
                             yield TextChunk(
                                 content="",

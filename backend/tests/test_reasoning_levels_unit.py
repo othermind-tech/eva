@@ -120,15 +120,26 @@ class TestAnthropicReasoningSupportInHouse(unittest.TestCase):
         self.assertIsInstance(result["budget_tokens"], int)
         self.assertGreater(result["budget_tokens"], 0)
 
-    def test_thinking_param_adaptive_model_returns_effort_shape(self):
+    def test_thinking_param_adaptive_model_returns_the_documented_shape(self):
+        # TR-02: the depth is NOT inside `thinking` (it used to be); it goes in output_config (anthropic_effort_param).
         from core.providers.reasoning_support import anthropic_thinking_param
-        result = anthropic_thinking_param("high", "claude-opus-4-8")
-        self.assertEqual(result, {"type": "adaptive", "effort": "high"})
+        self.assertEqual(anthropic_thinking_param("high", "claude-opus-4-8"), {"type": "adaptive"})
+        self.assertEqual(anthropic_thinking_param("xhigh", "claude-opus-4-8"), {"type": "adaptive"})
 
-    def test_thinking_param_adaptive_model_snaps_out_of_range_level(self):
-        from core.providers.reasoning_support import anthropic_thinking_param
-        result = anthropic_thinking_param("xhigh", "claude-opus-4-8")
-        self.assertEqual(result, {"type": "adaptive", "effort": "high"})
+    def test_effort_param_adaptive_model_returns_output_config(self):
+        from core.providers.reasoning_support import anthropic_effort_param
+        self.assertEqual(anthropic_effort_param("high", "claude-opus-4-8"), {"effort": "high"})
+
+    def test_effort_param_snaps_out_of_range_level(self):
+        from core.providers.reasoning_support import anthropic_effort_param
+        self.assertEqual(anthropic_effort_param("xhigh", "claude-opus-4-8"), {"effort": "high"})
+        self.assertEqual(anthropic_effort_param("minimal", "claude-opus-4-8"), {"effort": "low"})
+
+    def test_effort_param_is_none_when_there_is_nothing_to_send(self):
+        from core.providers.reasoning_support import anthropic_effort_param
+        self.assertIsNone(anthropic_effort_param(None, "claude-opus-4-8"))
+        self.assertIsNone(anthropic_effort_param("off", "claude-opus-4-8"))
+        self.assertIsNone(anthropic_effort_param("high", "claude-opus-4-1-20250805"))   # budget style: the budget is the depth
 
     def test_temperature_allowed_on_unrestricted_model(self):
         from core.providers.reasoning_support import anthropic_supports_temperature
@@ -278,7 +289,7 @@ class TestOpenAITokenParamRetry(unittest.TestCase):
                 self.param = param
 
         async def run():
-            h = OpenAIHandler({"api_key": "sk-fake", "model": "future-reasoning-model-not-in-any-list"})
+            h = OpenAIHandler({"api_key": "sk-fake", "model": "future-reasoning-model-not-in-any-list", "openai_api": "chat"})   # TR-03: the chat path
             _LEARNED_TOKEN_LIMIT_PARAM.pop(h.model, None)  # isolate from other test runs
             calls = {"n": 0}
 
@@ -308,7 +319,7 @@ class TestOpenAITokenParamRetry(unittest.TestCase):
         from providers.handlers.openai_handler import OpenAIHandler
 
         async def run():
-            h = OpenAIHandler({"api_key": "sk-fake", "model": "gpt-4o"})
+            h = OpenAIHandler({"api_key": "sk-fake", "model": "gpt-4o", "openai_api": "chat"})   # TR-03: the chat path
             calls = {"n": 0}
 
             async def fake_create(**kwargs):

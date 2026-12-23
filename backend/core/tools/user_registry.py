@@ -8,6 +8,9 @@ from .base import ToolBase
 # progressive disclosure is active, regardless of promotion state.
 # describe_tool is the gateway for promoting other tools.
 _ALWAYS_ACTIVE_TOOLS = {"describe_tool"}
+_MAKES_SCRATCH = frozenset({"write_file", "edit_file", "shell", "background_process", "http_request"})      # P-27
+# Run modes that have a user to talk to (a tool marked interactive_only exists only in these).
+_INTERACTIVE_MODES = {"conversational", "plan_execute"}
 
 
 class UserToolRegistry:
@@ -66,6 +69,10 @@ class UserToolRegistry:
                 for name, cls in self.tools.items()
                 if name in allowed_default_tools or name in _ALWAYS_ACTIVE_TOOLS
             }
+            # P-27: a daemon or helper that can write files or run commands makes scratch, so it can also clear it (scratch_clear
+            # touches nothing but the caller's own scratch). Its configured list need not name it.
+            if self.tools.keys() & _MAKES_SCRATCH and "scratch_clear" in DefaultToolRegistry.all():
+                self.tools["scratch_clear"] = DefaultToolRegistry.all()["scratch_clear"]
 
         # Load selected custom tools
         for name, tool_cls in CustomToolRegistry.all().items():
@@ -83,6 +90,11 @@ class UserToolRegistry:
                 if manifest.name in enabled_tools:
                     self.tools[manifest.name] = build_toolbase_subclass_from_manifest(manifest)
 
+        # UX-03: a tool that talks to the user (ask_user) is for a run that has one. A daemon, a subagent or a helper builds its registry with
+        # no mode, so it never gets it (an unattended run cannot be asked).
+        if execution_mode not in _INTERACTIVE_MODES:
+            self.tools = {name: cls for name, cls in self.tools.items() if not getattr(cls, "interactive_only", False)}
+
         # In conversational (Chat) mode, exclude tools that require agent/PEV context.
         # Uses chat_excluded (canonical V5.0) with fallback to legacy agent_only flag.
         if execution_mode == "conversational":
@@ -94,6 +106,10 @@ class UserToolRegistry:
                     or getattr(cls, "agent_only", False)
                 )
             }
+
+        # T-04: a plan-and-execute run's agent has no checklist tool (the plan runner writes the checklist from the plan's steps).
+        if execution_mode == "plan_execute":
+            self.tools = {name: cls for name, cls in self.tools.items() if not getattr(cls, "plan_excluded", False)}
 
         # Category-based filtering (B1): restrict tool set to allowed categories.
         # None means no category restriction (all categories allowed).
@@ -136,6 +152,29 @@ class UserToolRegistry:
                 return True
 
         return False
+
+    def add_category(self, category: str) -> list:
+        """
+        Add the default tools of one category that this registry's category filter left out (A-23): a chat that belongs
+        to a project gets the "project" tools although plain chat does not. A tool already present is left alone, and the
+        chat-mode exclusion (chat_excluded / agent_only) still applies. Returns the names added; they become reachable the
+        usual way (the manifest lists them, describe_tool or a session tool list promotes them).
+        """
+        added = []
+        for name, cls in DefaultToolRegistry.all().items():
+            if getattr(cls, "category", "general") != category or name in self.tools:
+                continue
+            if self._execution_mode == "conversational" and (
+                getattr(cls, "chat_excluded", False) or getattr(cls, "agent_only", False)
+            ):
+                continue
+            if self._execution_mode == "plan_execute" and getattr(cls, "plan_excluded", False):
+                continue
+            if getattr(cls, "interactive_only", False) and self._execution_mode not in _INTERACTIVE_MODES:
+                continue
+            self.tools[name] = cls
+            added.append(name)
+        return added
 
     def get_active_tool_classes(self) -> Dict[str, Type[ToolBase]]:
         """

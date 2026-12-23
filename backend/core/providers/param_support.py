@@ -166,6 +166,28 @@ def _ollama_cloud_param_support(model: str) -> ParamSupport:  # noqa: ARG001
 
 
 # ---------------------------------------------------------------------------
+# Moonshot (Kimi)
+# ---------------------------------------------------------------------------
+# OpenAI-compatible endpoint (moonshot_handler.py talks to it with httpx).
+# `max_tokens` is accepted (verified live, 2026-11). `temperature` is NOT
+# sent: Kimi's thinking models (K2 thinking, K3) fix the sampling settings
+# server-side and no documented or verified rule says a custom value is
+# honoured, so this stays on the fail-safe side until a probe proves otherwise.
+def _moonshot_param_support(model: str) -> ParamSupport:  # noqa: ARG001
+    return ParamSupport(supports_temperature=False, token_limit_param="max_tokens")
+
+
+# ---------------------------------------------------------------------------
+# DeepSeek
+# ---------------------------------------------------------------------------
+# OpenAI-compatible endpoint (deepseek_handler.py talks to it with httpx). `max_tokens` is the documented limit
+# parameter. `temperature` is NOT sent: DeepSeek documents that sampling settings have no effect while thinking is
+# on, so sending one would only create a behaviour that looks configurable and is not.
+def _deepseek_param_support(model: str) -> ParamSupport:  # noqa: ARG001
+    return ParamSupport(supports_temperature=False, token_limit_param="max_tokens")
+
+
+# ---------------------------------------------------------------------------
 # LiteLLM passthrough
 # ---------------------------------------------------------------------------
 # The one handler that genuinely calls litellm.acompletion() underneath --
@@ -224,6 +246,8 @@ _PROVIDER_HANDLERS = {
     "groq":         _groq_param_support,
     "ollama":       _ollama_param_support,
     "ollama_cloud": _ollama_cloud_param_support,
+    "moonshot":     _moonshot_param_support,
+    "deepseek":     _deepseek_param_support,
     "litellm":      _litellm_param_support,
 }
 

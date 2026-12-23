@@ -186,6 +186,9 @@ def build_toolbase_subclass_from_manifest(manifest: ToolManifest) -> Type[ToolBa
         description = manifest.description
         args_schema = schema_model
         category = "mcp"
+        # TR-09: what an MCP tool changes is unknown to EVA, so a call is listed (one line per tool) and never undone
+        effects = ("unknown",)
+        effect_line = "Called the external tool"
 
         async def run(self, args: Dict[str, Any]):
             # ConversationExecution has no `db` attribute -- MCPRuntime needs

@@ -81,6 +81,24 @@ export interface Project {
 
 export type ArtifactType = 'tasks' | 'knowledge' | 'policies' | 'journal' | 'errors' | 'project'
 
+// ── Policy proposals (S-17) ──────────────────────────────────────────────────
+// A change to policies.eva made when nobody can be asked (the post-turn project memory, a daemon) waits here
+// while the user's policy_approval_mode asks first. It expires after 7 days and is never applied after that.
+export type PolicyProposalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'failed'
+
+export interface PolicyProposal {
+  id:              string
+  project_id:      string
+  conversation_id: string | null
+  source:          'updater' | 'daemon' | string
+  summary:         string                       // one readable line: what would be added / replaced
+  instruction:     Record<string, unknown>      // exactly what will be applied
+  status:          PolicyProposalStatus
+  created_at:      string
+  expires_at:      string
+  decided_at:      string | null
+}
+
 // ── API client ────────────────────────────────────────────────
 export const projectsApi = {
   list:   () => get<Project[]>('/projects'),
@@ -91,8 +109,24 @@ export const projectsApi = {
   sync:   (id: string) => post<ProjectSyncResponse>(`/projects/${id}/sync`),
 
   /** Fetch one .eva workspace artifact as raw text */
+  // The backend only accepts the file name (`policies.eva`, a bare `policies` is a 400) and answers with
+  // { filename, content }; the tabs show the text.
   getArtifact: (id: string, type: ArtifactType) =>
-    get<string>(`/projects/${id}/artifacts/${type}`),
+    get<{ filename: string; content: string }>(`/projects/${id}/artifacts/${type}.eva`).then(r => r.content),
+
+  /** S-17 — changes to policies.eva that wait for (or were given) a decision, newest first.
+   *  status: pending (default) | approved | rejected | expired | failed | all */
+  listPolicyProposals: (id: string, status: PolicyProposalStatus | 'all' = 'pending') =>
+    get<PolicyProposal[]>(`/projects/${id}/policy-proposals`, { params: { status } }),
+
+  /** Applies the change. 404 unknown, 409 already decided, 410 expired (never applied). `failed` in the answer
+   *  means the text it was meant to replace is gone. */
+  approvePolicyProposal: (id: string, proposalId: string) =>
+    post<PolicyProposal>(`/projects/${id}/policy-proposals/${encodeURIComponent(proposalId)}/approve`),
+
+  /** Drops the change. Same errors as approve. */
+  rejectPolicyProposal: (id: string, proposalId: string) =>
+    post<PolicyProposal>(`/projects/${id}/policy-proposals/${encodeURIComponent(proposalId)}/reject`),
 
   /** List conversations linked to this project */
   listConversations: (id: string) =>

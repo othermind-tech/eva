@@ -49,15 +49,15 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
   })
 
   if (isLoading) return (
-    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading…
+    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading…
     </div>
   )
 
   if (servers.length === 0) return (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
-      <Plug size={24} style={{ color: 'var(--text-muted)' }} />
-      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No MCP servers scoped to this project yet.</p>
+      <Plug size={24} style={{ color: 'var(--text-3)' }} />
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No MCP servers scoped to this project yet.</p>
       <button className="btn ghost" onClick={setViewMCP}>
         <Plus size={12} /> Add MCP server
       </button>
@@ -66,8 +66,8 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
 
   const TRANSPORT_COLOR: Record<string, string> = {
     stdio: 'var(--neural)',
-    sse:   'var(--amber)',
-    http:  'var(--eva-primary)',
+    sse:   'var(--warn)',
+    http:  'var(--accent)',
   }
 
   return (
@@ -83,7 +83,7 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
         const isPaused = s.project_paused
         const isHealthy   = health?.status === 'healthy'
         const isUnhealthy = health?.status === 'unhealthy'
-        const healthColor = isHealthy ? 'var(--success)' : isUnhealthy ? 'var(--danger)' : 'var(--text-dim)'
+        const healthColor = isHealthy ? 'var(--ok)' : isUnhealthy ? 'var(--bad)' : 'var(--text-3)'
         const healthLabel = isHealthy
           ? `${health.latency_ms != null ? `${health.latency_ms}ms` : 'Healthy'}${health.tool_count != null ? ` · ${health.tool_count} tools` : ''}`
           : isUnhealthy  ? (health.error ?? 'Error')
@@ -99,9 +99,9 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
             <div className="kn-head">
               {/* Icon */}
               <div className="row-icon" style={{
-                width: 32, height: 32, borderRadius: 9, flexShrink: 0,
-                background: isPaused ? 'rgba(245,158,11,0.1)' : 'rgba(124,108,243,0.12)',
-                color: isPaused ? 'var(--amber)' : 'var(--neural)',
+                width: 32, height: 32, borderRadius: 'var(--r-ctl)', flexShrink: 0,
+                background: isPaused ? 'color-mix(in srgb, var(--warn) 10%, transparent)' : 'color-mix(in srgb, var(--neural) 12%, transparent)',
+                color: isPaused ? 'var(--warn)' : 'var(--neural)',
               }}>
                 <Cpu size={14} />
               </div>
@@ -109,29 +109,29 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
               {/* Name + transport + health */}
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 }}>
-                  <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
+                  <span style={{ fontSize: 'var(--fs-sm)', fontWeight: 500, color: 'var(--text)' }}>
                     {s.name}
                   </span>
                   <span style={{
-                    fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999,
-                    color: TRANSPORT_COLOR[s.transport] ?? 'var(--text-muted)',
-                    background: 'rgba(255,255,255,0.05)',
-                    border: `1px solid ${TRANSPORT_COLOR[s.transport] ?? 'var(--border-dim)'}44`,
+                    fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: '999px',
+                    color: TRANSPORT_COLOR[s.transport] ?? 'var(--text-3)',
+                    background: 'color-mix(in srgb, var(--text) 5%, transparent)',
+                    border: `1px solid ${TRANSPORT_COLOR[s.transport] ?? 'var(--border)'}44`,
                   }}>
                     {s.transport.toUpperCase()}
                   </span>
                   {isPaused && (
                     <span style={{
-                      fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 4,
-                      background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.3)',
-                      color: 'var(--amber)',
+                      fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 6px', borderRadius: 4,
+                      background: 'color-mix(in srgb, var(--warn) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--warn) 30%, transparent)',
+                      color: 'var(--warn)',
                     }}>
                       ⊘ PAUSED
                     </span>
                   )}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11.5, color: healthColor }}>
-                  <span style={{ width: 6, height: 6, borderRadius: 999, background: healthColor, flexShrink: 0, display: 'inline-block' }} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--fs-xs)', color: healthColor }}>
+                  <span style={{ width: 6, height: 6, borderRadius: '999px', background: healthColor, flexShrink: 0, display: 'inline-block' }} />
                   {healthLabel}
                 </div>
               </div>
@@ -143,25 +143,25 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
                   className="icon-btn"
                   style={{
                     width: 26, height: 26, padding: 0,
-                    color: syncing && syncVars === s.id ? 'var(--eva-primary)' : 'var(--text-muted)',
+                    color: syncing && syncVars === s.id ? 'var(--accent)' : 'var(--text-3)',
                     opacity: (!s.enabled || isPaused) ? 0.35 : 1,
                   }}
                   title={!s.enabled || isPaused ? 'Cannot sync — server inactive' : 'Sync tools'}
                   disabled={!s.enabled || isPaused || (syncing && syncVars === s.id)}
                   onClick={() => doSync(s.id)}
                 >
-                  <RefreshCw size={12} className={syncing && syncVars === s.id ? 'animate-spin' : ''} />
+                  <RefreshCw size={12} className={syncing && syncVars === s.id ? 'u-spin' : ''} />
                 </button>
 
                 {/* Enable toggle */}
                 {toggling && toggleVars?.id === s.id ? (
                   <span style={{ width: 26, height: 26, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <Loader2 size={12} className="animate-spin" style={{ color: 'var(--text-dim)' }} />
+                    <Loader2 size={12} className="u-spin" style={{ color: 'var(--text-3)' }} />
                   </span>
                 ) : (
                   <button
                     className="icon-btn"
-                    style={{ width: 26, height: 26, padding: 0, color: s.enabled ? 'var(--success)' : 'var(--text-muted)', opacity: isPaused ? 0.4 : 1 }}
+                    style={{ width: 26, height: 26, padding: 0, color: s.enabled ? 'var(--ok)' : 'var(--text-3)', opacity: isPaused ? 0.4 : 1 }}
                     title={isPaused ? 'Paused by project' : s.enabled ? 'Disable' : 'Enable'}
                     disabled={isPaused}
                     onClick={() => doToggle({ id: s.id, enabled: !s.enabled })}
@@ -188,19 +188,19 @@ export default function ProjectMCPTab({ projectId }: { projectId: string }) {
                   style={{ width: 26, height: 26, padding: 0 }}
                   title="Delete server"
                   disabled={deleting && deleteVars === s.id}
-                  onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
+                  onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
                   onMouseLeave={e => (e.currentTarget.style.color = '')}
                   onClick={() => doDelete(s.id)}
                 >
                   {deleting && deleteVars === s.id
-                    ? <Loader2 size={12} className="animate-spin" />
+                    ? <Loader2 size={12} className="u-spin" />
                     : <Trash2 size={12} />}
                 </button>
 
                 {/* Expand chevron */}
                 <button
                   className="icon-btn"
-                  style={{ width: 26, height: 26, padding: 0, color: expandedId === s.id ? 'var(--eva-primary)' : 'var(--text-muted)' }}
+                  style={{ width: 26, height: 26, padding: 0, color: expandedId === s.id ? 'var(--accent)' : 'var(--text-3)' }}
                   title={expandedId === s.id ? 'Collapse' : 'Browse resources & prompts'}
                   onClick={() => setExpandedId(expandedId === s.id ? null : s.id)}
                 >

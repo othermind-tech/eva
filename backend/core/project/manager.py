@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from core.security.provenance import PROJECT_NOTES_FRAME
 from utils.workspace import get_project_dir as _get_project_dir
 from core.project.eva_format import (
     read_file,
@@ -231,11 +232,16 @@ class ProjectManager:
             ])
 
         parts: list[str] = []
+        notes_framed = False
         for label, filename in files_to_load:
             raw = read_file(eva_dir / filename)
             if raw:
                 clean = strip_comments(raw)
                 if clean:
+                    # The agent-written notes get the frame (S-16 b); the project description and the policies above them do not.
+                    if label in ("Tasks", "Knowledge", "Errors", "Journal") and not notes_framed:
+                        parts.append(PROJECT_NOTES_FRAME)
+                        notes_framed = True
                     parts.append(clean)
 
         if not parts:

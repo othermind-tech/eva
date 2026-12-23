@@ -62,21 +62,21 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
         >
           <div
             className="flex flex-col gap-4 rounded-2xl p-6 w-[420px] max-w-[90vw]"
-            style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-subtle)', boxShadow: '0 24px 64px rgba(0,0,0,0.5)' }}
+            style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-pop)' }}
             onClick={e => e.stopPropagation()}
           >
             {/* Modal header */}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <UploadCloud size={16} style={{ color: 'var(--eva-primary)' }} />
-                <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Add Files</span>
+                <UploadCloud size={16} style={{ color: 'var(--accent)' }} />
+                <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>Add Files</span>
               </div>
               <button
                 onClick={() => setUploadOpen(false)}
                 className="w-7 h-7 flex items-center justify-center rounded-lg transition-colors"
-                style={{ color: 'var(--text-muted)', background: 'var(--bg-surface2)' }}
-                onMouseEnter={e => (e.currentTarget.style.color = 'var(--text-primary)')}
-                onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+                style={{ color: 'var(--text-3)', background: 'var(--surface-2)' }}
+                onMouseEnter={e => (e.currentTarget.style.color = 'var(--text)')}
+                onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
               >
                 <X size={14} />
               </button>
@@ -89,16 +89,16 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
               onDrop={e => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files) }}
               className="flex flex-col items-center justify-center gap-3 py-10 rounded-xl cursor-pointer transition-all"
               style={{
-                border: `2px dashed ${dragging ? 'var(--eva-primary)' : 'var(--border-dim)'}`,
-                background: dragging ? 'rgba(0,201,255,0.06)' : 'var(--bg-base)',
+                border: `2px dashed ${dragging ? 'var(--accent)' : 'var(--border)'}`,
+                background: dragging ? 'color-mix(in srgb, var(--accent) 6%, transparent)' : 'var(--bg)',
               }}
             >
-              <UploadCloud size={32} style={{ color: dragging ? 'var(--eva-primary)' : 'var(--text-muted)', transition: 'color 0.15s' }} />
+              <UploadCloud size={32} style={{ color: dragging ? 'var(--accent)' : 'var(--text-3)', transition: 'color 0.15s' }} />
               <div className="text-center">
-                <p className="text-sm font-medium" style={{ color: dragging ? 'var(--eva-primary)' : 'var(--text-primary)' }}>
+                <p className="text-sm font-medium" style={{ color: dragging ? 'var(--accent)' : 'var(--text)' }}>
                   {dragging ? 'Release to upload' : 'Drop files here'}
                 </p>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>PDFs, code, docs, images — any file type</p>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-3)' }}>PDFs, code, docs, images — any file type</p>
               </div>
             </div>
 
@@ -106,9 +106,9 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
             <button
               onClick={() => modalInputRef.current?.click()}
               className="flex items-center justify-center gap-2 py-2.5 rounded-xl font-medium text-sm transition-all"
-              style={{ background: 'rgba(0,201,255,0.1)', color: 'var(--eva-primary)', border: '1px solid rgba(0,201,255,0.25)' }}
-              onMouseEnter={e => (e.currentTarget.style.background = 'rgba(0,201,255,0.18)')}
-              onMouseLeave={e => (e.currentTarget.style.background = 'rgba(0,201,255,0.1)')}
+              style={{ background: 'color-mix(in srgb, var(--accent) 10%, transparent)', color: 'var(--accent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)' }}
+              onMouseEnter={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 18%, transparent)')}
+              onMouseLeave={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 10%, transparent)')}
             >
               <FolderOpen size={15} />
               Browse files…
@@ -142,9 +142,9 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
         <button
           onClick={() => setUploadOpen(true)}
           className="flex flex-1 items-center justify-center gap-2 py-2.5 rounded-xl font-medium text-sm transition-all"
-          style={{ background: 'rgba(0,201,255,0.1)', color: 'var(--eva-primary)', border: '1px solid rgba(0,201,255,0.25)' }}
-          onMouseEnter={e => (e.currentTarget.style.background = 'rgba(0,201,255,0.18)')}
-          onMouseLeave={e => (e.currentTarget.style.background = 'rgba(0,201,255,0.1)')}
+          style={{ background: 'color-mix(in srgb, var(--accent) 10%, transparent)', color: 'var(--accent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)' }}
+          onMouseEnter={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 18%, transparent)')}
+          onMouseLeave={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--accent) 10%, transparent)')}
         >
           <Plus size={15} />
           Add Files
@@ -152,10 +152,10 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
         <button
           onClick={() => refetch()}
           className="w-10 h-10 flex items-center justify-center rounded-xl shrink-0 transition-colors"
-          style={{ border: '1px solid var(--border-dim)', background: 'var(--bg-surface1)', color: 'var(--text-muted)' }}
+          style={{ border: '1px solid var(--border)', background: 'var(--surface-1)', color: 'var(--text-3)' }}
           title="Refresh file list"
-          onMouseEnter={e => (e.currentTarget.style.color = 'var(--eva-primary)')}
-          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+          onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
+          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
         >
           <RotateCcw size={13} />
         </button>
@@ -164,28 +164,28 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
 
       {/* In-flight jobs */}
       {activeJobs.map(job => (
-        <div key={job.jobId} className="px-3 py-2 rounded-xl flex items-center gap-2" style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-dim)' }}>
+        <div key={job.jobId} className="px-3 py-2 rounded-xl flex items-center gap-2" style={{ background: 'var(--surface-1)', border: '1px solid var(--border)' }}>
           {job.status === 'failed'
-            ? <Wand2 size={11} style={{ color: 'var(--danger)', flexShrink: 0 }} />
-            : <Loader2 size={11} className="animate-spin shrink-0" style={{ color: 'var(--eva-primary)' }} />}
-          <span className="text-xs flex-1 truncate" style={{ color: 'var(--text-primary)' }}>{job.filename}</span>
-          <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+            ? <Wand2 size={11} style={{ color: 'var(--bad)', flexShrink: 0 }} />
+            : <Loader2 size={11} className="u-spin shrink-0" style={{ color: 'var(--accent)' }} />}
+          <span className="text-xs flex-1 truncate" style={{ color: 'var(--text)' }}>{job.filename}</span>
+          <span className="text-xs shrink-0" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
             {job.status === 'failed' ? 'Failed' : job.status === 'queued' ? 'Queued…' : job.status === 'processing' ? 'Uploading…' : `${job.total > 0 ? Math.round((job.done / job.total) * 100) : 0}%`}
           </span>
         </div>
       ))}
 
-      {isLoading && <div className="flex items-center gap-2 text-xs py-2" style={{ color: 'var(--text-muted)' }}><Loader2 size={12} className="animate-spin" /> Loading…</div>}
+      {isLoading && <div className="flex items-center gap-2 text-xs py-2" style={{ color: 'var(--text-3)' }}><Loader2 size={12} className="u-spin" /> Loading…</div>}
 
       {!isLoading && files.length === 0 && activeJobs.length === 0 && (
-        <p className="text-xs text-center py-4" style={{ color: 'var(--text-muted)' }}>No files yet. Agent-created files and uploads appear here.</p>
+        <p className="text-xs text-center py-4" style={{ color: 'var(--text-3)' }}>No files yet. Agent-created files and uploads appear here.</p>
       )}
 
       {/* Section 105 - the workspace has more files than the server will list */}
       {data?.truncated && (
         <div
           className="flex items-start gap-2 px-3 py-2 rounded-xl text-xs"
-          style={{ background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', color: 'var(--amber)' }}
+          style={{ background: 'color-mix(in srgb, var(--warn) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--warn) 25%, transparent)', color: 'var(--warn)' }}
         >
           <AlertTriangle size={12} className="shrink-0" style={{ marginTop: 1 }} />
           <span>{data.truncated_message ?? 'This workspace is very large, so only part of it is listed.'}</span>
@@ -196,7 +196,7 @@ export default function ProjectFilesTab({ projectId }: { projectId: string }) {
       {files.length > 0 && (
         <div
           className="rounded-xl overflow-hidden"
-          style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-dim)', padding: '6px 4px' }}
+          style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', padding: '6px 4px' }}
         >
           {buildTree(files).map((node, i) => (
             <FileTreeNode

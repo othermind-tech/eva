@@ -270,6 +270,7 @@ class TestTriggerDaemonConsolidation(unittest.IsolatedAsyncioTestCase):
         mock_registry.get = AsyncMock(return_value=mock_daemon)
         mock_registry.set_lifecycle_status = AsyncMock()
         mock_registry.record_success = AsyncMock()
+        mock_registry.record_outcome = AsyncMock()
         mock_registry.record_failure = AsyncMock()
 
         mock_run_daemon_core = AsyncMock(return_value={"success": True, "output": "done"})
@@ -296,6 +297,7 @@ class TestTriggerDaemonConsolidation(unittest.IsolatedAsyncioTestCase):
         mock_registry.get = AsyncMock(return_value=mock_daemon)
         mock_registry.set_lifecycle_status = AsyncMock()
         mock_registry.record_success = AsyncMock()
+        mock_registry.record_outcome = AsyncMock()
         mock_registry.record_failure = AsyncMock()
 
         mock_run_daemon_core = AsyncMock(return_value={"success": True, "output": "fetched data"})
@@ -306,7 +308,8 @@ class TestTriggerDaemonConsolidation(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result.result["success"])
         self.assertEqual(result.result["output"], "fetched data")
-        mock_registry.record_success.assert_awaited_once()
+        mock_registry.record_outcome.assert_awaited_once()
+        self.assertTrue(mock_registry.record_outcome.await_args.args[2]["success"])    # the run's result is what settles the daemon
 
     async def test_wait_true_timeout_returns_soft_failure_not_raise(self):
         import asyncio as _asyncio
@@ -326,7 +329,9 @@ class TestTriggerDaemonConsolidation(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(result.result["success"])
         self.assertIn("did not finish within", result.result["error"])
-        mock_registry.record_failure.assert_awaited_once()
+        self.assertIn("still running", result.result["error"])
+        # The run carries on (it used to be cancelled here), so it is not a failure of the daemon: its own end settles it.
+        mock_registry.record_failure.assert_not_awaited()
 
     async def test_message_forwarding_uses_different_wording_for_wait_true_vs_false(self):
         """wait=False builds a 'signalled by' message; wait=True builds an
@@ -339,6 +344,7 @@ class TestTriggerDaemonConsolidation(unittest.IsolatedAsyncioTestCase):
         mock_registry.get = AsyncMock(return_value=mock_daemon)
         mock_registry.set_lifecycle_status = AsyncMock()
         mock_registry.record_success = AsyncMock()
+        mock_registry.record_outcome = AsyncMock()
 
         captured = {}
 

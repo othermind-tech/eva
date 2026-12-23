@@ -54,6 +54,9 @@ Respond with ONLY a valid JSON object — no markdown fences, no explanation, no
    output -- never a subjective judgment ("looks good", "is polished", "is
    high quality"). If the task is a simple question or lookup, one criterion
    restating that is enough.
+9. A question for the user is asked once. Never plan a step that asks the user something
+   they already answered, skipped or chose not to answer: decide it yourself and say what
+   you assumed.
 
 ## Examples of good step descriptions
 
@@ -126,7 +129,10 @@ of step objects — no markdown fences, no extra keys.
 4. Do not add work the goal does not need.
 5. Each step must be independently verifiable.
 6. Indices must start at the value provided in the instructions (not at 0).
-7. Respond with a JSON array only — not a full plan object."""
+7. Respond with a JSON array only — not a full plan object.
+8. A user who skipped or did not answer a question has answered it: they chose not to.
+   Never add a step that asks it again (alone or together with other questions); decide it
+   yourself and say what you assumed."""
 
 
 REPLAN_USER_TEMPLATE = """## Overall goal

@@ -1,5 +1,5 @@
-import { get } from './client'
-import type { ExecutionMetrics, ExecutionStatusResponse, ExecutionSummary, RunningExecutionSummary } from '@/types/api'
+import { get, post } from './client'
+import type { AnswerRequest, AnswerResponse, ExecutionMetrics, ExecutionStatusResponse, ExecutionSummary, RunningExecutionSummary, RemovalAnswer } from '@/types/api'
 
 export const executionsApi = {
   // Lightweight status check (B-009) — poll this instead of /trace for status only
@@ -28,6 +28,14 @@ export const executionsApi = {
     const qs = params.toString()
     return get<ExecutionSummary[]>(`/executions${qs ? `?${qs}` : ''}`)
   },
+
+  // UX-03: answer (or skip) the question a run waits on. 404: no longer waiting (answered, timed out or cancelled); 422: a bad answer, with the reason in `detail`.
+  answer: (executionId: string, body: AnswerRequest) =>
+    post<AnswerResponse>(`/executions/${executionId}/answer`, body),
+
+  // P-29: answer the request to remove child chats. 404: no longer waiting (answered, timed out or stopped); 403: not your run; 422: an id not in the plan.
+  removal: (executionId: string, body: RemovalAnswer) =>
+    post<{ status: 'removed' | 'declined' }>(`/executions/${executionId}/removal`, body),
 
   // Full detail endpoint — only fetch once status is completed/failed
   getMetrics: (executionId: string) => get<ExecutionMetrics>(`/executions/${executionId}/metrics`),

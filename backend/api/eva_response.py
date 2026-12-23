@@ -356,9 +356,12 @@ async def eva_response_endpoint(
                                     },
                                 )
 
+                        from core.execution.gate_wait import cancelled_payload  # noqa: PLC0415
+                        _why = cancelled_payload(await client.hget(f"execution:{execution_id}", "cancel_reason"),
+                                                 await client.hget(f"execution:{execution_id}", "cancel_detail"))
                         yield (
                             "event: cancelled\n"
-                            f"data: {json.dumps({'reason': 'user'})}\n\n"
+                            f"data: {json.dumps(_why)}\n\n"
                         )
                     elif status_raw == ExecutionStatus.FAILED.value:
                         yield (

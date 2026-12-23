@@ -10,6 +10,7 @@ from core.execution.redis_registry import redis_execution_registry
 from core.blackboard import ExecutionBlackboard
 from config.settings import EXECUTION_HEARTBEAT_SECONDS
 from core.execution.state_machine import ExecutionStateMachine
+from core.execution.transitions import ended_before_start
 from core.event_bus import event_bus
 from core.events import (
     ExecutionStarted,
@@ -56,6 +57,14 @@ async def run_execution(
         },
     )
 
+    # A cancel that arrived before this first move has already ended the run: nothing to start (core/execution/transitions.py).
+    if ended_before_start(execution):
+        logger.info(
+            "Execution was cancelled before it started — nothing to run",
+            extra={"execution_id": execution.execution_id, "status": getattr(execution.status, "value", execution.status)},
+        )
+        return
+
     # ---------------------------
     # Transition → RUNNING
     # ---------------------------
@@ -75,6 +84,7 @@ async def run_execution(
             execution_id=execution.execution_id,
             conversation_id=execution.conversation_id,
             user_id=execution.user_id,
+            fingerprint=getattr(execution, "run_fingerprint", None),   # P-07
         )
     )
 
@@ -114,6 +124,59 @@ async def run_execution(
         # the SSE endpoint delivers them before the first AI text arrives.
         for pc in (preamble or []):
             await shadow.append(pc.__dict__)
+
+        async def _end_cancelled() -> None:
+            transition(ExecutionStatus.CANCELLED)
+            execution.completed_at = time.time()
+            from core.progress.tasks import finish_run as _finish_tasks  # noqa: PLC0415  (T-04: the record keeps the final lists)
+            await _finish_tasks(execution)
+
+            # V6.15.3: recover whatever usage (and text) was accumulated
+            # before cancellation landed, BEFORE buffered.clear() wipes
+            # it. Without this, finalizer() was never called on the
+            # cancel path at all, so execution_metrics recorded null
+            # token counts for a cancelled run even when real tokens had
+            # already been spent (e.g. the LLM turn that decided to call
+            # the tool that then got cancelled). Persisted to the broker
+            # (not appended to `shadow`) because shadow.clear() right
+            # below would silently drop anything appended there -- the
+            # SSE endpoint's per-connection chunk index doesn't reset
+            # when the underlying list is cleared.
+            _partial_final = await buffered.aggregated(require_ended=False)
+            await finalizer(_partial_final)
+            _partial_usage = _partial_final.get("usage")
+            if _partial_usage:
+                try:
+                    await redis_execution_registry.update_execution(
+                        execution.execution_id,
+                        usage_json=json.dumps(_partial_usage),
+                    )
+                except Exception as _usage_persist_exc:
+                    logger.debug(
+                        "Failed to persist partial usage on cancel (non-fatal): %s",
+                        _usage_persist_exc,
+                    )
+
+            buffered.clear()
+            await shadow.clear()
+            if blackboard:  # blackboard may be None if its constructor raised
+                await blackboard.delete()
+
+            from core.execution.gate_wait import cancel_reason_of  # noqa: PLC0415
+            await redis_execution_registry.mark_execution_cancelled(
+                execution.execution_id,
+                reason=cancel_reason_of(execution),
+            )
+
+            event_bus.publish(
+                ExecutionCancelled(
+                    execution_id=execution.execution_id,
+                    duration_ms=int(
+                        (time.monotonic() - start_monotonic) * 1000
+                    ),
+                    cancel_reason=cancel_reason_of(execution),
+                )
+            )
 
         # ---------------------------
         # STREAM LOOP
@@ -155,57 +218,15 @@ async def run_execution(
 
             # Cancellation check (in-memory flag; set locally or via broker poll above)
             if execution.cancel_token.cancelled:
-                transition(ExecutionStatus.CANCELLED)
-                execution.completed_at = time.time()
-
-                # V6.15.3: recover whatever usage (and text) was accumulated
-                # before cancellation landed, BEFORE buffered.clear() wipes
-                # it. Without this, finalizer() was never called on the
-                # cancel path at all, so execution_metrics recorded null
-                # token counts for a cancelled run even when real tokens had
-                # already been spent (e.g. the LLM turn that decided to call
-                # the tool that then got cancelled). Persisted to the broker
-                # (not appended to `shadow`) because shadow.clear() right
-                # below would silently drop anything appended there -- the
-                # SSE endpoint's per-connection chunk index doesn't reset
-                # when the underlying list is cleared.
-                _partial_final = await buffered.aggregated(require_ended=False)
-                await finalizer(_partial_final)
-                _partial_usage = _partial_final.get("usage")
-                if _partial_usage:
-                    try:
-                        await redis_execution_registry.update_execution(
-                            execution.execution_id,
-                            usage_json=json.dumps(_partial_usage),
-                        )
-                    except Exception as _usage_persist_exc:
-                        logger.debug(
-                            "Failed to persist partial usage on cancel (non-fatal): %s",
-                            _usage_persist_exc,
-                        )
-
-                buffered.clear()
-                await shadow.clear()
-                if blackboard:  # blackboard may be None if its constructor raised
-                    await blackboard.delete()
-
-                await redis_execution_registry.mark_execution_cancelled(
-                    execution.execution_id,
-                    reason="user",
-                )
-
-                event_bus.publish(
-                    ExecutionCancelled(
-                        execution_id=execution.execution_id,
-                        duration_ms=int(
-                            (time.monotonic() - start_monotonic) * 1000
-                        ),
-                        cancel_reason="user",
-                    )
-                )
+                await _end_cancelled()
                 return
 
             await asyncio.sleep(0)
+
+        # A stop that arrived with nothing more to stream (the user pressed Stop while the step limit was being asked about).
+        if getattr(execution.cancel_token, "cancelled", False) is True:
+            await _end_cancelled()
+            return
 
         # ---------------------------
         # STREAM ENDED — COMPLETED or FAILED?
@@ -223,6 +244,12 @@ async def run_execution(
         # it" -- aggregated() already captures whichever ErrorChunk (if
         # any) was last in the buffer, so a genuinely successful stream
         # (which never yields one) is unaffected.
+        # T-04: the run is over (done or failed): an item of the checklist still open is shown as not finished. A run that only
+        # paused (a wakeup) keeps its lists.
+        if execution.status != ExecutionStatus.AWAITING_WAKEUP:
+            from core.progress.tasks import finish_run as _finish_tasks  # noqa: PLC0415
+            await _finish_tasks(execution)
+
         final = await buffered.aggregated()
         await finalizer(final)
 
@@ -240,6 +267,9 @@ async def run_execution(
             transition(ExecutionStatus.FAILED)
             execution.error = {"message": error_message}
             execution.completed_at = time.time()
+            from core.record.context import record_error  # noqa: PLC0415  (a reload shows what the live view showed)
+            await record_error(execution, error_message, error_type=final_error.get("error_type"),
+                               provider=final_error.get("provider"))
 
             # Deliberately NOT clearing buffer/shadow here (unlike the
             # except-Exception branch below) -- the ErrorChunk content is
@@ -262,6 +292,7 @@ async def run_execution(
                     error_type=final_error.get("error_type") or "unknown",
                     error_message=error_message,
                     project_id=execution.parent_project_id,
+                    user_id=execution.user_id,
                 )
             )
             try:
@@ -317,6 +348,7 @@ async def run_execution(
                     (time.monotonic() - start_monotonic) * 1000
                 ),
                 project_id=execution.parent_project_id,
+                user_id=execution.user_id,
             )
         )
         # B-051: publish user event so GET /events/stream can forward it.
@@ -344,6 +376,8 @@ async def run_execution(
         except Exception:
             pass  # already in a terminal state — safe to continue cleanup
         execution.completed_at = time.time()
+        from core.progress.tasks import finish_run as _finish_tasks  # noqa: PLC0415
+        await _finish_tasks(execution)
 
         if execution.buffer:
             execution.buffer.clear()
@@ -369,6 +403,8 @@ async def run_execution(
         )
 
     except Exception as exc:
+        from core.progress.tasks import finish_run as _finish_tasks  # noqa: PLC0415
+        await _finish_tasks(execution)
         logger.error(
             "run_execution EXCEPTION — marking FAILED",
             exc_info=exc,
@@ -382,6 +418,8 @@ async def run_execution(
         transition(ExecutionStatus.FAILED)
         execution.error = {"message": str(exc)}
         execution.completed_at = time.time()
+        from core.record.context import record_error  # noqa: PLC0415
+        await record_error(execution, str(exc)[:500], error_type=type(exc).__name__)
 
         if execution.buffer:
             execution.buffer.clear()
@@ -403,6 +441,7 @@ async def run_execution(
                 error_type=type(exc).__name__,
                 error_message=str(exc),
                 project_id=execution.parent_project_id,
+                user_id=execution.user_id,
             )
         )
         # B-051: publish failure event so GET /events/stream can forward it.

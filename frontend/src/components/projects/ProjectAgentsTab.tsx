@@ -21,14 +21,14 @@ export default function ProjectAgentsTab({ projectId }: { projectId: string }) {
     mutationFn: (name: string) => agentsApi.resetAgent(name),
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
   })
-  const { mutate: doClone } = useMutation({
+  const { mutateAsync: doClone } = useMutation({
     mutationFn: ({ name, newName }: { name: string; newName: string }) =>
       agentsApi.cloneAgent(name, newName),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
   })
   const { mutate: doDelete } = useMutation({
     mutationFn: (name: string) => agentsApi.remove(name),
-    onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
+    onSuccess:  () => { qc.invalidateQueries({ queryKey: ['agents'] }); qc.invalidateQueries({ queryKey: ['defaults'] }) },
   })
 
   // Navigate to agent edit: switch view mode then open the detail form
@@ -43,14 +43,14 @@ export default function ProjectAgentsTab({ projectId }: { projectId: string }) {
     agents
 
   if (isLoading) return (
-    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading…
+    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading…
     </div>
   )
   if (agents.length === 0) return (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
-      <Bot size={24} style={{ color: 'var(--text-muted)' }} />
-      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No agents scoped to this project yet.</p>
+      <Bot size={24} style={{ color: 'var(--text-3)' }} />
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No agents scoped to this project yet.</p>
       <button className="btn ghost" onClick={() => goToAgent('__new__')}>
         <Plus size={12} /> Create agent
       </button>
@@ -71,9 +71,9 @@ export default function ProjectAgentsTab({ projectId }: { projectId: string }) {
         {/* Segmented pill filter */}
         <div style={{
           display: 'inline-flex', alignItems: 'center',
-          background: 'var(--bg-surface2)',
-          border: '1px solid var(--border-dim)',
-          borderRadius: 9, padding: 2, gap: 1,
+          background: 'var(--surface-2)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--r-ctl)', padding: 2, gap: 1,
         }}>
           {FILTER_TABS.map(({ key, label, count }) => {
             const active = filterKind === key
@@ -83,21 +83,20 @@ export default function ProjectAgentsTab({ projectId }: { projectId: string }) {
                 onClick={() => setFilterKind(key)}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 5,
-                  padding: '3px 10px', borderRadius: 7, border: 'none',
-                  fontSize: 11.5, fontWeight: active ? 600 : 400,
+                  padding: '3px 10px', borderRadius: 'var(--r-ctl)', border: 'none',
+                  fontSize: 'var(--fs-xs)', fontWeight: active ? 600 : 400,
                   cursor: 'pointer',
-                  background: active ? 'var(--bg-surface3)' : 'transparent',
-                  color:      active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  background: active ? 'var(--surface-3)' : 'transparent',
+                  color:      active ? 'var(--text)' : 'var(--text-3)',
                   transition: 'background 100ms ease, color 100ms ease',
-                  boxShadow:  active ? '0 1px 3px rgba(0,0,0,0.25)' : 'none',
                 }}
               >
                 {label}
                 <span style={{
-                  fontSize: 9.5, fontWeight: 700, minWidth: 14, textAlign: 'center',
-                  padding: '0 4px', borderRadius: 99,
-                  background: active ? 'rgba(0,201,255,0.15)' : 'rgba(255,255,255,0.06)',
-                  color:      active ? 'var(--eva-primary)'   : 'var(--text-faint)',
+                  fontSize: 'var(--fs-xs)', fontWeight: 600, minWidth: 14, textAlign: 'center',
+                  padding: '0 4px', borderRadius: '999px',
+                  background: active ? 'color-mix(in srgb, var(--accent) 15%, transparent)' : 'color-mix(in srgb, var(--text) 6%, transparent)',
+                  color:      active ? 'var(--accent)'   : 'var(--text-3)',
                   transition: 'background 100ms ease, color 100ms ease',
                 }}>
                   {count}
@@ -116,8 +115,8 @@ export default function ProjectAgentsTab({ projectId }: { projectId: string }) {
       {/* Empty filtered state */}
       {visible.length === 0 && (
         <div className="flex flex-col items-center gap-2 py-10 text-center">
-          <Bot size={20} style={{ color: 'var(--text-muted)' }} />
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          <Bot size={20} style={{ color: 'var(--text-3)' }} />
+          <p className="text-xs" style={{ color: 'var(--text-3)' }}>
             No {filterKind} agents in this project.
           </p>
         </div>

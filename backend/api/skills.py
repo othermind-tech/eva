@@ -29,6 +29,7 @@ Removed in V5.6 (vs V3.1):
                          Use GET /skills/{name}/files/SKILL.md instead.
 """
 
+import asyncio
 import io
 import logging
 import os
@@ -82,6 +83,13 @@ class SkillResponse(BaseModel):
     license: Optional[str] = None
     compatibility: Optional[str] = None
     metadata: Dict[str, Any] = {}
+    is_default: bool = False                 # ORG-01: one of EVA's defaults (read-only; read from the pack)
+    enabled: bool = True                     # ORG-01: a default the user turned off is listed but never offered to the model
+    default_id: Optional[str] = None         # ORG-01: "eva-default:skill:<name>" for a default, else null
+
+
+class SkillCopyRequest(BaseModel):
+    new_name: str                            # the copy's name: the user's own (not eva-..., not a default's name)
 
 
 class SkillFileEntry(BaseModel):
@@ -130,8 +138,36 @@ def _meta_to_response(meta: SkillMeta) -> dict:
         "allowed_tools": meta.allowed_tools,
         "license": meta.license or None,
         "compatibility": meta.compatibility or None,
-        "metadata": meta.metadata or {},
+        "metadata": {k: v for k, v in (meta.metadata or {}).items() if k not in ("eva_default", "enabled")},
+        "is_default": _is_default_skill(meta),
+        "enabled": _skill_enabled(meta),
+        "default_id": f"eva-default:skill:{meta.name}" if _is_default_skill(meta) else None,
     }
+
+
+def _is_default_skill(meta) -> bool:
+    from core.skills.registry import is_default  # noqa: PLC0415
+    return is_default(meta)
+
+
+def _skill_enabled(meta) -> bool:
+    from core.skills.registry import is_enabled  # noqa: PLC0415
+    return is_enabled(meta)
+
+
+def _read_only(meta) -> None:
+    """ORG-01: one of EVA's default skills cannot be changed; a copy can."""
+    if _is_default_skill(meta):
+        from core.defaults.rules import read_only_message  # noqa: PLC0415
+        raise HTTPException(status_code=403, detail=read_only_message("skill", meta.name) + f" Use POST /skills/{meta.name}/copy.")
+
+
+def _check_own_name(name: str) -> None:
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    try:
+        _rules.check_own_name("skill", name)        # ORG-01: eva-... and the defaults' names are EVA's
+    except _rules.DefaultsError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc))
 
 
 def _build_file_tree(directory: Path, root: Path) -> List[dict]:
@@ -231,6 +267,7 @@ async def create_skill(body: SkillCreateRequest, auth=Depends(get_current_auth))
     Returns 422 if the SKILL.md content is invalid.
     """
     user_id = auth["user_id"]
+    _check_own_name(body.name)
     skills_dir = get_user_skills_dir(user_id)
     registry = get_skill_registry(user_id)
     loader = SkillLoader(skills_dir)
@@ -317,6 +354,11 @@ async def install_skill_zip(
             status_code=422,
             detail="SKILL.md validation failed after extraction.",
         )
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    _why = _rules.own_name_refusal("skill", meta.name)         # ORG-01: an uploaded skill is the user's own
+    if _why:
+        await asyncio.to_thread(shutil.rmtree, unpacked, True)
+        raise HTTPException(status_code=409 if _rules.is_default_name("skill", meta.name) else 400, detail=_why)
 
     registry.register(meta)
     logger.info("[SKILLS] Installed skill via ZIP: %s (user: %s)", meta.name, user_id)
@@ -361,12 +403,16 @@ async def delete_skill(name: str, auth=Depends(get_current_auth)):
     meta = registry.get_skill(name)
     if not meta:
         raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
+    if _is_default_skill(meta):
+        from core.defaults import rules as _rules  # noqa: PLC0415
+        await _rules.delete_default(user_id, "skill", name)     # ORG-01: stays deleted through every sync, until restored
+        return {"status": "deleted", "name": name}
 
     registry.remove(name)
 
     try:
         if meta.path.exists():
-            shutil.rmtree(meta.path)
+            await asyncio.to_thread(shutil.rmtree, meta.path)      # Q-10: off the event loop
             logger.info("[SKILLS] Deleted skill directory: %s (user: %s)", meta.path, user_id)
     except Exception as exc:
         logger.warning(
@@ -376,6 +422,38 @@ async def delete_skill(name: str, auth=Depends(get_current_auth)):
         )
 
     return {"status": "deleted", "name": name}
+
+
+@router.post("/{name}/copy", response_model=SkillResponse)
+async def copy_skill(name: str, body: SkillCopyRequest, auth=Depends(get_current_auth)):
+    """
+    ORG-01: copy a skill (one of EVA's defaults, or the user's own) into the user's own skills under a new name, to change it. The copy is
+    the user's own: editable, and never touched by an update. 404 unknown skill; 400/409 a name that is EVA's or already used.
+    """
+    user_id = auth["user_id"]
+    registry = get_skill_registry(user_id)
+    meta = registry.get_skill(name)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
+    new_name = body.new_name.strip()
+    _check_own_name(new_name)
+    if registry.get_skill(new_name) is not None or (get_user_skills_dir(user_id) / new_name).exists():
+        raise HTTPException(status_code=409, detail=f"A skill named '{new_name}' already exists. Choose a different name.")
+    from core.defaults.sync import _rename_skill  # noqa: PLC0415
+    tmp = get_user_skills_dir(user_id) / f".copy-{new_name}"
+
+    def _copy() -> Path:
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(meta.path, tmp, ignore=shutil.ignore_patterns("__pycache__"))
+        return _rename_skill(tmp, new_name)           # the folder and its SKILL.md name, together
+    target = await asyncio.to_thread(_copy)
+    copied = SkillLoader(get_user_skills_dir(user_id)).parse_skill_md(target / "SKILL.md", target)
+    if copied is None:
+        await asyncio.to_thread(shutil.rmtree, target, True)
+        raise HTTPException(status_code=422, detail="The copy's SKILL.md could not be read.")
+    registry.register(copied)
+    logger.info("[SKILLS] Copied skill %s -> %s (user: %s)", name, new_name, user_id)
+    return _meta_to_response(copied)
 
 
 # ── File-system endpoints ──────────────────────────────────────────────────────
@@ -503,6 +581,7 @@ async def write_skill_file(
     if not meta:
         raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
+    _read_only(meta)
     target = _safe_resolve(meta.path, filepath)
 
     # Create parent directories as needed
@@ -571,6 +650,7 @@ async def delete_skill_file(name: str, filepath: str, auth=Depends(get_current_a
     if not meta:
         raise HTTPException(status_code=404, detail=f"Skill '{name}' not found")
 
+    _read_only(meta)
     filepath_posix = Path(filepath).as_posix()
     if filepath_posix == "SKILL.md":
         raise HTTPException(

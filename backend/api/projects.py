@@ -18,6 +18,9 @@ Routes:
 
   GET    /projects/{project_id}/context    — get the LLM context block (tier: compact|focused|full)
   GET    /projects/{project_id}/artifacts/{filename}  — raw .eva file content (internal tool use)
+  GET    /projects/{project_id}/policy-proposals              — changes to policies.eva waiting for the user's decision
+  POST   /projects/{project_id}/policy-proposals/{id}/approve — apply the change
+  POST   /projects/{project_id}/policy-proposals/{id}/reject  — drop the change
   GET    /projects/{project_id}/conversations          — list conversations linked to this project
   GET    /projects/{project_id}/agents                 — list agents linked to this project
   GET    /projects/{project_id}/daemons                — list daemons linked to this project
@@ -46,14 +49,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, UploadFile
+from core.storage.disk_guard import require_free_disk
 from pydantic import BaseModel
 from sqlalchemy import select, func
 
 from core.auth.dependencies import get_current_auth
 from core.db.session import AsyncSessionLocal
-from core.db.repository import ProjectRepo, MCPRepo
+from core.db.repository import ProjectRepo, MCPRepo, PolicyProposalRepo
 from core.db.models import Conversation, SubagentConfig, DaemonConfig
 from core.project.manager import ProjectManager
+from core.project.policy_approval import ProposalError, decide_proposal, expire_overdue
 from core.metrics.service import MetricsService
 from core.agents.registry import subagent_registry
 from core.daemons.registry import daemon_registry, sync_daemon_name
@@ -239,8 +244,11 @@ def _build_sync_trigger_message(user_id: str) -> str:
     point it's actually needed, not pre-loaded here.
     """
     from utils.workspace import get_user_skills_dir
+    from core.skills.registry import get_skill_registry
 
-    skill_path = get_user_skills_dir(user_id) / "project-context" / "SKILL.md"
+    # ORG-01: project-context is one of EVA's default skills, read from the pack (not copied into the user's folder)
+    _meta = get_skill_registry(user_id).get_skill("project-context")
+    skill_path = (_meta.path / "SKILL.md") if _meta is not None else get_user_skills_dir(user_id) / "project-context" / "SKILL.md"
     return (
         "Sync this project. Call delegate_to_agent with agent_name='skill-runner' "
         f"and task='Read the skill at {skill_path} and execute it to explore and "
@@ -535,6 +543,15 @@ async def sync_project(
     if existing is None:
         await _ensure_sync_daemon(project, user_id)
 
+    # One sync at a time is enough: nothing is queued. (Two clicks at the same instant still end in one run: the trigger refuses
+    # the second one itself.)
+    from core.daemons.run_queue import run_queue  # noqa: PLC0415
+    going = run_queue.running_id(existing) if existing is not None else None        # one just made cannot be running
+    if going is not None:
+        raise HTTPException(status_code=409, detail={
+            "code": "sync_already_running", "message": "A sync of this project is already running.", "execution_id": going,
+        })
+
     from api.daemons import trigger_daemon
     result = await trigger_daemon(name=daemon_name, auth=auth)
 
@@ -713,6 +730,80 @@ async def get_artifact(
     return {"filename": filename, "content": content}
 
 
+# ── Policy proposals ─────────────────────────────────────────────
+# A change to policies.eva made while the user's policy_approval_mode asks first (post-turn updater, daemon) waits
+# here. The user approves (it is applied) or rejects it; a proposal nobody decides on expires and is never applied.
+
+class PolicyProposalItem(BaseModel):
+    id: str
+    project_id: str
+    conversation_id: Optional[str] = None
+    source: str                      # "updater" | "daemon"
+    summary: str                     # one readable line: what would be added / replaced
+    instruction: Dict[str, Any]      # exactly what will be applied
+    status: str                      # "pending" | "approved" | "rejected" | "expired" | "failed"
+    created_at: datetime
+    expires_at: datetime
+    decided_at: Optional[datetime] = None
+
+
+def _proposal_item(row) -> PolicyProposalItem:
+    return PolicyProposalItem(
+        id=row.id, project_id=row.project_id, conversation_id=row.conversation_id, source=row.source,
+        summary=row.summary, instruction=row.instruction, status=row.status,
+        created_at=row.created_at, expires_at=row.expires_at, decided_at=row.decided_at,
+    )
+
+
+async def _owned_project_or_404(db, project_id: str, user_id: str):
+    project = await ProjectRepo.get(db, project_id=project_id, user_id=user_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+@router.get("/{project_id}/policy-proposals", response_model=List[PolicyProposalItem])
+async def list_policy_proposals(
+    project_id: str,
+    status: Optional[str] = Query(default="pending", description="pending (default) | approved | rejected | expired | failed | all"),
+    auth=Depends(get_current_auth),
+):
+    """Changes to this project's policies.eva that are waiting for (or were given) a decision, newest first."""
+    user_id = auth["user_id"]
+    async with AsyncSessionLocal() as db:
+        project = await _owned_project_or_404(db, project_id, user_id)
+        await expire_overdue(db, user_id=user_id, project_id=project_id, workspace_path=project.workspace_path)
+        rows = await PolicyProposalRepo.list(
+            db, user_id=user_id, project_id=project_id, status=None if status in (None, "all") else status,
+        )
+    return [_proposal_item(r) for r in rows]
+
+
+async def _decide(project_id: str, proposal_id: str, user_id: str, approve: bool) -> PolicyProposalItem:
+    async with AsyncSessionLocal() as db:
+        project = await _owned_project_or_404(db, project_id, user_id)
+        try:
+            row = await decide_proposal(
+                db, user_id=user_id, project_id=project_id, proposal_id=proposal_id, approve=approve,
+                workspace_path=project.workspace_path,
+            )
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.code, detail=exc.message)
+    return _proposal_item(row)
+
+
+@router.post("/{project_id}/policy-proposals/{proposal_id}/approve", response_model=PolicyProposalItem)
+async def approve_policy_proposal(project_id: str, proposal_id: str, auth=Depends(get_current_auth)):
+    """Apply a pending change to policies.eva. 404 unknown, 409 already decided, 410 expired (never applied)."""
+    return await _decide(project_id, proposal_id, auth["user_id"], approve=True)
+
+
+@router.post("/{project_id}/policy-proposals/{proposal_id}/reject", response_model=PolicyProposalItem)
+async def reject_policy_proposal(project_id: str, proposal_id: str, auth=Depends(get_current_auth)):
+    """Drop a pending change to policies.eva. 404 unknown, 409 already decided, 410 expired."""
+    return await _decide(project_id, proposal_id, auth["user_id"], approve=False)
+
+
 # ── Linked conversations ──────────────────────────────────────────────────────
 
 @router.get("/{project_id}/conversations", response_model=List[ProjectConversationItem])
@@ -743,7 +834,7 @@ async def list_project_conversations(
 
 # ── Knowledge upload + RAG ingestion (B-052) ─────────────────────────────────
 
-@router.post("/{project_id}/knowledge", status_code=202, response_model=UploadProjectKnowledgeResponse)
+@router.post("/{project_id}/knowledge", status_code=202, response_model=UploadProjectKnowledgeResponse, dependencies=[Depends(require_free_disk)])
 async def upload_project_knowledge(
     project_id: str,
     file: UploadFile,
@@ -865,7 +956,7 @@ async def delete_project_knowledge(
 
 # ── Workspace file upload / delete ────────────────────────────────────────────
 
-@router.post("/{project_id}/files", status_code=200, response_model=UploadProjectFileResponse)
+@router.post("/{project_id}/files", status_code=200, response_model=UploadProjectFileResponse, dependencies=[Depends(require_free_disk)])
 async def upload_project_file(
     project_id: str,
     file: UploadFile,

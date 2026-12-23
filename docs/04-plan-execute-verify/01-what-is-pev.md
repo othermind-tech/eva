@@ -22,7 +22,7 @@ In Auto mode, EVA classifies every incoming message through three layers before 
 
 **Layer 2 — LLM classifier.** When the message is genuinely ambiguous — not clearly one or the other — EVA makes a lightweight call to your configured provider to classify it. This call costs around 150 tokens. If it fails for any reason, EVA defaults to conversational rather than blocking.
 
-**Layer 3 — session override.** If you have set Agent Mode to Converse or Plan in Session settings or via the Modes button, that takes precedence over both layers above. The classification does not run.
+**Layer 3 — session override.** If you have set Agent Mode to Chat or Plan in Settings → Behaviour, or with the modes button beside the message box, that takes precedence over both layers above. The classification does not run.
 
 ---
 
@@ -38,11 +38,11 @@ If plan generation itself fails for any reason, EVA falls back to a single-step 
 
 Every plan also carries a short list of **success criteria** — one to four checkable statements describing what "done" looks like for the plan as a whole. They aren't shown as steps; EVA uses them at the end to judge whether the finished plan really achieved its goal (see [Closing summary and final check](#closing-summary-and-final-check)).
 
-**Plan approval.** By default, EVA proceeds straight from a generated plan into execution. If you turn on **Plan approval** (Session settings → Output & Safety), EVA pauses after generating the plan and waits for your decision before running any step. You have three options: **Approve** the plan as generated; **edit** any step's title, description, or tool hint and approve your edited version — EVA executes exactly what you submitted, not the original; or **Reject** it. If you give a reason when rejecting, EVA writes a revised plan that takes your feedback into account and asks again — up to two rounds. A rejection with no reason, or one after the revision rounds are used up, cancels the execution. An edited plan is validated before it's accepted — if an edit leaves a step incomplete (an empty title, for example), EVA reports the problem inline so you can fix it without losing your other edits. See [Approvals](../02-conversations/04-approvals.md#plan-approval) for the full walkthrough.
+**Plan approval.** By default, EVA proceeds straight from a generated plan into execution. If you turn on **Plan approval** (Settings → Behaviour), EVA pauses after generating the plan and shows an **Execution plan** card, waiting for your decision before running any step. Click any text to change it. You can **Approve plan** as generated; change the goal or any step and **Save edits & approve** — EVA executes exactly what you submitted, not the original; **Ask for changes** — describe what to change and EVA writes a revised plan and asks again, up to two rounds; or **Reject**, which cancels the execution. An edited plan is validated before it's accepted — if an edit leaves a step incomplete (an empty title, for example), EVA reports the problem on the card so you can fix it without losing your other edits. See [Approvals](../02-conversations/04-approvals.md#plan-approval) for the full walkthrough.
 
 ### Execute
 
-Each step in the plan runs as its own agent, with its own reasoning loop. EVA thinks about the step, calls the tools needed to complete it, reads the results, and reasons again — iterating until the step is done or has reached its limit. All tool calls and their results are visible in the conversation stream as they happen.
+Each step in the plan runs as its own agent, with its own reasoning loop. EVA thinks about the step, calls the tools needed to complete it, reads the results, and reasons again — iterating until the step is done or has reached its limit. The tool calls of a step are folded into one live line in the conversation (*"Running a command"*, then *"Ran 3 commands, read 2 files"* when it finishes); click the line to see every call and its result as they happened.
 
 PEV mode uses the same **progressive disclosure** model as chat mode — tools are activated on demand as EVA reasons through each step, rather than presenting the full tool catalogue at the start. Four orchestration tools are pre-seeded immediately when a PEV execution begins, without requiring a `describe_tool()` call: `coordinate`, `delegate_to_agent`, `parallel_delegate`, and `trigger_daemon`. All other tools remain behind progressive disclosure.
 
@@ -56,11 +56,11 @@ If a step triggers a tool action that requires your approval, EVA pauses and wai
 
 Each step is told what the earlier steps actually did — which tools ran and whether they succeeded — so later steps build on real results rather than starting blind.
 
-**Skipping work that's already done.** Sometimes a step accomplishes more than its own description asked for — fixing a bug while investigating it, say — and a later step in the plan becomes redundant. When the verifier sees clear evidence, from real tool calls, that one or more of the *next* steps are already satisfied, EVA skips them rather than running them again. It is deliberately conservative: it only looks ahead a couple of steps at most, only after the current step has passed verification, and it never skips the plan's final step, which is needed to write the closing summary. Skipped steps appear in the plan trace struck through and labelled *skipped* — never shown as completed work that didn't happen. This is on by default and saves time and cost on plans with overlapping steps. If you'd rather every step always run, turn off **Skip completed steps** in Session settings → Output & Safety.
+**Skipping work that's already done.** Sometimes a step accomplishes more than its own description asked for — fixing a bug while investigating it, say — and a later step in the plan becomes redundant. When the verifier sees clear evidence, from real tool calls, that one or more of the *next* steps are already satisfied, EVA skips them rather than running them again. It is deliberately conservative: it only looks ahead a couple of steps at most, only after the current step has passed verification, and it never skips the plan's final step, which is needed to write the closing summary. Skipped steps appear in the plan trace struck through and labelled *skipped* — never shown as completed work that didn't happen. This is on by default and saves time and cost on plans with overlapping steps. If you'd rather every step always run, turn off **Skip completed steps** in Settings → Behaviour.
 
-**Waiting instead of blocking.** A task doesn't have to sit idle while something slow finishes. EVA can start a background process or a background subagent, then pause the whole task and resume automatically when a timer elapses or the background work finishes. Paused tasks show up in the Activity tab, where you can resume or cancel them yourself. See [Background work](../03-tools/01-what-are-tools.md#background-work) and [Activity and the Preview pane](../02-conversations/07-activity-and-preview.md).
+**Waiting instead of blocking.** A task doesn't have to sit idle while something slow finishes. EVA can start a background process or a background subagent, then pause the whole task and resume automatically when a timer elapses or the background work finishes. Paused tasks show up in the Activity tab, where you can resume or cancel them yourself. See [Background work](../03-tools/01-what-are-tools.md#background-work) and [Activity, Alerts and the Preview Pane](../02-conversations/07-activity-and-preview.md).
 
-**Step limits.** Each step's reasoning loop is bounded by a step limit. If EVA reaches it mid-task, it first attempts one best-effort answer using whatever it has gathered so far. If that isn't sufficient and the feature is enabled, a banner appears asking whether to continue: *Step limit reached (6/6). Continue for 2 more?* Choosing **Continue** gives EVA a fresh allotment of steps and resumes exactly where it left off; **Stop** ends the task cleanly with whatever was completed. The number of extensions available is controlled by **Step extensions** in Session settings (default 2 — set to 0 to disable the gate and always stop at the limit). If you don't respond, EVA stops automatically after an hour rather than waiting indefinitely.
+**Step limits.** Each step's reasoning loop is bounded by a step limit. If EVA reaches it mid-task, it first attempts one best-effort answer using whatever it has gathered so far. If you have not told EVA to keep going, an alert asks what to do: **Stop here**, **Allow more** (a fresh allotment of steps, resuming exactly where it left off) or **Keep going for this task** (no further questions for this task, up to a safety ceiling of 300 tool calls). The number of extensions you can grant is **Step extensions** in Settings → Behaviour (default 2; 0 means EVA stops at the limit and gives its best answer), and **When a task reaches its step limit → Keep going** makes passing the limit the default. If you don't respond, EVA stops automatically after an hour rather than waiting indefinitely. See [Approvals](../02-conversations/04-approvals.md#when-eva-reaches-its-step-limit).
 
 ### Verify
 
@@ -104,15 +104,21 @@ A status bar appears above the conversation while EVA is working, showing the cu
 
 Alongside it, the conversation itself gains a live plan trace: a single collapsed line that updates as the task progresses — `Planning…`, then `Step 2/3: Write unit tests · verifying…`, and finally a one-line summary once the whole plan finishes, such as `Completed plan · 3/3 steps · 1 skipped · 1 replan` (or `Plan cancelled` if you rejected it). The count of failed steps includes only failures that were never recovered from. Click it to expand the full trace: the original plan's goal and steps, and — per step — its verification result and, if it failed, the reason it was re-planned. This trace persists in the conversation after the task completes and after a reload, so you can always come back and see exactly what happened and why, without digging through raw logs.
 
+### The checklist and the goal check
+
+Open the **Run** tab (the **Run** button in the top bar) to see EVA's **checklist** for the plan: each step with its state and a count — "3 of 5". A strip above the message box shows the current step while the run works. See [Activity, Alerts and the Preview Pane](../02-conversations/07-activity-and-preview.md#the-run-tab).
+
+When the plan finishes, the **goal check** compares the result against the plan's success criteria. If the goal was not met, the plan card says *goal not met* or *goal not confirmed* and, when you open it, shows the verdict and which criteria fell short. A criterion EVA has no evidence about is never counted as failed: it's marked unconfirmed.
+
 ---
 
 ## Controlling the mode
 
-**Modes button** — in the conversation header, the Modes button lets you switch between Auto, Converse, and Plan for the current conversation without opening Session settings. This change is immediate and applies from your next message.
+**Modes button** — beside the message box, the modes button lets you switch the agent mode between Auto, Chat, and Plan for the current conversation without opening Settings. This change is immediate and applies from your next message.
 
-**Session settings** — the Agent Mode card sets the default for all new conversations. Auto is the recommended default for most users. Force Plan if you consistently want structured execution regardless of message phrasing. Force Converse if you want EVA to respond without taking autonomous action.
+**Settings → Behaviour → Agent mode** sets the default for all new conversations. Auto is the recommended default for most users. Force Plan if you consistently want structured execution regardless of message phrasing. Force Chat if you want EVA to respond without taking autonomous action.
 
-Note that PEV takes longer than a conversational response — each step involves one or more LLM calls, and the verify pass adds to that. For quick questions, explanations, or anything where you want an immediate answer, Converse mode removes that overhead.
+Note that PEV takes longer than a conversational response — each step involves one or more LLM calls, and the verify pass adds to that. For quick questions, explanations, or anything where you want an immediate answer, Chat mode removes that overhead.
 
 ---
 
@@ -120,7 +126,7 @@ Note that PEV takes longer than a conversational response — each step involves
 
 Clicking Stop during a PEV run interrupts EVA genuinely mid-execution — including a tool call already in progress. A running shell command is killed rather than left to finish; an in-flight web request or other tool call is cancelled the same way. This typically takes effect within a few seconds.
 
-The Stop button shows a **Stopping…** state while EVA confirms the interruption, rather than disappearing immediately. Once confirmed, a *Cancelled by user.* note appears in place of a response. The conversation records the state at the point of cancellation, including which steps completed, which failed, and which did not run — along with the tokens actually spent up to that point.
+The Stop button shows a **Stopping…** state while EVA confirms the interruption, rather than disappearing immediately. Once confirmed, a *Cancelled by user.* note appears in place of a response. The plan stays visible, marked as cancelled, along with the checklist as it stood — which steps completed, which failed, and which did not run — and the tokens actually spent up to that point. Files changed and other actions taken before the stop are remembered, so EVA won't repeat them, and they appear if you rewind that turn. Stop also works while a plan is waiting for your approval.
 
 ---
 

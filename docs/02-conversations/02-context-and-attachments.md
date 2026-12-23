@@ -32,7 +32,20 @@ Vision capability is model-specific — not every model supports it. EVA indicat
 
 Images reach the model as real images, not as a description. EVA only does this for models it has *confirmed* can read them; when a model's vision support is unknown, EVA doesn't guess, and the image is replaced by a short text placeholder instead. The same applies to screenshots taken by the agent's [browser tools](../12-mcp/01-what-are-mcp-servers.md#default-mcp-browser-automation): a vision-capable model can look at the screenshot itself, while other models work from the page's text structure, console and network output. A single image over 5 MB is sent as a placeholder rather than as an image, to keep requests a sensible size. If you'd rather images never go to a model as images, this can be turned off entirely in the [Configuration Reference](../15-configuration/01-configuration-reference.md).
 
+An image that a **tool** returns — a screenshot from the browser tools, for example — reaches the model on the turn it arrives. Sending it again on every later turn would be costly and can break a long session, so EVA also asks the same model for a short written description of the image, with any visible text quoted exactly, and uses that description on later turns together with a note that the tool can be called again to look afresh. If the description can't be produced, the later turn is told so.
+
 > *A developer pastes a screenshot of an error dialog they cannot reproduce in text and asks EVA what is happening. EVA reads the stack trace in the image and explains the cause.*
+
+---
+
+## The file library
+
+Every file you add to a chat goes into your **file library**; a conversation only *links* to it. Open it from the account menu (bottom of the sidebar) → **File library**. It lists each file with its size, its date and **Used in N conversations** or **Not used**.
+
+- **Delete** removes one file. If conversations use it, a warning says that the text already in those conversations stays, and that an image is no longer shown to the model on later turns.
+- **Delete unused files** removes everything no conversation uses.
+- **When you delete a conversation**, EVA asks what to do with files only that conversation used. You tick the ones to remove (none are ticked to start with), files used by other conversations are shown as kept, and you can tick **Always do this**. You can also set the default under **Settings → Permissions and safety → When I delete a conversation**: *Ask me*, *Delete its files*, or *Keep its files*.
+- **If your disk is nearly full** (less than 2 GB free by default), EVA refuses new uploads and says how much space is free. Free some space, or see [Storage and cleanup](../14-analytics/02-storage-and-cleanup.md).
 
 ---
 
@@ -49,6 +62,8 @@ When EVA generates the reference summary, it caches it locally so that subsequen
 > *Several days of research and iteration in one conversation produced a detailed competitive analysis. In a new conversation focused on positioning, that earlier thread is referenced. EVA has access to what was found, what approaches were ruled out, and what was concluded — without a single line of copy-paste.*
 
 **If a referenced conversation has been deleted**, EVA will return an error when you try to reference it — the record no longer exists. If you think you may want to reference a conversation later, export it before deleting it.
+
+You don't always have to attach a reference yourself. EVA's read-only conversation tools let it **list, search and read your past conversations** when you ask — "what did we decide about the database last week?" — and only in your own account.
 
 ---
 

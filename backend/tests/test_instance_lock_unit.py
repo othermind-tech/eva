@@ -301,34 +301,49 @@ def test_startup_is_refused_before_any_step_when_another_backend_holds_the_folde
         proc.stderr.close()
 
 
-def test_startup_takes_the_lock_and_shutdown_gives_it_back(monkeypatch):
+_PROBE = textwrap.dedent("""
+    import sys
+    sys.path.insert(0, sys.argv[1])
+    from utils import instance_lock as il
+    try:
+        il.acquire(sys.argv[2], wait_seconds=0); print("got")
+    except il.AlreadyRunning:
+        print("refused")
+""")
+
+# argv: backend folder, data folder, the probe script above
+_APP_RUN = textwrap.dedent("""
+    import os, subprocess, sys
+    sys.path.insert(0, sys.argv[1])
     import main
-    import core.defaults.sync
-    from config.settings import DATABASE_URL
-    folder = il.data_directory(DATABASE_URL)
     from fastapi.testclient import TestClient
 
-    # A real startup installs the default pack for every user in the database. The test database is shared by the whole run and
-    # holds hundreds of users by now, which takes minutes. This test is about the lock only.
-    async def _no_defaults_sync():
-        return None
+    def probe():
+        out = subprocess.run([sys.executable, "-c", sys.argv[3], sys.argv[1], sys.argv[2]], capture_output=True, text=True)
+        return out.stdout.strip() or out.stderr.strip()[-500:]
 
-    monkeypatch.setattr(core.defaults.sync, "sync_all_users", _no_defaults_sync)
     with TestClient(main.app):
-        probe = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
-            import sys; sys.path.insert(0, {str(BACKEND)!r})
-            from utils import instance_lock as il
-            try:
-                il.acquire({str(folder)!r}, wait_seconds=0); print("got")
-            except il.AlreadyRunning: print("refused")
-        """)], capture_output=True, text=True)
-        assert probe.stdout.strip() == "refused"
-    # shut down: another process (this one could always take it again) now gets it
-    probe = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
-        import sys; sys.path.insert(0, {str(BACKEND)!r})
-        from utils import instance_lock as il
-        try:
-            il.acquire({str(folder)!r}, wait_seconds=0); print("got")
-        except il.AlreadyRunning: print("refused")
-    """)], capture_output=True, text=True)
-    assert probe.stdout.strip() == "got"
+        print("PROBE during", probe(), flush=True)
+    print("PROBE after", probe(), flush=True)     # asked from this still-running process: shutdown itself let go
+    os._exit(0)
+""")
+
+
+def test_startup_takes_the_lock_and_shutdown_gives_it_back(tmp_path):
+    # The whole application starts and stops in a process of its own, on an empty database and a home folder of its own.
+    # Inside the test process it would act on whatever earlier tests left behind, and a shutdown that waits on those
+    # leftovers can stall the whole run. Here it can only fail, at the time limit.
+    folder = tmp_path / "data"
+    home = tmp_path / "home"
+    folder.mkdir()
+    home.mkdir()
+    env = dict(os.environ,
+               DATABASE_URL="sqlite+aiosqlite:///" + (folder / "eva.db").as_posix(),
+               EVA_CONFIG_DIR=str(folder), EVA_WORKSPACE_ROOT=str(home / "eva_workspace"),
+               HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+               PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",     # never the machine's credential store
+               EVA_INSTANCE_LOCK_WAIT_SECONDS="0", PYTHONPATH=str(BACKEND))
+    proc = subprocess.run([sys.executable, "-c", _APP_RUN, str(BACKEND), str(folder), _PROBE],
+                          cwd=str(BACKEND), env=env, capture_output=True, text=True, errors="replace", timeout=240)
+    said = [line for line in proc.stdout.splitlines() if line.startswith("PROBE ")]
+    assert said == ["PROBE during refused", "PROBE after got"], (proc.stdout + proc.stderr)[-4000:]

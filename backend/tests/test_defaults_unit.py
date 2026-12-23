@@ -399,7 +399,8 @@ class TestSkills(Env):
         with patch.object(P, "cache_dir", return_value=self.tmp / "cache"):
             await Y.sync_user(self.user, kinds=("skill",))
             meta = self.registry().get_skill("zipped")
-        self.assertTrue(meta.path.is_relative_to(self.tmp / "cache"))
+        # the loader resolves the skill's folder; the temp folder may be reached through a link or a short name
+        self.assertTrue(meta.path.is_relative_to((self.tmp / "cache").resolve()))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -143,6 +143,27 @@ class TestPatternForms(_Tmp):
         self.assertIsNone(self.hit(self.p("private2", "a.txt"), [folder]))
         self.assertIsNone(self.hit(self.p("sub", "private", "a.txt"), [folder]))      # absolute: not "anywhere"
 
+    def linked(self):
+        """(real folder, a link to it): a junction on Windows, which needs no extra rights."""
+        real, link = self.p("real"), self.p("link")
+        os.makedirs(real)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(real, link)
+        else:
+            os.symlink(real, link, target_is_directory=True)
+        return real, link
+
+    def test_a_pattern_that_goes_through_a_link_protects_the_real_folder(self):
+        real, link = self.linked()
+        self.assertEqual(self.hit(os.path.join(link, "a.txt"), [link]), link)
+        self.assertEqual(self.hit(os.path.join(real, "a.txt"), [link]), link)
+        self.assertIsNotNone(self.hit(os.path.join(real, "b", "k.cfg"), [link + "/**/k.cfg"]))
+
+    def test_an_exception_written_through_a_link_releases_nothing_behind_it(self):
+        real, link = self.linked()
+        self.assertIsNotNone(self.hit(os.path.join(real, "server.pem"), ["!" + link]))
+
     def test_a_home_relative_path_is_expanded(self):
         home = os.path.expanduser("~")
         self.assertIsNotNone(self.hit(os.path.join(home, "vault", "x.txt"), ["~/vault"]))

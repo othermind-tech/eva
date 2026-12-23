@@ -20,7 +20,9 @@ Pattern forms (gitignore-like):
   ``!**/.env.example``                  an exception: a path it matches is never protected, whatever else matches
 
 A path is matched after it is made absolute and its symlinks and ``..`` are resolved, case-insensitively on Windows,
-so a link or a ``..`` does not get around a pattern. Matching is by pattern only; no file is opened.
+so a link or a ``..`` does not get around a pattern. An absolute or ``~`` pattern that itself goes through a link (or a
+short Windows name) protects the real folder too. An exception (``!``) is taken only as written, so a link cannot widen
+what it releases. Matching is by pattern only; no file is opened.
 
 What this is not: a sandbox. A shell command can still read a file by a route no pattern sees (EVA does not check
 shell commands), and the model can still be handed a secret by a user who pastes it. It is a guard on the file tools.
@@ -31,6 +33,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable, List, Optional, Sequence, Tuple
@@ -61,6 +64,8 @@ EVA_INTERNAL_PATTERNS: Tuple[str, ...] = (
 
 _IS_WINDOWS = os.name == "nt"
 _GLOB_CHARS = ("*", "?")
+_DRIVE_PATH = re.compile(r"^[A-Za-z]:/")
+_RESOLVE_SECONDS = 5      # how long a pattern folder's real location is reused: a search checks thousands of files at once
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +111,44 @@ def _glob_to_regex(glob: str) -> str:
     return "".join(out)
 
 
+def _expand(text: str) -> str:
+    if text.startswith("~") or "%" in text or "$" in text:
+        return os.path.expandvars(os.path.expanduser(text))
+    return text
+
+
+@lru_cache(maxsize=1024)
+def _real_folder(folder: str, _window: int) -> str:
+    try:
+        return os.path.realpath(folder).replace("\\", "/")
+    except (OSError, ValueError):
+        return folder
+
+
+def _forms(pattern: str) -> Tuple[str, ...]:
+    """
+    The pattern as written and, when it is absolute and protects, the same pattern with its folder resolved. A checked
+    path is always resolved, so a pattern that goes through a link or a short Windows name would otherwise not match it.
+    Only the part before the first wildcard is resolved. Network (``//server``) patterns are left as written: looking
+    one up can block while the server is away.
+    """
+    text = pattern.strip()
+    if text.startswith("!"):
+        return (pattern,)
+    text = _expand(text).replace("\\", "/")
+    if text.startswith("//") or not (text.startswith("/") or _DRIVE_PATH.match(text)):
+        return (pattern,)
+    parts = text.rstrip("/").split("/")
+    literal = next((i for i, part in enumerate(parts) if any(c in part for c in _GLOB_CHARS)), len(parts))
+    if literal < 2:                       # nothing below the root to resolve
+        return (pattern,)
+    folder = "/".join(parts[:literal])
+    real = _real_folder(folder, int(time.monotonic() // _RESOLVE_SECONDS))
+    if real == folder:
+        return (pattern,)
+    return pattern, "/".join([real.rstrip("/"), *parts[literal:]])
+
+
 @lru_cache(maxsize=1024)
 def _compile(pattern: str) -> Optional[Tuple[bool, "re.Pattern[str]"]]:
     """(is_exception, regex) for one pattern, or None when it is empty."""
@@ -115,8 +158,7 @@ def _compile(pattern: str) -> Optional[Tuple[bool, "re.Pattern[str]"]]:
         text = text[1:].strip()
     if not text:
         return None
-    text = os.path.expandvars(os.path.expanduser(text)) if (text.startswith("~") or "%" in text or "$" in text) else text
-    text = text.replace("\\", "/")
+    text = _expand(text).replace("\\", "/")
     if _IS_WINDOWS:
         text = text.lower()
     text = text.rstrip("/") if len(text) > 1 else text
@@ -194,10 +236,12 @@ def check(path: str, user_patterns: Optional[Sequence[str]] = None, resolve: boo
     tagged = [(p, "built-in") for p in builtin_patterns()] + [(p, "user") for p in (user_patterns or ())]
     decided: Optional[Protected] = None
     for pattern, source in tagged:
-        compiled = _compile(pattern)
-        if compiled is None:
-            continue
-        negate, regex = compiled
-        if regex.match(normalised):
-            decided = None if negate else Protected(pattern=pattern, path=normalised, source=source)
+        for form in _forms(pattern):
+            compiled = _compile(form)
+            if compiled is None:
+                continue
+            negate, regex = compiled
+            if regex.match(normalised):
+                decided = None if negate else Protected(pattern=pattern, path=normalised, source=source)
+                break
     return decided

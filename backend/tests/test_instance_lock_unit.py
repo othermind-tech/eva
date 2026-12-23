@@ -303,9 +303,17 @@ def test_startup_is_refused_before_any_step_when_another_backend_holds_the_folde
 
 def test_startup_takes_the_lock_and_shutdown_gives_it_back(monkeypatch):
     import main
+    import core.defaults.sync
     from config.settings import DATABASE_URL
     folder = il.data_directory(DATABASE_URL)
     from fastapi.testclient import TestClient
+
+    # A real startup installs the default pack for every user in the database. The test database is shared by the whole run and
+    # holds hundreds of users by now, which takes minutes. This test is about the lock only.
+    async def _no_defaults_sync():
+        return None
+
+    monkeypatch.setattr(core.defaults.sync, "sync_all_users", _no_defaults_sync)
     with TestClient(main.app):
         probe = subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
             import sys; sys.path.insert(0, {str(BACKEND)!r})

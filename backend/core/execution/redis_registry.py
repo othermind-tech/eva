@@ -86,6 +86,9 @@ class _LocalRegistryShim:
     async def mark_execution_awaiting_step_extension(self, execution_id: str) -> None:
         await _broker.mark_execution_awaiting_step_extension(execution_id)
 
+    async def mark_execution_awaiting_input(self, execution_id: str) -> None:
+        await _broker.mark_execution_awaiting_input(execution_id)
+
     async def mark_execution_awaiting_wakeup(self, execution_id: str) -> None:
         await _broker.mark_execution_awaiting_wakeup(execution_id)
 

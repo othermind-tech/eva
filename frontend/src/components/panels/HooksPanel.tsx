@@ -9,7 +9,10 @@ import { hooksApi } from '@/api/hooks'
 import { useSessionStore } from '@/store/sessionStore'
 import { formatBytes } from '@/lib/utils'
 import { extractErrorDetail } from '@/lib/errors'
-import { ToggleSwitch } from '@/components/panels/SessionPanel'
+import { Switch } from '@/ui'
+
+// The switch the old session-settings page exported: now the shared switch.
+const ToggleSwitch = ({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) => <Switch label="Enabled" checked={checked} onCheckedChange={onChange} />
 import type {
   HookDefinition, HookEvent, HookHandler, HookType, HookScript,
 } from '@/types/api'
@@ -27,17 +30,17 @@ const HANDLER_OPTIONS: { value: HookHandler; label: string; desc: string; allowe
 const ALL_EVENTS: HookEvent[] = ['pre', 'post', 'session_start', 'prompt_submit', 'stop']
 
 const EVENT_STYLE: Record<HookEvent, { bg: string; color: string; border: string }> = {
-  pre:           { bg: 'rgba(245,158,11,0.12)',  color: 'var(--amber)',       border: 'rgba(245,158,11,0.3)'  },
-  post:          { bg: 'rgba(0,201,255,0.1)',    color: 'var(--eva-primary)', border: 'rgba(0,201,255,0.25)'  },
-  session_start: { bg: 'rgba(124,108,243,0.1)', color: 'var(--neural)',      border: 'rgba(124,108,243,0.3)' },
-  prompt_submit: { bg: 'rgba(245,158,11,0.12)',  color: 'var(--amber)',       border: 'rgba(245,158,11,0.3)'  },
-  stop:          { bg: 'var(--bg-surface3)',     color: 'var(--text-muted)',  border: 'var(--border-dim)'     },
+  pre:           { bg: 'color-mix(in srgb, var(--warn) 12%, transparent)',  color: 'var(--warn)',       border: 'color-mix(in srgb, var(--warn) 30%, transparent)'  },
+  post:          { bg: 'color-mix(in srgb, var(--accent) 10%, transparent)',    color: 'var(--accent)', border: 'color-mix(in srgb, var(--accent) 25%, transparent)'  },
+  session_start: { bg: 'color-mix(in srgb, var(--neural) 10%, transparent)', color: 'var(--neural)',      border: 'color-mix(in srgb, var(--neural) 30%, transparent)' },
+  prompt_submit: { bg: 'color-mix(in srgb, var(--warn) 12%, transparent)',  color: 'var(--warn)',       border: 'color-mix(in srgb, var(--warn) 30%, transparent)'  },
+  stop:          { bg: 'var(--surface-3)',     color: 'var(--text-3)',  border: 'var(--border)'     },
 }
 
 const TYPE_STYLE: Record<HookType, { bg: string; color: string; label: string }> = {
-  builtin: { bg: 'var(--bg-surface3)',       color: 'var(--text-muted)',  label: 'built-in' },
-  command: { bg: 'rgba(124,108,243,0.1)',    color: 'var(--neural)',      label: 'script'   },
-  http:    { bg: 'rgba(0,201,255,0.08)',     color: 'var(--eva-primary)', label: 'http'     },
+  builtin: { bg: 'var(--surface-3)',       color: 'var(--text-3)',  label: 'built-in' },
+  command: { bg: 'color-mix(in srgb, var(--neural) 10%, transparent)',    color: 'var(--neural)',      label: 'script'   },
+  http:    { bg: 'color-mix(in srgb, var(--accent) 8%, transparent)',     color: 'var(--accent)', label: 'http'     },
 }
 
 const INVALID_NAME_CHARS = /[/\\:*?"<>|]/
@@ -68,7 +71,7 @@ export default function HooksPanel() {
     <div className="detail">
       {/* ── Header ── */}
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(124,108,243,0.1)', borderColor: 'rgba(124,108,243,0.25)', color: 'var(--neural)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--neural) 10%, transparent)', borderColor: 'color-mix(in srgb, var(--neural) 25%, transparent)', color: 'var(--neural)' }}>
           <Webhook size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -79,7 +82,7 @@ export default function HooksPanel() {
         {/* Tab pills inside header */}
         <div
           className="detail-tabs flex gap-0.5 p-0.5 rounded-lg"
-          style={{ background: 'var(--bg-surface2)' }}
+          style={{ background: 'var(--surface-2)' }}
         >
           {([
             { id: 'tool-hooks' as Tab, label: 'Tool Hooks',     badge: hookCount > 0 ? String(hookCount) : undefined },
@@ -90,15 +93,15 @@ export default function HooksPanel() {
               onClick={() => setTab(id)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors"
               style={tab === id
-                ? { background: 'var(--bg-surface3)', color: 'var(--text-primary)', border: '1px solid var(--border-mid)' }
-                : { color: 'var(--text-muted)', border: '1px solid transparent' }
+                ? { background: 'var(--surface-3)', color: 'var(--text)', border: '1px solid var(--border)' }
+                : { color: 'var(--text-3)', border: '1px solid transparent' }
               }
             >
               {label}
               {badge && (
                 <span
-                  className="px-1.5 py-0.5 rounded-full font-bold"
-                  style={{ fontSize: 9, background: 'rgba(124,108,243,0.15)', color: 'var(--neural)' }}
+                  className="px-1.5 py-0.5 rounded-full font-semibold"
+                  style={{ fontSize: 'var(--fs-xs)', background: 'color-mix(in srgb, var(--neural) 15%, transparent)', color: 'var(--neural)' }}
                 >
                   {badge}
                 </span>
@@ -111,10 +114,10 @@ export default function HooksPanel() {
           {autoSaveStatus !== 'idle' && (
             <span
               className="flex items-center gap-1.5"
-              style={{ fontSize: 11, color: autoSaveStatus === 'saved' ? 'var(--success)' : 'var(--text-muted)' }}
+              style={{ fontSize: 'var(--fs-xs)', color: autoSaveStatus === 'saved' ? 'var(--ok)' : 'var(--text-3)' }}
             >
               {autoSaveStatus === 'saving'
-                ? <><Loader2 size={10} className="animate-spin" /> Saving…</>
+                ? <><Loader2 size={10} className="u-spin" /> Saving…</>
                 : <><CheckCircle2 size={10} /> Saved</>}
             </span>
           )}
@@ -197,7 +200,7 @@ function ToolHooksManager({
         </button>
       </div>
 
-      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)', marginTop: -8 }}>
+      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-3)', marginTop: -8 }}>
         Intercept tool calls and lifecycle events. Hooks run in order — full replace on save.
       </p>
 
@@ -205,9 +208,9 @@ function ToolHooksManager({
         <div
           className="flex flex-col items-center gap-3 py-14 text-center"
         >
-          <Shield size={28} style={{ color: 'var(--text-muted)' }} />
-          <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hooks configured yet.</p>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', opacity: 0.7, maxWidth: 320 }}>
+          <Shield size={28} style={{ color: 'var(--text-3)' }} />
+          <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>No hooks configured yet.</p>
+          <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', opacity: 0.7, maxWidth: 320 }}>
             All tools run without interception. Add a hook to audit, block, or redirect tool calls.
           </p>
           <button className="btn ghost" onClick={openAdd}>
@@ -216,8 +219,8 @@ function ToolHooksManager({
         </div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-10 text-center">
-          <AlertTriangle size={20} style={{ color: 'var(--text-muted)' }} />
-          <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hooks match "{search}"</p>
+          <AlertTriangle size={20} style={{ color: 'var(--text-3)' }} />
+          <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>No hooks match "{search}"</p>
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -237,7 +240,7 @@ function ToolHooksManager({
                   {/* Event badge */}
                   <span
                     className="chip chip-sm font-mono uppercase"
-                    style={{ background: evStyle.bg, color: evStyle.color, border: `1px solid ${evStyle.border}`, fontSize: 9, fontWeight: 700 }}
+                    style={{ background: evStyle.bg, color: evStyle.color, border: `1px solid ${evStyle.border}`, fontSize: 'var(--fs-xs)', fontWeight: 600 }}
                   >
                     {h.event.replace(/_/g, ' ')}
                   </span>
@@ -246,30 +249,30 @@ function ToolHooksManager({
                   {showTool && (
                     <span
                       className="chip chip-sm font-mono"
-                      style={{ background: 'var(--bg-surface3)', color: 'var(--text-secondary)', border: '1px solid var(--border-dim)', fontSize: 10 }}
+                      style={{ background: 'var(--surface-3)', color: 'var(--text-2)', border: '1px solid var(--border)', fontSize: 'var(--fs-xs)' }}
                     >
                       {h.tool}
                     </span>
                   )}
 
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>→</span>
+                  <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', flexShrink: 0 }}>→</span>
 
                   {/* Type badge */}
                   <span
                     className="chip chip-sm"
-                    style={{ background: typeStyle.bg, color: typeStyle.color, border: '1px solid transparent', fontSize: 9, fontWeight: 600 }}
+                    style={{ background: typeStyle.bg, color: typeStyle.color, border: '1px solid transparent', fontSize: 'var(--fs-xs)', fontWeight: 600 }}
                   >
                     {typeStyle.label}
                   </span>
 
                   {/* Handler / command / url */}
-                  <span className="kn-title font-mono" style={{ fontSize: 12.5 }}>
+                  <span className="kn-title font-mono" style={{ fontSize: 'var(--fs-sm)' }}>
                     {label}
                   </span>
 
                   {/* Async tag */}
                   {(hookType === 'command' || hookType === 'http') && h.async_ && (
-                    <span className="chip chip-sm" style={{ fontSize: 9, color: 'var(--text-muted)', border: '1px solid var(--border-dim)' }}>
+                    <span className="chip chip-sm" style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', border: '1px solid var(--border)' }}>
                       async
                     </span>
                   )}
@@ -278,7 +281,7 @@ function ToolHooksManager({
                   <div className="flex items-center" style={{ gap: 2, marginLeft: 'auto' }} onClick={e => e.stopPropagation()}>
                     {deleteIdx === i ? (
                       <>
-                        <span style={{ fontSize: 11, color: 'var(--danger)', marginRight: 4 }}>Remove?</span>
+                        <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginRight: 4 }}>Remove?</span>
                         <button
                           className="icon-btn danger"
                           style={{ width: 24, height: 24 }}
@@ -303,7 +306,7 @@ function ToolHooksManager({
                           style={{ width: 26, height: 26 }}
                           onClick={() => openEdit(i)}
                           title="Edit hook"
-                          onMouseEnter={e => (e.currentTarget.style.color = 'var(--eva-primary)')}
+                          onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
                           onMouseLeave={e => (e.currentTarget.style.color = '')}
                         >
                           <Edit3 size={12} />
@@ -313,7 +316,7 @@ function ToolHooksManager({
                           style={{ width: 26, height: 26 }}
                           onClick={() => setDeleteIdx(i)}
                           title="Delete hook"
-                          onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
+                          onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
                           onMouseLeave={e => (e.currentTarget.style.color = '')}
                         >
                           <Trash2 size={12} />
@@ -404,17 +407,17 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(6,9,15,0.75)', backdropFilter: 'blur(4px)' }}
+      style={{ background: 'color-mix(in srgb, var(--bg) 75%, transparent)', backdropFilter: 'blur(4px)' }}
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
       <div
         className="flex flex-col gap-4 p-5 rounded-2xl w-96 max-h-[90vh] overflow-y-auto"
-        style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-mid)', boxShadow: '0 24px 64px rgba(0,0,0,0.5)' }}
+        style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-pop)' }}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Shield size={14} style={{ color: 'var(--neural)' }} />
-            <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
               {initial ? 'Edit Hook' : 'Add Hook'}
             </span>
           </div>
@@ -425,17 +428,17 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
 
         {/* Event */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Event</label>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Event</label>
           <select
             value={event}
             onChange={e => setEvent(e.target.value as HookEvent)}
             className="text-xs px-3 py-2 rounded-lg outline-none"
-            style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+            style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
           >
             {ALL_EVENTS.map(ev => <option key={ev} value={ev}>{ev.replace(/_/g, ' ')}</option>)}
           </select>
           {type === 'builtin' && !validBuiltinEv.includes(event) && (
-            <p className="text-xs" style={{ color: 'var(--amber)' }}>
+            <p className="text-xs" style={{ color: 'var(--warn)' }}>
               {handlerMeta.label} requires {validBuiltinEv.map(e => e.toUpperCase()).join(' / ')} event. Will be auto-corrected.
             </p>
           )}
@@ -444,21 +447,21 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
         {/* Tool name */}
         {showToolField && (
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Tool name</label>
+            <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Tool name</label>
             <input
               type="text"
               value={tool}
               onChange={e => setTool(e.target.value)}
               placeholder="* for all tools, or exact name (e.g. shell)"
               className="text-xs px-3 py-2 rounded-lg font-mono outline-none"
-              style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+              style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
             />
           </div>
         )}
 
         {/* Type */}
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Type</label>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Type</label>
           <div className="flex gap-2">
             {(['builtin', 'command', 'http'] as HookType[]).map(t => (
               <button
@@ -466,9 +469,9 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
                 onClick={() => setType(t)}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-all"
                 style={{
-                  background: type === t ? TYPE_STYLE[t].bg : 'var(--bg-surface2)',
-                  border: type === t ? `1px solid ${TYPE_STYLE[t].color}40` : '1px solid var(--border-dim)',
-                  color: type === t ? TYPE_STYLE[t].color : 'var(--text-muted)',
+                  background: type === t ? TYPE_STYLE[t].bg : 'var(--surface-2)',
+                  border: type === t ? `1px solid ${TYPE_STYLE[t].color}40` : '1px solid var(--border)',
+                  color: type === t ? TYPE_STYLE[t].color : 'var(--text-3)',
                 }}
               >
                 {typeIcon(t)} {typeLabel(t)}
@@ -481,7 +484,7 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
         {type === 'builtin' && (
           <>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Handler</label>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Handler</label>
               <div className="flex flex-col gap-1">
                 {HANDLER_OPTIONS.map(opt => (
                   <button
@@ -489,16 +492,16 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
                     onClick={() => setHandler(opt.value)}
                     className="flex flex-col items-start px-3 py-2 rounded-lg text-left transition-all"
                     style={{
-                      background: handler === opt.value ? 'rgba(124,108,243,0.1)' : 'var(--bg-surface2)',
-                      border: `1px solid ${handler === opt.value ? 'rgba(124,108,243,0.35)' : 'var(--border-dim)'}`,
+                      background: handler === opt.value ? 'color-mix(in srgb, var(--neural) 10%, transparent)' : 'var(--surface-2)',
+                      border: `1px solid ${handler === opt.value ? 'color-mix(in srgb, var(--neural) 35%, transparent)' : 'var(--border)'}`,
                     }}
                   >
-                    <span className="text-xs font-semibold" style={{ color: handler === opt.value ? 'var(--neural)' : 'var(--text-primary)' }}>
+                    <span className="text-xs font-semibold" style={{ color: handler === opt.value ? 'var(--neural)' : 'var(--text)' }}>
                       {opt.label}
                     </span>
-                    <span className="text-xs" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+                    <span className="text-xs" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
                       {opt.desc}
-                      {opt.allowedEvents.length === 1 && <span style={{ color: 'var(--amber)' }}> · {opt.allowedEvents[0].toUpperCase()} only</span>}
+                      {opt.allowedEvents.length === 1 && <span style={{ color: 'var(--warn)' }}> · {opt.allowedEvents[0].toUpperCase()} only</span>}
                     </span>
                   </button>
                 ))}
@@ -506,7 +509,7 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
             </div>
             {handler === 'path_guard' && (
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
                   Allowed path prefixes <span style={{ fontWeight: 400 }}>(one per line)</span>
                 </label>
                 <textarea
@@ -515,13 +518,13 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
                   placeholder={'/home/user/projects\n/tmp/safe'}
                   rows={3}
                   className="text-xs px-3 py-2 rounded-lg font-mono outline-none resize-none"
-                  style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                 />
               </div>
             )}
             {handler === 'deny_always' && (
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
                   Denial reason <span style={{ fontWeight: 400 }}>(optional)</span>
                 </label>
                 <input
@@ -530,7 +533,7 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
                   onChange={e => setDenyReason(e.target.value)}
                   placeholder="e.g. Blocked by security policy"
                   className="text-xs px-3 py-2 rounded-lg outline-none"
-                  style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                 />
               </div>
             )}
@@ -541,16 +544,16 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
         {type === 'command' && (
           <>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Script</label>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Script</label>
               {scriptsList.length === 0
-                ? <p className="text-xs px-3 py-2 rounded-lg" style={{ background: 'var(--bg-surface2)', color: 'var(--text-muted)' }}>
+                ? <p className="text-xs px-3 py-2 rounded-lg" style={{ background: 'var(--surface-2)', color: 'var(--text-3)' }}>
                     No scripts uploaded yet. Add one in the Script Library tab.
                   </p>
                 : <select
                     value={command}
                     onChange={e => setCommand(e.target.value)}
                     className="text-xs px-3 py-2 rounded-lg font-mono outline-none"
-                    style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                    style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                   >
                     <option value="">— select script —</option>
                     {scriptsList.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
@@ -559,23 +562,23 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
             </div>
             <div className="flex gap-2">
               <div className="flex flex-col gap-1.5 flex-1">
-                <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Timeout (s)</label>
+                <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Timeout (s)</label>
                 <input
                   type="number" min={1} max={300} value={cmdTimeout}
                   onChange={e => setCmdTimeout(Number(e.target.value))}
                   className="text-xs px-3 py-2 rounded-lg outline-none"
-                  style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                 />
               </div>
               {!isBlockingEvent && (
                 <div className="flex flex-col gap-1.5 justify-end">
-                  <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Async</label>
+                  <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Async</label>
                   <div className="px-2 py-1.5"><ToggleSwitch checked={isAsync} onChange={setIsAsync} /></div>
                 </div>
               )}
             </div>
             {isBlockingEvent && (
-              <p className="text-xs" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+              <p className="text-xs" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
                 Async disabled — {event} hooks must be blocking.
               </p>
             )}
@@ -586,16 +589,16 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
         {type === 'http' && (
           <>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>URL</label>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>URL</label>
               <input
                 type="url" value={url} onChange={e => setUrl(e.target.value)}
                 placeholder="https://my-hook.example.com/hook"
                 className="text-xs px-3 py-2 rounded-lg font-mono outline-none"
-                style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
               />
             </div>
             <div className="flex flex-col gap-1.5">
-              <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
                 Headers <span style={{ fontWeight: 400 }}>(Key: Value, one per line)</span>
               </label>
               <textarea
@@ -603,28 +606,28 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
                 placeholder={'Authorization: Bearer token\nX-Custom: value'}
                 rows={2}
                 className="text-xs px-3 py-2 rounded-lg font-mono outline-none resize-none"
-                style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
               />
             </div>
             <div className="flex gap-2">
               <div className="flex flex-col gap-1.5 flex-1">
-                <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Timeout (s)</label>
+                <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Timeout (s)</label>
                 <input
                   type="number" min={1} max={300} value={httpTimeout}
                   onChange={e => setHttpTimeout(Number(e.target.value))}
                   className="text-xs px-3 py-2 rounded-lg outline-none"
-                  style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                 />
               </div>
               {!isBlockingEvent && (
                 <div className="flex flex-col gap-1.5 justify-end">
-                  <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Async</label>
+                  <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Async</label>
                   <div className="px-2 py-1.5"><ToggleSwitch checked={isAsync} onChange={setIsAsync} /></div>
                 </div>
               )}
             </div>
             {isBlockingEvent && (
-              <p className="text-xs" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+              <p className="text-xs" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
                 Async disabled — {event} hooks must be blocking.
               </p>
             )}
@@ -644,9 +647,9 @@ function HookModal({ initial, onSave, onClose }: { initial?: HookDefinition; onS
             disabled={!canSave}
             className="flex-1 py-2 rounded-lg text-xs font-semibold transition-all"
             style={{
-              background: canSave ? 'rgba(124,108,243,0.15)' : 'var(--bg-surface2)',
-              border: `1px solid ${canSave ? 'rgba(124,108,243,0.4)' : 'var(--border-dim)'}`,
-              color: canSave ? 'var(--neural)' : 'var(--text-muted)',
+              background: canSave ? 'color-mix(in srgb, var(--neural) 15%, transparent)' : 'var(--surface-2)',
+              border: `1px solid ${canSave ? 'color-mix(in srgb, var(--neural) 40%, transparent)' : 'var(--border)'}`,
+              color: canSave ? 'var(--neural)' : 'var(--text-3)',
               cursor: canSave ? 'pointer' : 'not-allowed',
             }}
           >
@@ -726,19 +729,19 @@ function HookScriptsManager() {
         </button>
       </div>
 
-      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)', marginTop: -8 }}>
+      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-3)', marginTop: -8 }}>
         Upload shell scripts or programs to use as hook handlers. Scripts receive a JSON payload on stdin and respond with an allow/block decision.
       </p>
 
       {isLoading ? (
-        <div className="flex items-center gap-2 text-xs py-4" style={{ color: 'var(--text-muted)' }}>
-          <Loader2 size={13} className="animate-spin" /> Loading scripts…
+        <div className="flex items-center gap-2 text-xs py-4" style={{ color: 'var(--text-3)' }}>
+          <Loader2 size={13} className="u-spin" /> Loading scripts…
         </div>
       ) : scripts.length === 0 ? (
         <div className="flex flex-col items-center gap-3 py-14 text-center">
-          <FileCode size={28} style={{ color: 'var(--text-muted)' }} />
-          <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No hook scripts uploaded yet.</p>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', opacity: 0.7, maxWidth: 320 }}>
+          <FileCode size={28} style={{ color: 'var(--text-3)' }} />
+          <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>No hook scripts uploaded yet.</p>
+          <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', opacity: 0.7, maxWidth: 320 }}>
             Upload executable scripts to use as custom hook handlers for tool interception.
           </p>
           <button className="btn ghost" onClick={() => { setEditScript(null); setUploadOpen(true) }}>
@@ -747,8 +750,8 @@ function HookScriptsManager() {
         </div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-10 text-center">
-          <AlertTriangle size={20} style={{ color: 'var(--text-muted)' }} />
-          <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>No scripts match "{search}"</p>
+          <AlertTriangle size={20} style={{ color: 'var(--text-3)' }} />
+          <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>No scripts match "{search}"</p>
         </div>
       ) : (
         <div className="flex flex-col">
@@ -757,19 +760,19 @@ function HookScriptsManager() {
               <div className="kn-head">
                 <div
                   className="row-icon"
-                  style={{ background: 'rgba(124,108,243,0.1)', color: 'var(--neural)', width: 32, height: 32, borderRadius: 9, flexShrink: 0 }}
+                  style={{ background: 'color-mix(in srgb, var(--neural) 10%, transparent)', color: 'var(--neural)', width: 32, height: 32, borderRadius: 'var(--r-ctl)', flexShrink: 0 }}
                 >
                   <Terminal size={14} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="kn-title font-mono">{s.name}</div>
                   {s.description && (
-                    <div className="kn-body" style={{ fontSize: 11, marginTop: 1 }}>
+                    <div className="kn-body" style={{ fontSize: 'var(--fs-xs)', marginTop: 1 }}>
                       {s.description}
                     </div>
                   )}
                 </div>
-                <span className="chip chip-sm font-mono" style={{ color: 'var(--text-muted)', border: '1px solid var(--border-dim)' }}>
+                <span className="chip chip-sm font-mono" style={{ color: 'var(--text-3)', border: '1px solid var(--border)' }}>
                   {formatBytes(s.size_bytes)}
                 </span>
                 <div className="flex items-center" style={{ gap: 2 }} onClick={e => e.stopPropagation()}>
@@ -778,7 +781,7 @@ function HookScriptsManager() {
                     style={{ width: 28, height: 28 }}
                     onClick={() => handleView(s)}
                     title="View script"
-                    onMouseEnter={e => (e.currentTarget.style.color = 'var(--eva-primary)')}
+                    onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
                     onMouseLeave={e => (e.currentTarget.style.color = '')}
                   >
                     <Eye size={13} />
@@ -795,14 +798,14 @@ function HookScriptsManager() {
                   </button>
                   {deleteTarget === s.name ? (
                     <>
-                      <span style={{ fontSize: 11, color: 'var(--danger)', marginLeft: 4, marginRight: 2 }}>Delete?</span>
+                      <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginLeft: 4, marginRight: 2 }}>Delete?</span>
                       <button
                         className="icon-btn danger"
                         style={{ width: 26, height: 26 }}
                         onClick={() => handleDelete(s.name)}
                         disabled={deleting}
                       >
-                        {deleting ? <Loader2 size={10} className="animate-spin" /> : <Check size={10} />}
+                        {deleting ? <Loader2 size={10} className="u-spin" /> : <Check size={10} />}
                       </button>
                       <button
                         className="icon-btn"
@@ -818,7 +821,7 @@ function HookScriptsManager() {
                       style={{ width: 28, height: 28 }}
                       onClick={() => setDeleteTarget(s.name)}
                       title="Delete script"
-                      onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
+                      onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
                       onMouseLeave={e => (e.currentTarget.style.color = '')}
                     >
                       <Trash2 size={13} />
@@ -843,18 +846,18 @@ function HookScriptsManager() {
       {viewScript && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center"
-          style={{ background: 'rgba(6,9,15,0.75)', backdropFilter: 'blur(4px)' }}
+          style={{ background: 'color-mix(in srgb, var(--bg) 75%, transparent)', backdropFilter: 'blur(4px)' }}
           onClick={e => { if (e.target === e.currentTarget) setViewScript(null) }}
         >
           <div
             className="flex flex-col gap-4 p-5 rounded-2xl w-[520px] max-h-[80vh]"
-            style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-mid)', boxShadow: '0 24px 64px rgba(0,0,0,0.5)' }}
+            style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-pop)' }}
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileCode size={14} style={{ color: 'var(--neural)' }} />
-                <span className="text-sm font-semibold font-mono" style={{ color: 'var(--text-primary)' }}>{viewScript.name}</span>
-                <span className="chip chip-sm font-mono" style={{ color: 'var(--text-muted)' }}>{formatBytes(viewScript.size_bytes)}</span>
+                <span className="text-sm font-semibold font-mono" style={{ color: 'var(--text)' }}>{viewScript.name}</span>
+                <span className="chip chip-sm font-mono" style={{ color: 'var(--text-3)' }}>{formatBytes(viewScript.size_bytes)}</span>
               </div>
               <div className="flex items-center gap-2">
                 {viewContent && (
@@ -873,13 +876,13 @@ function HookScriptsManager() {
             </div>
             <div
               className="flex-1 overflow-auto rounded-xl p-3"
-              style={{ background: 'var(--bg-base)', border: '1px solid var(--border-dim)', minHeight: 120, maxHeight: 400 }}
+              style={{ background: 'var(--bg)', border: '1px solid var(--border)', minHeight: 120, maxHeight: 400 }}
             >
               {viewLoading
-                ? <div className="flex items-center gap-2 text-xs py-2" style={{ color: 'var(--text-muted)' }}>
-                    <Loader2 size={11} className="animate-spin" /> Loading…
+                ? <div className="flex items-center gap-2 text-xs py-2" style={{ color: 'var(--text-3)' }}>
+                    <Loader2 size={11} className="u-spin" /> Loading…
                   </div>
-                : <pre className="text-xs font-mono whitespace-pre-wrap" style={{ color: 'var(--text-primary)', lineHeight: 1.6 }}>
+                : <pre className="text-xs font-mono whitespace-pre-wrap" style={{ color: 'var(--text)', lineHeight: 1.6 }}>
                     {viewContent ?? ''}
                   </pre>}
             </div>
@@ -925,17 +928,17 @@ function ScriptUploadModal({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
-      style={{ background: 'rgba(6,9,15,0.7)', backdropFilter: 'blur(4px)' }}
+      style={{ background: 'color-mix(in srgb, var(--bg) 70%, transparent)', backdropFilter: 'blur(4px)' }}
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
       <div
         className="flex flex-col gap-4 p-5 rounded-2xl w-80"
-        style={{ background: 'var(--bg-surface1)', border: '1px solid var(--border-mid)', boxShadow: '0 24px 64px rgba(0,0,0,0.5)' }}
+        style={{ background: 'var(--surface-1)', border: '1px solid var(--border)', boxShadow: 'var(--shadow-pop)' }}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Upload size={14} style={{ color: 'var(--neural)' }} />
-            <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <span className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
               {script ? `Edit — ${script.name}` : 'Upload Script'}
             </span>
           </div>
@@ -946,37 +949,37 @@ function ScriptUploadModal({
 
         {!script && (
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>Script name</label>
+            <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>Script name</label>
             <input
               type="text" value={name} onChange={e => setName(e.target.value)}
               placeholder="my-hook-script"
               className="text-xs px-3 py-2 rounded-lg font-mono outline-none"
               style={{
-                background: 'var(--bg-surface2)',
-                border: `1px solid ${nameError && name ? 'var(--danger)' : 'var(--border-dim)'}`,
-                color: 'var(--text-primary)',
+                background: 'var(--surface-2)',
+                border: `1px solid ${nameError && name ? 'var(--bad)' : 'var(--border)'}`,
+                color: 'var(--text)',
               }}
             />
             {nameError && name && (
-              <p className="text-xs" style={{ color: 'var(--danger)', fontSize: 10 }}>{nameError}</p>
+              <p className="text-xs" style={{ color: 'var(--bad)', fontSize: 'var(--fs-xs)' }}>{nameError}</p>
             )}
           </div>
         )}
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
             Description <span style={{ fontWeight: 400 }}>(optional)</span>
           </label>
           <input
             type="text" value={description} onChange={e => setDescription(e.target.value)}
             placeholder="What does this script do?"
             className="text-xs px-3 py-2 rounded-lg outline-none"
-            style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', color: 'var(--text-primary)' }}
+            style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
           />
         </div>
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+          <label className="text-xs font-medium" style={{ color: 'var(--text-3)' }}>
             {script ? 'Replacement file' : 'Script file'}
           </label>
           <input
@@ -989,9 +992,9 @@ function ScriptUploadModal({
             onClick={() => inputRef.current?.click()}
             className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-all"
             style={{
-              background: file ? 'rgba(124,108,243,0.08)' : 'var(--bg-surface2)',
-              border: `1px solid ${file ? 'rgba(124,108,243,0.3)' : 'var(--border-dim)'}`,
-              color: file ? 'var(--neural)' : 'var(--text-muted)',
+              background: file ? 'color-mix(in srgb, var(--neural) 8%, transparent)' : 'var(--surface-2)',
+              border: `1px solid ${file ? 'color-mix(in srgb, var(--neural) 30%, transparent)' : 'var(--border)'}`,
+              color: file ? 'var(--neural)' : 'var(--text-3)',
             }}
           >
             <Upload size={11} />
@@ -1000,7 +1003,7 @@ function ScriptUploadModal({
         </div>
 
         {error && (
-          <p className="text-xs px-3 py-2 rounded-lg" style={{ background: 'rgba(255,77,109,0.08)', color: 'var(--danger)', border: '1px solid rgba(255,77,109,0.2)' }}>
+          <p className="text-xs px-3 py-2 rounded-lg" style={{ background: 'color-mix(in srgb, var(--bad) 8%, transparent)', color: 'var(--bad)', border: '1px solid color-mix(in srgb, var(--bad) 20%, transparent)' }}>
             {error}
           </p>
         )}
@@ -1012,13 +1015,13 @@ function ScriptUploadModal({
             disabled={!canSave || saving}
             className="flex-1 py-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5"
             style={{
-              background: canSave ? 'rgba(124,108,243,0.15)' : 'var(--bg-surface2)',
-              border: `1px solid ${canSave ? 'rgba(124,108,243,0.4)' : 'var(--border-dim)'}`,
-              color: canSave ? 'var(--neural)' : 'var(--text-muted)',
+              background: canSave ? 'color-mix(in srgb, var(--neural) 15%, transparent)' : 'var(--surface-2)',
+              border: `1px solid ${canSave ? 'color-mix(in srgb, var(--neural) 40%, transparent)' : 'var(--border)'}`,
+              color: canSave ? 'var(--neural)' : 'var(--text-3)',
               cursor: canSave && !saving ? 'pointer' : 'not-allowed',
             }}
           >
-            {saving ? <><Loader2 size={10} className="animate-spin" /> Uploading…</> : (script ? 'Update' : 'Upload')}
+            {saving ? <><Loader2 size={10} className="u-spin" /> Uploading…</> : (script ? 'Update' : 'Upload')}
           </button>
         </div>
       </div>

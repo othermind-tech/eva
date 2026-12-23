@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { agentsApi } from '@/api/agents'
 import { projectsApi } from '@/api/projects'
 import AgentListCard from './AgentListCard'
+import { defaultsApi } from '@/api/defaults'
+import { DeletedDefaults } from '@/components/defaults/DefaultsBits'
 
 // ── Agents list (Level 1) ─────────────────────────────────────────────────────
 export default function AgentsListView({
@@ -30,8 +32,9 @@ export default function AgentsListView({
   })
 
   const { mutate: syncDefaults, isPending: syncing } = useMutation({
-    mutationFn: () => agentsApi.seedDefaults(true),
-    onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
+    // ORG-01: brings EVA's defaults up to date; a default the user deleted stays deleted (restore it under Deleted defaults)
+    mutationFn: () => defaultsApi.sync(),
+    onSuccess:  () => { qc.invalidateQueries({ queryKey: ['agents'] }); qc.invalidateQueries({ queryKey: ['defaults'] }) },
   })
 
   const { mutate: doReset } = useMutation({
@@ -39,14 +42,14 @@ export default function AgentsListView({
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
   })
 
-  const { mutate: doClone } = useMutation({
+  const { mutateAsync: doClone } = useMutation({
     mutationFn: ({ name, newName }: { name: string; newName: string }) => agentsApi.cloneAgent(name, newName),
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
   })
 
   const { mutate: doDelete } = useMutation({
     mutationFn: (name: string) => agentsApi.remove(name),
-    onSuccess:  () => qc.invalidateQueries({ queryKey: ['agents'] }),
+    onSuccess:  () => { qc.invalidateQueries({ queryKey: ['agents'] }); qc.invalidateQueries({ queryKey: ['defaults'] }) },
   })
 
   const standalone = agents.filter(a => !a.project_id)
@@ -64,7 +67,7 @@ export default function AgentsListView({
   return (
     <div className="detail">
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(124,108,243,0.12)', borderColor: 'rgba(124,108,243,0.25)', color: 'var(--neural)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--neural) 12%, transparent)', borderColor: 'color-mix(in srgb, var(--neural) 25%, transparent)', color: 'var(--neural)' }}>
           <Bot size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -78,9 +81,9 @@ export default function AgentsListView({
             onChange={e => setProjectFilter(e.target.value)}
             className="text-xs rounded-lg px-2 py-1 outline-none"
             style={{
-              background: projectFilter ? 'rgba(0,201,255,0.08)' : 'var(--bg-surface2)',
-              border:     `1px solid ${projectFilter ? 'rgba(0,201,255,0.3)' : 'var(--border-dim)'}`,
-              color:      projectFilter ? 'var(--eva-primary)' : 'var(--text-muted)',
+              background: projectFilter ? 'color-mix(in srgb, var(--accent) 8%, transparent)' : 'var(--surface-2)',
+              border:     `1px solid ${projectFilter ? 'color-mix(in srgb, var(--accent) 30%, transparent)' : 'var(--border)'}`,
+              color:      projectFilter ? 'var(--accent)' : 'var(--text-3)',
               fontSize:   11,
             }}
             title="Filter agents by project"
@@ -94,9 +97,9 @@ export default function AgentsListView({
             className="btn ghost"
             onClick={() => syncDefaults()}
             disabled={syncing}
-            title="Refresh built-in agents from latest EVA definitions"
+            title="Bring EVA's default agents up to date. A default you deleted stays deleted: restore it under Deleted defaults."
           >
-            <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} /> Sync defaults
+            <RefreshCw size={12} className={syncing ? 'u-spin' : ''} /> Sync defaults
           </button>
           <button className="btn primary" onClick={onCreate}>
             <Plus size={12} /> New
@@ -120,19 +123,19 @@ export default function AgentsListView({
         </div>
 
         {isLoading && (
-          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            <Loader2 size={16} className="animate-spin" /> Loading…
+          <div className="flex items-center justify-center gap-2 py-10" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-sm)' }}>
+            <Loader2 size={16} className="u-spin" /> Loading…
           </div>
         )}
         {isError && (
-          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--danger)', fontSize: 13 }}>
+          <div className="flex items-center gap-2 py-6" style={{ color: 'var(--bad)', fontSize: 'var(--fs-sm)' }}>
             <AlertTriangle size={14} /> Failed to load agents
           </div>
         )}
         {!isLoading && !isError && filtered.length === 0 && (
           <div className="flex flex-col items-center gap-3 py-14 text-center">
-            <Bot size={28} style={{ color: 'var(--text-muted)' }} />
-            <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            <Bot size={28} style={{ color: 'var(--text-3)' }} />
+            <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)' }}>
               {search ? `No agents match "${search}"` : 'No subagents configured yet.'}
             </p>
             {!search && (
@@ -151,11 +154,11 @@ export default function AgentsListView({
               style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px 0' }}
               onClick={() => setDefaultsOpen(o => !o)}
             >
-              {defaultsOpen ? <ChevronDown size={10} style={{ color: 'var(--eva-primary)' }} /> : <ChevronRight size={10} style={{ color: 'var(--eva-primary)' }} />}
-              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-                EVA Built-in Agents
+              {defaultsOpen ? <ChevronDown size={10} style={{ color: 'var(--accent)' }} /> : <ChevronRight size={10} style={{ color: 'var(--accent)' }} />}
+              <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-3)' }}>
+                EVA&rsquo;s default agents
               </span>
-              <span style={{ fontSize: 10, color: 'var(--text-muted)', background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', borderRadius: 99, padding: '0 6px' }}>
+              <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '999px', padding: '0 6px' }}>
                 {defaultAgents.length}
               </span>
             </button>
@@ -181,10 +184,10 @@ export default function AgentsListView({
               onClick={() => setCustomOpen(o => !o)}
             >
               {customOpen ? <ChevronDown size={10} style={{ color: 'var(--neural)' }} /> : <ChevronRight size={10} style={{ color: 'var(--neural)' }} />}
-              <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-muted)' }}>
+              <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-3)' }}>
                 My Custom Agents
               </span>
-              <span style={{ fontSize: 10, color: 'var(--text-muted)', background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)', borderRadius: 99, padding: '0 6px' }}>
+              <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '999px', padding: '0 6px' }}>
                 {customAgents.length}
               </span>
             </button>
@@ -201,6 +204,9 @@ export default function AgentsListView({
             ))}
           </div>
         )}
+
+        {/* ── ORG-01: EVA's defaults the user deleted (Restore), or that their own agent's name keeps out ── */}
+        {!isLoading && !search && <DeletedDefaults kind="agent" />}
       </div>
     </div>
   )

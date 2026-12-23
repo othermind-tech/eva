@@ -1,6 +1,6 @@
 ﻿# Controlling Tool Access
 
-The Tools section of Session settings gives you a view of every tool available to EVA — its name, authority level, source, and current status. It is also where you control what EVA is permitted to do.
+**Capabilities → Tools** (account menu → Capabilities) gives you a view of every tool available to EVA — its name, authority level, source, and current status. It is also where you control what EVA is permitted to do.
 
 ---
 
@@ -24,7 +24,7 @@ Default tools — the built-in tools that ship with EVA — are **always active*
 
 ## Allowed Authority — restricting default tools
 
-The **Allowed Authority** card in the Behaviour section of Session settings is the primary control for restricting what default tools can do. It acts as a session-wide ceiling: any tool whose authority level falls outside the allowed set is blocked from running and shows an **Auth Blocked** badge in the browser.
+The **Allowed authority** setting (**Settings → Permissions and safety**) is the primary control for restricting what default tools can do. It acts as a session-wide ceiling: any tool whose authority level falls outside the allowed set is blocked from running and shows an **Auth Blocked** badge in the browser.
 
 Three settings are available: **Read** (read-only tools only), **Mutating** (read-only and mutating), and **All** (no authority restriction). This ceiling applies across all tool sources — default, custom, and MCP alike.
 
@@ -38,7 +38,7 @@ These controls work at different layers and serve different purposes.
 
 Setting the Allowed Authority ceiling **removes a class of tools entirely** — the LLM does not know they exist and cannot attempt to call them.
 
-The Tool Approval setting **keeps tools available** but gates each use on your confirmation. EVA can call the tool, but pauses first and shows you exactly what it plans to do.
+The **Tool approval** setting (**Auto**, **Ask** or **Trust**) **keeps tools available** but can gate their use on your confirmation. See [Approvals](../02-conversations/04-approvals.md). EVA can call the tool, but pauses first and shows you exactly what it plans to do.
 
 Use the authority ceiling when you want a categorical guarantee — no shell commands in this session, no file writes, no destructive operations. Use approval when you want access to a capability but with explicit oversight over each individual use.
 

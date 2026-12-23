@@ -8,6 +8,16 @@
   before packaging. OFF by default: default builds ship readable, auditable
   renderer code. Does not touch main.js or the Python backend.
 
+.PARAMETER TestBuild
+  Build a TEST installer (EVA-Test-Setup.exe) whose Electron inspector fuse
+  (EnableNodeCliInspectArguments) is ON, so Playwright's electron.launch() can attach to
+  the installed app, main process included. Everything else is identical to a release
+  build. A test installer lets any local process attach a debugger, so it is never
+  released: this switch is refused in CI, and a release build checks that the fuse is off.
+  Without it, the Chromium debugging port (--remote-debugging-port) still reaches the
+  renderer of a normal build.
+
+
 .NOTES
   Prerequisites:
   - build-frontend.ps1 must have run (EVA/frontend/dist/ must exist)
@@ -17,7 +27,8 @@ param(
   [string]$ElectronDir  = "$PSScriptRoot\..",
   [string]$FrontendDist = "$PSScriptRoot\..\..\frontend\dist",
   [string]$BackendDist  = "$PSScriptRoot\..\..\backend\backend-dist\eva-backend",
-  [switch]$Obfuscate
+  [switch]$Obfuscate,
+  [switch]$TestBuild
 )
 
 # Continue: npm/electron-builder write to stderr (deprecation warnings etc.)
@@ -31,6 +42,23 @@ Write-Host "`n==============================" -ForegroundColor Cyan
 Write-Host "  EVA Electron Packaging" -ForegroundColor Cyan
 Write-Host "==============================" -ForegroundColor Cyan
 
+# ── Test build switch ─────────────────────────────────────────────────────────
+# after-pack.js reads EVA_TEST_BUILD. A release build must never inherit it from the
+# environment (a CI machine's variables can persist between runs), so it is cleared explicitly.
+if ($TestBuild) {
+  if ($env:CI -or $env:GITHUB_ACTIONS) {
+    Write-Host "  ERROR: -TestBuild is not allowed in CI. A test installer (debugger attach enabled) must never be released." -ForegroundColor Red
+    exit 1
+  }
+  $env:EVA_TEST_BUILD = '1'
+  Write-Host "`n  *** TEST BUILD: the Electron inspector fuse will be ON. Output: EVA-Test-Setup.exe. Never release it. ***" -ForegroundColor Yellow
+} else {
+  Remove-Item Env:EVA_TEST_BUILD -ErrorAction SilentlyContinue
+}
+
+# Output goes to installer\.
+$outName = 'installer'
+
 # ── Preflight checks ──────────────────────────────────────────────────────────
 Write-Host "`n Preflight checks..." -ForegroundColor Cyan
 
@@ -43,6 +71,16 @@ if (-not (Test-Path (Join-Path $BackendDist "eva-backend.exe"))) {
   exit 1
 }
 Write-Host "  Frontend dist : OK" -ForegroundColor Gray
+# build-frontend.ps1 records the edition in dist/edition.txt (a dist without it is a beta one); this build needs the beta edition.
+$distEdition = 'beta'
+$editionFile = Join-Path $FrontendDist 'edition.txt'
+if (Test-Path $editionFile) { $distEdition = (Get-Content $editionFile -Raw).Trim() }
+$wantEdition = 'beta'
+if ($distEdition -ne $wantEdition) {
+  Write-Host "  ERROR: the frontend in $FrontendDist is the '$distEdition' edition; this build needs '$wantEdition'. Rebuild it: build-frontend.ps1 -Edition $wantEdition." -ForegroundColor Red
+  exit 1
+}
+Write-Host "  Frontend edition : $distEdition" -ForegroundColor Gray
 Write-Host "  Backend dist  : OK" -ForegroundColor Gray
 
 # ── Kill processes that lock Build/ files ────────────────────────────────────
@@ -57,17 +95,17 @@ Start-Sleep -Seconds 2   # brief pause so handles are released
 # Must be done explicitly: clean:false in CI preserves Build/win-unpacked/ between
 # runs, causing electron-builder to accumulate backend resources (+439MB per run).
 # Use cmd /c rd /s /q — bypasses PowerShell file-handle quirks on large directories.
-$installerOutput = [IO.Path]::GetFullPath((Join-Path $ElectronDir "..\installer"))
+$installerOutput = [IO.Path]::GetFullPath((Join-Path $ElectronDir "..\$outName"))
 if (Test-Path $installerOutput) {
-  Write-Host "`n Cleaning previous installer/ output..." -ForegroundColor Gray
+  Write-Host "`n Cleaning previous $outName/ output..." -ForegroundColor Gray
   cmd /c rd /s /q "$installerOutput"
   if (Test-Path $installerOutput) {
-    Write-Host "  ERROR: Could not delete installer/ - files still locked after process kill." -ForegroundColor Red
+    Write-Host "  ERROR: Could not delete $outName/ - files still locked after process kill." -ForegroundColor Red
     Write-Host "  Run this manually on the runner machine, then re-tag:" -ForegroundColor Yellow
     Write-Host "    cmd /c rd /s /q `"$installerOutput`"" -ForegroundColor Yellow
     exit 1
   }
-  Write-Host "  installer/ cleaned." -ForegroundColor Gray
+  Write-Host "  $outName/ cleaned." -ForegroundColor Gray
 }
 
 # ── Install Electron deps ─────────────────────────────────────────────────────
@@ -124,13 +162,50 @@ if ($Obfuscate) {
 
 # ── Run electron-builder ──────────────────────────────────────────────────────
 Write-Host "`n Running electron-builder (Windows NSIS installer)..." -ForegroundColor Cyan
-npm run "build:win"
+# A test build is renamed with a config override. electron-builder is called directly for it:
+# PowerShell 5.1 drops the argument after `npm run ... --`, which silently skipped the rename once.
+$builderRan = $false
+if (-not $builderRan) {
+  if ($TestBuild) {
+    node (Join-Path $ElectronDir "node_modules\electron-builder\cli.js") --win --publish never "--config.nsis.artifactName=EVA-Test-Setup.exe"
+  } else {
+    npm run "build:win"
+  }
+}
 if ($LASTEXITCODE -ne 0) {
   Write-Host "`n  electron-builder failed (exit $LASTEXITCODE)" -ForegroundColor Red
   exit 1
 }
 
-$buildDir = Resolve-Path (Join-Path $ElectronDir "..\installer")
+# The output must be what was asked for: a test build is EVA-Test-Setup.exe with the marker file, a release
+# build is EVA-Setup.exe without it (a test installer named like a release one is exactly what must not happen).
+$installerDir = Join-Path $ElectronDir "..\$outName"
+$wantName = if ($TestBuild) { 'EVA-Test-Setup.exe' } else { 'EVA-Setup.exe' }
+$allNames = @('EVA-Setup.exe', 'EVA-Test-Setup.exe')
+$buildKind = if ($TestBuild) { 'a test' } else { 'a release' }
+$otherNames = $allNames | Where-Object { $_ -ne $wantName }
+$unpacked = Get-ChildItem $installerDir -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'EVA.exe') } | Select-Object -First 1
+$hasMarker = [bool]($unpacked -and (Test-Path (Join-Path $unpacked.FullName "TEST-BUILD.txt")))
+$strayOutput = @($otherNames | Where-Object { Test-Path (Join-Path $installerDir $_) })
+if (-not $unpacked -or -not (Test-Path (Join-Path $installerDir $wantName)) -or $strayOutput.Count -or ($hasMarker -ne [bool]$TestBuild)) {
+  Write-Host "  ERROR: unexpected output in $outName\. Wanted $wantName only (found also: $($strayOutput -join ', ')); TEST-BUILD.txt present: $hasMarker (build is $buildKind build)." -ForegroundColor Red
+  exit 1
+}
+Write-Host "  Output name OK: $wantName" -ForegroundColor Gray
+
+# Independent check of the packaged exe's fuses (after-pack.js already verified them while packing):
+# a release build must have the inspector off, a test build on.
+$fuseMode = if ($TestBuild) { 'test' } else { 'release' }
+Write-Host "`n Checking the packaged app's fuses ($fuseMode build)..." -ForegroundColor Cyan
+node (Join-Path $ElectronDir "scripts\check_fuses.js") (Join-Path $unpacked.FullName "EVA.exe") $fuseMode
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "  ERROR: fuse check failed (exit $LASTEXITCODE)." -ForegroundColor Red
+  exit 1
+}
+
+
+$buildDir = Resolve-Path $installerDir
 Write-Host "`n  Packaging complete." -ForegroundColor Green
 Write-Host "  Output: $buildDir" -ForegroundColor Green
-Get-ChildItem $buildDir -Filter "*.exe" | Select-Object Name, @{N='Size(MB)';E={[math]::Round($_.Length/1MB,1)}}
+$listExt = @('.exe')
+Get-ChildItem $buildDir -File | Where-Object { $_.Extension -in $listExt } | Select-Object Name, @{N='Size(MB)';E={[math]::Round($_.Length/1MB,1)}}

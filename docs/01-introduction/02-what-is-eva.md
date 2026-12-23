@@ -49,9 +49,13 @@ Time-based daemons fire on a schedule — every morning, every hour, every week.
 
 ### 5. Your data stays in your workspace
 
-Your conversations, memory, projects, uploaded documents, agent configurations, and hook scripts all live in a local workspace folder on your machine. You own it. You can inspect it, back it up, or move it. Nothing is locked away in a cloud account you don't control.
+Your conversations, memory, projects, uploaded documents, agent configurations, and hook scripts all live in folders on your machine. You own them. You can inspect them, back them up, or move them. Nothing is locked away in a cloud account you don't control. See [Privacy & Security](../16-appendix/02-privacy-and-security.md) for exactly what is stored where and what EVA contacts on its own.
 
-### 6. Extensible by design
+### 6. You stay in control — and can step back
+
+An agent that can change files and run commands needs guard rails, and a way to recover when something goes wrong. EVA asks before risky actions, lets you protect files it must never touch, and keeps a restore point of every file it changes. At any message you can **rewind** the conversation — and put the files back — **fork** it to try another approach, or **summarize** a long detour. See [Approvals](../02-conversations/04-approvals.md) and [Rewind, Fork and Summarize](../02-conversations/08-rewind-fork-and-summarize.md).
+
+### 7. Extensible by design
 
 EVA is built to be extended, not just configured. You can:
 - Write **hook scripts** that run before and after tools or executions (shell or HTTP)

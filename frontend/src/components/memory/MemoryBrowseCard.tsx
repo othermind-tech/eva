@@ -26,7 +26,7 @@ export default function MemoryBrowseCard() {
     <div className="detail">
       {/* ── Shared header ── */}
       <div className="detail-header">
-        <div className="dh-icon" style={{ background: 'rgba(124,108,243,0.12)', borderColor: 'rgba(124,108,243,0.25)', color: 'var(--neural)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--neural) 12%, transparent)', borderColor: 'color-mix(in srgb, var(--neural) 25%, transparent)', color: 'var(--neural)' }}>
           <Brain size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -39,15 +39,15 @@ export default function MemoryBrowseCard() {
         </div>
 
         {/* Tab switcher */}
-        <div className="detail-tabs flex items-center gap-0.5 p-0.5 rounded-lg shrink-0" style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)' }}>
+        <div className="detail-tabs flex items-center gap-0.5 p-0.5 rounded-lg shrink-0" style={{ background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
           {(['user', 'agent'] as const).map(tab => (
             <button
               key={tab}
               onClick={() => setMemoryTab(tab)}
               className="px-3 py-1.5 rounded-md text-xs font-medium transition-all"
               style={memoryTab === tab
-                ? { background: 'var(--bg-surface3)', color: 'var(--text-primary)', border: '1px solid var(--border-mid)' }
-                : { color: 'var(--text-muted)', border: '1px solid transparent' }
+                ? { background: 'var(--surface-3)', color: 'var(--text)', border: '1px solid var(--border)' }
+                : { color: 'var(--text-3)', border: '1px solid transparent' }
               }
             >
               {tab === 'user' ? 'User Facts' : 'Agent Memory'}

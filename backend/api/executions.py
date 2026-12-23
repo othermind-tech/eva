@@ -29,16 +29,27 @@
 #   GET /executions/{execution_id}/trace
 
 import json
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
+from api.deps import get_db
 from core.auth.dependencies import get_current_auth
+from config.settings import EXECUTION_METRICS_FLUSH_GRACE_SECONDS
+from core.chat.errors import ChatRejected
+from core.chat.guards import (
+    check_provider_ready,
+    ensure_conversation_exists,
+    ensure_no_active_execution,
+    ensure_project_accepts_messages,
+)
 from api.tools import TOOL_AUTHORITY_MAP
 from core.db.repository import DBRepo, ExecutionMetricsRepo, PlanRepo
 from core.db.session import AsyncSessionLocal
+from core.execution import execution_registry
 from core.execution.redis_registry import redis_execution_registry
 from core.metrics.collector import metrics_collector
 
@@ -85,6 +96,9 @@ class RunningExecutionSummary(BaseModel):
     execution_mode: str   # "conversational" | "plan_execute" | "daemon" | "subagent_background" | "background_process" (Phase 3)
     status: str            # ...includes "awaiting_wakeup" (P-19) alongside the usual ExecutionStatus values
     started_at: Optional[str] = None   # ISO-8601; None if not yet set
+    # The daemon's name, for execution_mode="daemon" rows only (None for every other mode). `conversation_id` of a daemon
+    # row is the daemon's id; the name saves the client a lookup, e.g. for "Daemon X is waiting for your approval".
+    daemon_name: Optional[str] = None
     # Phase 3 (background-process-supervision plan) -- only set for
     # execution_mode="background_process" rows. None for every other mode.
     pid: Optional[int] = None
@@ -102,11 +116,30 @@ class RunningExecutionSummary(BaseModel):
     # time) opted this specific process out of that cleanup. Drives the
     # Activity panel's "keep running after EVA closes" toggle state.
     keep_alive_on_app_shutdown: Optional[bool] = None
+    # Frontend-requested addition (2026-12-01): set only while the run waits for the user's approval (status "awaiting_approval"),
+    # null otherwise. With them a client that was closed and opened again shows the full question and can approve or reject at once,
+    # without waiting for the next event. `approval_token` is the key to POST /executions/{id}/approve and /reject; it is returned
+    # only to the owner of the run (this list is per user) and only while the question is open (gone once answered, timed out or
+    # cancelled). `scope` is tool | policy | path | risk | delegation; `expires_at` is epoch seconds, as in the approval event.
+    approval_token: Optional[str] = None
+    tool_name: Optional[str] = None
+    scope: Optional[str] = None
+    expires_at: Optional[float] = None
+    # 2026-12-07: what the waiting call is for (the model's own words, e.g. shell's `description`, else the plan step's title), or null
+    purpose: Optional[str] = None
+    # UX-03: set only while the run waits for an answer to a question the model asked (status "awaiting_input"), null otherwise.
+    # `question_token` is the key to POST /executions/{id}/answer; `questions` is what to show (the same objects as the stream's
+    # `question_required` frame); `expires_at` (above) is when the wait ends by itself.
+    question_token: Optional[str] = None
+    questions: Optional[List[dict]] = None
+    # P-29: set only while the run waits at a removal card (status "awaiting_input"): the key to POST /executions/{id}/removal and the plan
+    removal_token: Optional[str] = None
+    removal_plan: Optional[dict] = None
 
 
 class TraceStep(BaseModel):
     step_index: int
-    type: str                      # text | reasoning | tool_call | tool_result | error | step_progress
+    type: str                      # text | reasoning | tool_call | tool_result | error | step_progress | tasks
     content: Any                   # str for text/reasoning/error; dict for tool args/result/step_progress
     tool_name: Optional[str] = None
     authority: Optional[str] = None  # read-only | mutating | destructive | unclassified
@@ -216,6 +249,15 @@ async def _trace_from_shadow_buffer(execution_id: str) -> List[TraceStep]:
                 content=item.get("message", "unknown error"),
             ))
 
+        elif chunk_type == "tasks":
+            # T-04: the live checklist (a model's task_list, or the plan's steps): the whole list as of that moment.
+            steps.append(TraceStep(
+                step_index=idx,
+                type="tasks",
+                content={"agent": item.get("agent"), "parent_call_id": item.get("parent_call_id"), "source": item.get("source"), "final": bool(item.get("final")),
+                         "tasks": item.get("tasks") or []},
+            ))
+
         elif chunk_type == "step_progress":
             # V6.14: PEV's structured phase-transition events (planning,
             # running, verifying, completed, failed, replanning,
@@ -253,7 +295,7 @@ async def _trace_from_shadow_buffer(execution_id: str) -> List[TraceStep]:
     return steps
 
 
-async def _trace_from_db(conversation_id: str) -> List[TraceStep]:
+async def _trace_from_db(user_id: str, conversation_id: str) -> List[TraceStep]:
     """
     Build the trace from persisted DB messages for a terminal execution.
 
@@ -268,8 +310,8 @@ async def _trace_from_db(conversation_id: str) -> List[TraceStep]:
     because the worker finalizer passes tool_call=None.  The schema and
     authority lookup are already in place for when that changes.
     """
-    async with AsyncSessionLocal() as db:
-        messages = await DBRepo.list_messages_for_conversation(db, conversation_id)
+    from core.record.readers import messages_for_reader  # noqa: PLC0415  (TR-07: from the record)
+    messages = await messages_for_reader(user_id, conversation_id)
 
     # Ensure deterministic ordering (list_messages_for_conversation may not
     # guarantee order depending on DB driver).
@@ -369,6 +411,81 @@ async def list_executions(
     ]
 
 
+async def _open_approval(execution, user_id: str) -> dict:
+    """
+    The open approval question of a run, as the extra fields of its GET /executions/running row; {} when there is none.
+
+    Only for a run that is waiting right now, that belongs to this user, whose token is still pending in the broker and has not
+    expired: a stale field (a question already answered, timed out or cancelled) is never returned.
+    """
+    if getattr(execution.status, "value", execution.status) != "awaiting_approval":
+        return {}
+    try:
+        import time as _time
+        from core.execution.redis_registry import redis_execution_registry
+        from core.tools.approval import _pending_key
+        client = await redis_execution_registry.connect()
+        data = await client.hgetall(f"execution:{execution.execution_id}")
+        token = (data or {}).get("pending_approval_token")
+        if not token or data.get("user_id") != user_id or not await client.exists(_pending_key(token)):
+            return {}
+        expires_at = float(data.get("pending_approval_expires_at") or 0) or None
+        if expires_at is not None and expires_at <= _time.time():
+            return {}
+        return {"approval_token": token, "tool_name": data.get("pending_approval_tool"),
+                "scope": data.get("pending_approval_scope"), "expires_at": expires_at,
+                "purpose": data.get("pending_approval_purpose") or None}
+    except Exception:  # noqa: BLE001 -- the list must still answer; the client falls back to the event
+        return {}
+
+
+async def _open_removal(execution, user_id: str) -> dict:
+    """P-29: the open removal card of a run, as the extra fields of its running row; {} when there is none (same rules as a question)."""
+    if getattr(execution.status, "value", execution.status) != "awaiting_input":
+        return {}
+    try:
+        import json as _json
+        import time as _time
+        from core.execution.redis_registry import redis_execution_registry
+        from core.execution.removal_gate import _pending_key
+        client = await redis_execution_registry.connect()
+        data = await client.hgetall(f"execution:{execution.execution_id}")
+        token = (data or {}).get("pending_removal_token")
+        if not token or data.get("user_id") != user_id or not await client.exists(_pending_key(token)):
+            return {}
+        expires_at = float(data.get("pending_removal_expires_at") or 0) or None
+        if expires_at is not None and expires_at <= _time.time():
+            return {}
+        return {"removal_token": token, "removal_plan": _json.loads(data.get("pending_removal_json") or "{}"), "expires_at": expires_at}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def _open_question(execution, user_id: str) -> dict:
+    """
+    The open question of a run (UX-03), as the extra fields of its GET /executions/running row; {} when there is none. Same rules as
+    _open_approval: only a run that waits right now, that belongs to this user, whose token is still pending and has not expired.
+    """
+    if getattr(execution.status, "value", execution.status) != "awaiting_input":
+        return {}
+    try:
+        import json as _json
+        import time as _time
+        from core.execution.redis_registry import redis_execution_registry
+        from core.execution.question_gate import _pending_key
+        client = await redis_execution_registry.connect()
+        data = await client.hgetall(f"execution:{execution.execution_id}")
+        token = (data or {}).get("pending_question_token")
+        if not token or data.get("user_id") != user_id or not await client.exists(_pending_key(token)):
+            return {}
+        expires_at = float(data.get("pending_question_expires_at") or 0) or None
+        if expires_at is not None and expires_at <= _time.time():
+            return {}
+        return {"question_token": token, "questions": _json.loads(data.get("pending_question_json") or "[]"), "expires_at": expires_at}
+    except Exception:  # noqa: BLE001 -- the list must still answer; the client falls back to the event
+        return {}
+
+
 @router.get(
     "/running",
     response_model=List[RunningExecutionSummary],
@@ -396,6 +513,8 @@ async def list_running_executions(auth=Depends(get_current_auth)):
 
     user_id = auth["user_id"]
     running = execution_registry.list_running_for_user(user_id)
+    waiting = {e.execution_id: {**await _open_approval(e, user_id), **await _open_question(e, user_id), **await _open_removal(e, user_id)}
+               for e in running}
 
     summaries = [
         RunningExecutionSummary(
@@ -407,6 +526,9 @@ async def list_running_executions(auth=Depends(get_current_auth)):
                 datetime.fromtimestamp(e.started_at, tz=_tz.utc).isoformat()
                 if e.started_at else None
             ),
+            # the daemon's name, or the helper's name for a background delegation (so an alert can say who is waiting)
+            daemon_name=getattr(e, "caller_agent_name", None) if e.execution_mode in ("daemon", "subagent_background") else None,
+            **waiting[e.execution_id],
         )
         for e in running
     ]
@@ -554,7 +676,7 @@ async def get_execution_trace(
         # persist (tool_call=None placeholder).  Fall back to DB-only trace when
         # the buffer has been evicted by the broker cleanup task.
         buf_trace = await _trace_from_shadow_buffer(execution_id)
-        trace = buf_trace if buf_trace else await _trace_from_db(conversation_id)
+        trace = buf_trace if buf_trace else await _trace_from_db(user_id, conversation_id)
         is_partial = False
         # Tokens are no longer valid once the execution reaches a terminal state.
         pending_approval_token      = None
@@ -599,6 +721,20 @@ async def get_execution_trace(
 # ─────────
 # Same pattern as /trace: execution:{id} broker hash stores user_id.
 # We compare it against the authenticated caller before returning anything.
+
+
+def _finished_longer_ago_than_the_flush_grace(exec_data: dict) -> bool:
+    """True when the broker says the run completed more than EXECUTION_METRICS_FLUSH_GRACE_SECONDS ago (False when it cannot tell)."""
+    raw = exec_data.get("completed_at")
+    if not raw:
+        return False
+    try:
+        completed = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return False
+    if completed.tzinfo is None:
+        completed = completed.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - completed).total_seconds() > EXECUTION_METRICS_FLUSH_GRACE_SECONDS
 
 
 # ---------------------------------------------------------------------------
@@ -824,6 +960,7 @@ def _metrics_from_snapshot(
     "/{execution_id}/metrics",
     response_model=ExecutionMetricsResponse,
     summary="Get aggregated execution metrics",
+    responses={410: {"description": "The run finished and its detail is no longer kept (error_code execution_detail_not_kept)"}},
 )
 async def get_execution_metrics(
     execution_id: str,
@@ -847,6 +984,13 @@ async def get_execution_metrics(
 
     **Pending executions:** Returns a zero-filled partial response.
     `is_partial` is `true`.
+
+    **Finished executions whose detail is no longer kept:** `410 Gone` with
+    `detail.error_code = "execution_detail_not_kept"`. The detail of a run is
+    removed when its conversation or daemon is deleted, or after
+    `EVA_METRICS_RETENTION_DAYS`; what it cost stays in the permanent
+    expenditure ledger. (For a few seconds after a run ends, a missing row only
+    means the worker has not written it yet, and the partial snapshot is returned.)
 
     **`total_steps`** counts distinct tool invocations (first-attempt
     `ToolCalled` events).  It does not currently include the final
@@ -888,8 +1032,20 @@ async def get_execution_metrics(
         if row:
             return _metrics_from_db_row(row, exec_data)
 
-        # Rare race: execution just finished but worker hasn't flushed yet.
-        # Fall through to partial snapshot path.
+        # No row. Either the run JUST finished and the worker has not flushed its row yet (a race, a few seconds), or the
+        # row is gone because the run's detail was folded into the expenditure ledger (its conversation or daemon was deleted,
+        # or it is older than EVA_METRICS_RETENTION_DAYS). In the second case the in-memory snapshot below would answer a
+        # completed run with zero tokens, which is wrong: say that the detail is not kept.
+        if _finished_longer_ago_than_the_flush_grace(exec_data):
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail={
+                    "error_code": "execution_detail_not_kept",
+                    "message": "The detail of this run is no longer kept (its conversation or daemon was deleted, or it is "
+                               "older than the retention period). What it cost is still counted in the usage totals.",
+                },
+            )
+        # Otherwise the race: fall through to the partial snapshot path.
 
     # ------------------------------------------------------------------
     # 3. Running / pending / race → partial snapshot from in-memory collector
@@ -1129,6 +1285,7 @@ class ExecutionRetryResponse(BaseModel):
 async def retry_execution(
     execution_id: str,
     auth=Depends(get_current_auth),
+    db=Depends(get_db),
 ):
     """
     Re-queue a failed, aborted, or cancelled execution.
@@ -1141,6 +1298,13 @@ async def retry_execution(
 
     **Not retryable:** ``completed`` (409), ``pending`` / ``running`` /
     ``awaiting_*`` (409 — still active).
+
+    **Also refused (Q-02):** when the session has no usable provider/model (424,
+    like ``POST /chat``), when the conversation no longer exists (404,
+    ``detail.error_code = "conversation_not_found"``), while another run of the
+    same conversation is going (409), and in a project that is paused or
+    archived (403) — the same rules
+    ``POST /chat`` applies, from ``core/chat/guards.py``.
 
     Returns the new ``execution_id`` and ``status: "queued"``.
     """
@@ -1179,15 +1343,32 @@ async def retry_execution(
     session_id       = data.get("session_id", "")
     execution_mode   = data.get("execution_mode", "conversational")
 
+    # ── Same guards as POST /chat (Q-02) ─────────────────────────────────────
+    # A retry starts a run on the conversation, so it follows the same rules as a new message: no run of this conversation
+    # may be going, and a paused or archived project takes no new work.
+    try:
+        # A retry runs on the user's CURRENT session (provider, model, fallbacks), not the original run's: refuse it now, with
+        # the reason, when that session has no usable provider (424), as POST /chat does, instead of queueing a run that fails.
+        check_provider_ready(user_id)
+        conversation = await ensure_conversation_exists(db, conversation_id, user_id)       # 404 + error_code when it is gone
+        await ensure_project_accepts_messages(db, conversation, user_id, retry=True)
+        await ensure_no_active_execution(conversation_id, user_id, then="retrying")
+    except ChatRejected as rejected:
+        raise HTTPException(status_code=rejected.status_code, detail=rejected.detail)
+
     # ── Create & enqueue new execution ───────────────────────────────────────
+    # Through the registry, like POST /chat: it records the run in memory as well as in the broker, so a cancel or
+    # GET /executions/running sees it before the worker picks it up. The original message is carried over: the worker
+    # matches skills from it, so a retried run must have it.
     new_execution_id = str(uuid4())
 
-    await redis_execution_registry.create_execution(
-        execution_id=new_execution_id,
-        convo_id=conversation_id,
-        session_id=session_id,
+    await execution_registry.create_execution_record(
+        conversation_id=conversation_id,
         user_id=user_id,
+        session_id=session_id,
         execution_mode=execution_mode,
+        execution_id=new_execution_id,
+        initial_message=data.get("initial_message") or None,
     )
     await redis_execution_registry.enqueue_job(new_execution_id)
 
@@ -1264,12 +1445,10 @@ async def cancel_execution_by_id(
     # is tracked by the local execution registry (same process / worker).
     try:
         from core.execution import execution_registry as _mem_registry
-        _mem_exec = _mem_registry.get_latest(conversation_id) if conversation_id else None
-        if (
-            _mem_exec
-            and _mem_exec.execution_id == execution_id
-            and hasattr(_mem_exec, "cancel_token")
-        ):
+        # By id, not "the latest of the conversation": a background delegation shares its parent's conversation, and the latest
+        # one is not necessarily the one being cancelled (which then kept running).
+        _mem_exec = _mem_registry.get_by_id(execution_id)
+        if _mem_exec and hasattr(_mem_exec, "cancel_token"):
             _mem_exec.cancel_token.cancelled = True
     except Exception:
         pass  # Non-fatal — broker mark is authoritative

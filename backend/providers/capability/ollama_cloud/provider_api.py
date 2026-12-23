@@ -22,7 +22,9 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
+
+import httpx
 
 from providers import credentials as _credentials
 
@@ -37,6 +39,9 @@ from providers.capability.base import (
 PROVIDER = "ollama_cloud"
 ENV_KEY  = "OLLAMA_CLOUD_API_KEY"
 BASE_URL = "https://ollama.com/v1"
+ACCOUNT_URL = "https://ollama.com/api"   # account endpoints (balance) are not under /v1
+_BALANCE_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
+_TRANSPORT: Optional[httpx.AsyncBaseTransport] = None   # tests inject an httpx.MockTransport; production leaves it None
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +140,57 @@ async def validate_api_key(api_key: Optional[str] = None) -> bool:
         return False
     except Exception:
         return False
+
+
+def _number(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _percent_window(value: Any) -> Optional[Dict[str, Any]]:
+    """{"remaining_percent", "resets_at"} of a legacy plan's session / weekly allowance, or None."""
+    if not isinstance(value, dict):
+        return None
+    return {"remaining_percent": _number(value.get("remaining_percent")), "resets_at": value.get("resets_at")}
+
+
+async def get_balance(api_key: Optional[str] = None) -> Dict[str, Any]:
+    """
+    The account's remaining credit (GET https://ollama.com/api/balance, documented at docs.ollama.com/api/balance).
+
+    Two response shapes exist, both parsed:
+      * dollars  -- included.balance_usd / allowance_usd / period.from / period.until, purchased.balance_usd
+                    -> {"shape": "usd", "included_usd", "allowance_usd", "purchased_usd", "period_from", "period_until"}
+      * legacy plans -- included.session and included.weekly as remaining_percent / resets_at
+                    -> {"shape": "legacy", "session": {...}, "weekly": {...}, "purchased_usd"}
+    Anything else comes back as {"shape": "unknown"}. The limit is 10 requests a minute per user (a 429 carries
+    Retry-After); errors are ProviderAPIError with ``status_code`` / ``retry_after`` set.
+    """
+    key = _resolve_key(api_key)
+    async with httpx.AsyncClient(timeout=_BALANCE_TIMEOUT, transport=_TRANSPORT) as client:
+        resp = await client.get(f"{ACCOUNT_URL}/balance", headers={"Authorization": f"Bearer {key}"})
+    if resp.status_code >= 400:
+        err = ProviderAPIError(f"Ollama Cloud GET /api/balance -> HTTP {resp.status_code}: {resp.text[:200].replace(key, '<redacted>')}")
+        err.status_code = resp.status_code
+        retry = resp.headers.get("retry-after", "")
+        err.retry_after = int(retry) if retry.isdigit() else None
+        raise err
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        raise ProviderAPIError("Ollama Cloud GET /api/balance returned a non-JSON body") from exc
+    body = body if isinstance(body, dict) else {}
+    included = body.get("included") if isinstance(body.get("included"), dict) else {}
+    purchased = body.get("purchased") if isinstance(body.get("purchased"), dict) else {}
+    purchased_usd = _number(purchased.get("balance_usd"))
+    period = included.get("period") if isinstance(included.get("period"), dict) else {}
+    if _number(included.get("balance_usd")) is not None:
+        return {"shape": "usd", "included_usd": _number(included.get("balance_usd")),
+                "allowance_usd": _number(included.get("allowance_usd")), "purchased_usd": purchased_usd,
+                "period_from": period.get("from"), "period_until": period.get("until")}
+    session, weekly = _percent_window(included.get("session")), _percent_window(included.get("weekly"))
+    if session or weekly:
+        return {"shape": "legacy", "session": session, "weekly": weekly, "purchased_usd": purchased_usd}
+    return {"shape": "unknown", "purchased_usd": purchased_usd}
 
 
 async def get_rate_limits(

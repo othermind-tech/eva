@@ -5,10 +5,6 @@ export const API_BASE = import.meta.env.VITE_API_BASE ?? '/api'
 export const SSE_ENDPOINT = (conversationId: string) =>
   `${API_BASE}/eva_response?conversation_id=${encodeURIComponent(conversationId)}`
 
-// Execution replay/live stream — GET /executions/{id}/stream?sse_token=<token>
-export const SSE_EXECUTION_ENDPOINT = (executionId: string) =>
-  `${API_BASE}/executions/${encodeURIComponent(executionId)}/stream`
-
 // Local storage keys
 export const LS_TOKEN            = 'eva_access_token'
 export const LS_USER             = 'eva_user'

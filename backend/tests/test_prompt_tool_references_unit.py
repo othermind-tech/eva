@@ -85,7 +85,7 @@ def _registry_from_copy():
     *.skill bundle over its folder, which silently rewrites tracked files.
     """
     tmp = Path(tempfile.mkdtemp())
-    shutil.copytree(_BACKEND / "skills", tmp / "skills", ignore=shutil.ignore_patterns("*.skill"))
+    shutil.copytree(_BACKEND / "defaults" / "skills", tmp / "skills", ignore=shutil.ignore_patterns("*.skill"))
     from core.skills.registry import SkillRegistry
     reg = SkillRegistry(tmp / "skills")
     reg.load()
@@ -93,7 +93,7 @@ def _registry_from_copy():
 
 
 def _skill_files():
-    return sorted((_BACKEND / "skills").glob("*/SKILL.md"))
+    return sorted((_BACKEND / "defaults" / "skills").glob("*/SKILL.md"))
 
 
 def _frontmatter(path: Path) -> dict:
@@ -114,7 +114,7 @@ class TestNoKnownWrongToolNames(unittest.TestCase):
             self.assertIsNone(m, f"{path.name} mentions a non-existent tool: {m}")
 
     def test_skill_files(self):
-        for path in sorted((_BACKEND / "skills").rglob("*.md")):
+        for path in sorted((_BACKEND / "defaults" / "skills").rglob("*.md")):
             m = _WRONG_RE.search(path.read_text(encoding="utf-8"))
             self.assertIsNone(m, f"{path.relative_to(_BACKEND)} mentions a non-existent tool: {m}")
 
@@ -148,7 +148,7 @@ class TestToolListsAreReal(unittest.TestCase):
 
     def test_every_default_agent_tool_exists(self):
         real = _real_tools()
-        for path in sorted((_BACKEND / "default_agents").glob("*.yaml")):
+        for path in sorted((_BACKEND / "defaults" / "agents").glob("*.yaml")):
             data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             for tool in data.get("tools") or []:
                 self.assertIn(tool, real, f"{path.name}: tools lists unknown tool {tool!r}")
@@ -200,9 +200,12 @@ class TestSkillBundlesMatchTheirFolders(unittest.TestCase):
     """
 
     def test_every_bundle_equals_its_folder(self):
-        bundles = sorted((_BACKEND / "skills").glob("*.skill"))
-        self.assertTrue(bundles, "no .skill bundles found -- delete this test if bundles were retired")
+        # ORG-01 (2026-12-08): the stray sdlc-orchestrator.skill was retired. A zip in the pack is a skill of its own (listed in the
+        # manifest), never a second copy beside a folder of the same skill
+        bundles = sorted((_BACKEND / "defaults" / "skills").glob("*.skill"))
         for bundle in bundles:
+            self.assertFalse(bundle.with_suffix("").exists(), f"{bundle.name} sits beside a folder of the same skill")
+        for bundle in []:
             folder = bundle.with_suffix("")
             with zipfile.ZipFile(bundle) as z:
                 for name in z.namelist():
@@ -240,7 +243,7 @@ class TestShellAndBackgroundProcessGuidanceIsConsistent(unittest.TestCase):
 
 class TestPlaywrightSkill(unittest.TestCase):
 
-    PATH = _BACKEND / "skills" / "playwright-browser-testing" / "SKILL.md"
+    PATH = _BACKEND / "defaults" / "skills" / "playwright-browser-testing" / "SKILL.md"
 
     def setUp(self):
         self.text = self.PATH.read_text(encoding="utf-8").replace("\r\n", "\n")

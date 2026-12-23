@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import List, Optional
 
@@ -117,6 +118,10 @@ class SubagentConfigRequest(BaseModel):
             "is rejected (R4 guard)."
         ),
     )
+    enabled: Optional[bool] = Field(
+        default=None,
+        description="ORG-01: false turns the agent off (it cannot be delegated to); a default agent can be turned off without copying it.",
+    )
 
 
 class SubagentConfigResponse(BaseModel):
@@ -132,6 +137,8 @@ class SubagentConfigResponse(BaseModel):
     allowed_mcp_servers: Optional[List[str]] = None
     project_id: Optional[str] = None
     is_default: bool = False
+    enabled: bool = True                     # ORG-01
+    default_id: Optional[str] = None         # ORG-01: "eva-default:agent:<name>" for one of EVA's defaults, else null
 
 
 def _to_response(row) -> SubagentConfigResponse:
@@ -148,7 +155,13 @@ def _to_response(row) -> SubagentConfigResponse:
         allowed_mcp_servers=getattr(row, "allowed_mcp_servers", None),
         project_id=getattr(row, "project_id", None),
         is_default=bool(getattr(row, "is_default", False)),
+        enabled=getattr(row, "enabled", True) is not False,
+        default_id=f"eva-default:agent:{row.name}" if getattr(row, "is_default", False) else None,
     )
+
+
+def _rules_error(exc) -> HTTPException:
+    return HTTPException(status_code=exc.status, detail=str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -209,6 +222,15 @@ async def upsert_agent(
     # configured) and come with a model; an unchanged provider on an existing
     # agent is accepted as-is. Stores the canonical provider name.
     _existing = await subagent_registry.get(user_id, name)
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    if _existing is None:
+        try:
+            _rules.check_own_name("agent", name)         # ORG-01: eva-... and the defaults' names are EVA's
+        except _rules.DefaultsError as exc:
+            raise _rules_error(exc)
+    elif getattr(_existing, "is_default", False):
+        raise HTTPException(status_code=409, detail=_rules.read_only_message("agent", name)
+                            + f" Use PUT /agents/{name} for its settings, or POST /agents/{name}/clone.")
     _provider = validate_provider_override(
         body.provider, body.model,
         existing_provider=getattr(_existing, "provider", None),
@@ -321,19 +343,9 @@ async def update_agent(
             detail=f"No subagent named '{name}' found. Use POST /agents to create it.",
         )
 
-    # Protect tool list on default agents
-    if getattr(existing, "is_default", False) and body.tools is not None:
-        existing_tools = existing.tools or []
-        requested_tools = body.tools or []
-        if set(existing_tools) != set(requested_tools):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "The tool list of a default agent is managed by EVA and cannot be "
-                    "changed directly. Use POST /agents/{name}/clone to create an editable "
-                    "copy, or POST /agents/{name}/reset to restore the original tool list."
-                ),
-            )
+    # ORG-01: a default agent is read-only; only its settings (on/off, model, provider, step limit) may change
+    if getattr(existing, "is_default", False):
+        return await _update_default_agent(user_id, name, existing, body)
 
     # R4: default agents cannot be project-scoped — clone first.
     if body.project_id and getattr(existing, "is_default", False):
@@ -349,11 +361,43 @@ async def update_agent(
         existing_provider=getattr(existing, "provider", None),
     )
     data = body.dict()
+    if data.get("enabled") is None:
+        data.pop("enabled", None)
     data["provider"] = _provider
     data["name"] = name  # path param wins over body name
     data.pop("is_default", None)  # Never let API calls strip/set is_default — managed by seeder only
     row = await subagent_registry.upsert(user_id, data)
     return _to_response(row)
+
+
+async def _update_default_agent(user_id: str, name: str, existing, body) -> SubagentConfigResponse:
+    """PUT on one of EVA's default agents: its settings only (ORG-01); anything else is refused with the way to make a copy."""
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    requested = body.dict(exclude_unset=True)
+    requested.pop("name", None)
+    requested.pop("is_default", None)
+    if requested.get("project_id"):
+        raise HTTPException(status_code=400, detail="Default agents cannot be assigned to a project. Clone the agent first.")
+    requested.pop("project_id", None)
+    current = {"name": name, "description": existing.description, "system_prompt": existing.system_prompt, "model": existing.model,
+               "provider": existing.provider, "tools": existing.tools, "max_steps": existing.max_steps,
+               "allowed_mcp_servers": existing.allowed_mcp_servers, "enabled": getattr(existing, "enabled", True)}
+    try:
+        changes = _rules.settings_changes("agent", requested, current)
+    except _rules.DefaultsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc) + f" Use POST /agents/{name}/clone.")
+    if "provider" in changes or "model" in changes:
+        changes["provider"] = validate_provider_override(changes.get("provider", existing.provider), changes.get("model", existing.model),
+                                                         existing_provider=existing.provider)
+    if changes:
+        from sqlalchemy import update as _update  # noqa: PLC0415
+        from core.db.models import SubagentConfig  # noqa: PLC0415
+        from core.db.session import AsyncSessionLocal  # noqa: PLC0415
+        async with AsyncSessionLocal() as db:
+            await db.execute(_update(SubagentConfig).where(SubagentConfig.user_id == user_id, SubagentConfig.name == name).values(**changes))
+            await db.commit()
+        _rules.remember_settings(user_id, "agent", name, changes)    # a pack update keeps them
+    return _to_response(await subagent_registry.get(user_id, name))
 
 
 @router.delete(
@@ -367,6 +411,12 @@ async def delete_agent(name: str, auth=Depends(get_current_auth)):
     Returns 404 if it does not exist.
     """
     user_id = auth["user_id"]
+    existing = await subagent_registry.get(user_id, name)
+    if existing is not None and getattr(existing, "is_default", False):
+        from core.defaults import rules as _rules  # noqa: PLC0415
+        await _rules.delete_default(user_id, "agent", name)          # ORG-01: stays deleted through every sync, until restored
+        logger.info("Default agent deleted via API", extra={"user_id": user_id, "agent_name": name})
+        return {"status": "deleted", "name": name}
     deleted = await subagent_registry.delete(user_id, name)
     if not deleted:
         raise HTTPException(
@@ -398,15 +448,12 @@ class CloneRequest(BaseModel):
 )
 async def reset_agent(name: str, auth=Depends(get_current_auth)):
     """
-    Restore a default agent's full configuration (including tool list) from the
-    original YAML file in `default_agents/`.
+    Put a default agent back as EVA's pack has it (backend/defaults/), clearing the settings the user chose on it (ORG-01).
 
     - Returns **400** if the agent is not a default agent (`is_default=false`).
-    - Returns **404** if no YAML definition exists for this name.
-    - Preserves `project_id` — the agent remains linked to any project it was in.
+    - Returns **404** if the pack has no such default.
     """
-    from core.defaults.seeder import DEFAULT_AGENTS_DIR, _parse_agent_yaml  # noqa: PLC0415
-
+    from core.defaults import rules as _rules  # noqa: PLC0415
     user_id = auth["user_id"]
     existing = await subagent_registry.get(user_id, name)
     if existing is None:
@@ -416,35 +463,14 @@ async def reset_agent(name: str, auth=Depends(get_current_auth)):
             status_code=400,
             detail=f"'{name}' is a custom agent and cannot be reset. Only default agents support reset.",
         )
-
-    # Find the matching YAML file (filename contains the agent name)
-    yaml_file = None
-    for f in sorted(DEFAULT_AGENTS_DIR.glob("*.yaml")):
-        data = _parse_agent_yaml(f)
-        if data and data.get("name") == name:
-            yaml_file = (f, data)
-            break
-
-    if yaml_file is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No default YAML definition found for '{name}'. Cannot reset.",
-        )
-
-    _, yaml_data = yaml_file
-    row = await subagent_registry.upsert(user_id, {
-        "name":          name,
-        "description":   yaml_data.get("description", ""),
-        "system_prompt": yaml_data.get("system_prompt", ""),
-        "model":         yaml_data.get("model") or None,
-        "provider":      yaml_data.get("provider") or None,
-        "tools":         yaml_data.get("tools") or None,
-        "max_steps":     int(yaml_data.get("max_steps", 10)),
-        "is_default":    True,
-        # Preserve project linkage
-        "project_id":    getattr(existing, "project_id", None),
-    })
-    logger.info("Default agent reset from YAML", extra={"user_id": user_id, "agent_name": name})
+    try:
+        await _rules.restore_default(user_id, "agent", name)        # ORG-01: from the pack, the user's settings cleared
+    except _rules.DefaultsError as exc:
+        raise _rules_error(exc)
+    row = await subagent_registry.get(user_id, name)
+    if row is None:
+        raise HTTPException(status_code=500, detail=f"'{name}' could not be reset.")
+    logger.info("Default agent reset from the pack", extra={"user_id": user_id, "agent_name": name})
     return _to_response(row)
 
 
@@ -472,6 +498,11 @@ async def clone_agent(name: str, body: CloneRequest, auth=Depends(get_current_au
     new_name = body.new_name.strip()
     if not new_name:
         raise HTTPException(status_code=422, detail="new_name must not be empty.")
+    from core.defaults import rules as _rules  # noqa: PLC0415
+    try:
+        _rules.check_own_name("agent", new_name)         # ORG-01: the copy is the user's own
+    except _rules.DefaultsError as exc:
+        raise _rules_error(exc)
 
     existing_target = await subagent_registry.get(user_id, new_name)
     if existing_target is not None:

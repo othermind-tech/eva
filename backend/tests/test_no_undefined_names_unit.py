@@ -32,7 +32,7 @@ MODULES = [
     "core.execution.step_record", "core.execution.step_extension",
     "core.shell.executor", "core.tools.dispatcher", "core.tools.tool_adapter", "core.tools.user_registry",
     "core.mcp.runtime", "core.defaults.seeder", "core.auth.hydration", "core.skills.registry",
-    "core.memory.engine", "api.mcp", "api.conversation_management", "prompts.planner", "prompts.verifier",
+    "core.record.history", "core.record.view", "core.record.recorder", "core.record.backend", "core.record.store", "core.record.layout", "api.mcp", "api.conversation_management", "prompts.planner", "prompts.verifier",
     "tools.default.process_tools", "tools.default.file_tools", "tools.default.search_tools",
     "tools.default.shell_tool", "tools.default.git_tool", "tools.default.describe_tool",
     "tools.default.daemon_tools", "tools.default.delegate_tool", "tools.default.parallel_delegate_tool",
@@ -93,6 +93,70 @@ class TestNoUndefinedNames(unittest.TestCase):
             problems = undefined_names(path.read_text(encoding="utf-8"), str(path), vars(module))
             if problems:
                 report[name] = problems
+        self.assertEqual(report, {}, f"undefined names (each is a NameError waiting for its line to run): {report}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Q-07: the whole tree, without importing anything
+# ---------------------------------------------------------------------------------------------------------------------
+
+import ast  # noqa: E402
+
+TREE = ("api", "core", "tools", "utils", "providers", "prompts", "config")
+
+
+def undefined_names_static(source: str, filename: str):
+    """
+    Like undefined_names, but the module's own names come from its source (assigned, imported, defined at module level),
+    so no module has to be imported. Returns None for a file whose names cannot be known (a star import, a syntax error).
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
+        return None
+    top = symtable.symtable(source, filename, "exec")
+    known = {sym.get_name() for sym in top.get_symbols()
+             if sym.is_assigned() or sym.is_imported() or sym.is_namespace() or sym.is_parameter()}
+    return undefined_names(source, filename, known)
+
+
+class TestTheStaticChecker(unittest.TestCase):
+
+    def test_it_reports_the_bug_that_hid_the_environment_block(self):
+        src = "class W:\n    async def assemble(self):\n        try:\n            return execution.x\n        except Exception:\n            pass\n"
+        self.assertEqual(undefined_names_static(src, "x.py"), [("W.assemble", "execution")])
+
+    def test_it_accepts_what_the_module_defines_imports_or_assigns(self):
+        src = ("import os\nfrom a import b\nCONST = 1\ndef helper():\n    pass\nclass C:\n    pass\n"
+               "def f():\n    return os.sep, b, CONST, helper(), C()\n")
+        self.assertEqual(undefined_names_static(src, "x.py"), [])
+
+    def test_it_accepts_a_name_assigned_inside_a_try_at_module_level(self):
+        src = "try:\n    import fast\nexcept ImportError:\n    fast = None\ndef f():\n    return fast\n"
+        self.assertEqual(undefined_names_static(src, "x.py"), [])
+
+    def test_a_star_import_or_a_syntax_error_cannot_be_judged(self):
+        self.assertIsNone(undefined_names_static("from a import *\ndef f():\n    return x\n", "x.py"))
+        self.assertIsNone(undefined_names_static("def (:\n", "x.py"))
+
+
+class TestWholeTree(unittest.TestCase):
+
+    def test_no_function_in_the_tree_references_a_name_that_does_not_exist(self):
+        report, checked = {}, 0
+        for folder in TREE:
+            for path in sorted((_BACKEND / folder).rglob("*.py")):
+                if "__pycache__" in path.parts or ".venv" in path.parts:
+                    continue
+                problems = undefined_names_static(path.read_text(encoding="utf-8"), str(path))
+                if problems is None:
+                    continue
+                checked += 1
+                if problems:
+                    report[path.relative_to(_BACKEND).as_posix()] = problems
+        self.assertGreater(checked, 200, "the tree scan looked at almost nothing")
         self.assertEqual(report, {}, f"undefined names (each is a NameError waiting for its line to run): {report}")
 
 

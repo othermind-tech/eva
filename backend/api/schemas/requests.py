@@ -134,9 +134,6 @@ class ChatRequest(BaseModel):
     # Link this conversation to a project. Only used when conversation_id is
     # None (new conversation) — ignored if resuming an existing conversation.
     project_id: Optional[str] = None
-    # Scope 3 — Agent memory: opt into a named shared scope for this conversation.
-    # Overrides the session-level agent_scope_key for this specific request.
-    agent_scope_key: Optional[str] = None
 
 
 class FallbackChainEntry(BaseModel):
@@ -189,6 +186,11 @@ class SessionRequest(BaseModel):
     # "always_ask"       – ask before every mutating/destructive tool call
     # "per_conversation" – ask once per conversation, then auto-approve
     tool_approval_mode: Optional[str] = "auto"
+    # Who decides a change to a project's policies.eva: "always_ask" (default) | "per_conversation" | "auto".
+    # Not sent = keep the user's current setting (an older client must not silently reset it).
+    policy_approval_mode: Optional[str] = None
+    # The user's own protected-path patterns (files and folders the file tools ask about). Not sent = keep the current list.
+    protected_paths: Optional[List[str]] = None
     # Comma-separated list of permitted tool authority levels.
     # Any subset of: "read_only", "mutating", "destructive"
     # Default: all levels permitted ("read_only,mutating,destructive")
@@ -206,10 +208,15 @@ class SessionRequest(BaseModel):
     # Maximum number of extra step extensions the agent may request during
     # execution before being forced to conclude. Defaults to 2.
     max_step_extensions: Optional[int] = 2
+    # What a task does at its step limit: "ask" or "keep_going" (2026-12-15). Left out (None) = keep the stored choice, so a client
+    # that does not know the field cannot reset it. Anything else counts as "ask".
+    step_limit_mode: Optional[str] = None
     # ── Long-Term Memory settings (V3.0) ──────────────────────────────────
     # Scope 2 — User
     user_memory_enabled:  Optional[bool] = True
     # Scope 3 — Agent
+    # DEPRECATED, ignored: a conversation's agent-memory scope is its project (core/memory/scope.py). Still accepted so a
+    # client that sends the stored session back does not break.
     agent_scope_key:      Optional[str]  = None
     agent_memory_enabled: Optional[bool] = True
     # ── Skills mode (V3.1) ────────────────────────────────────────────────
@@ -278,6 +285,22 @@ class PreviewEndpointRequest(BaseModel):
     """
     name: str
     cdp_endpoint: str
+
+
+class DeleteConversationRequest(BaseModel):
+    """
+    Optional body of DELETE /conversations/{id} and DELETE /conversations (DB-05): which library files to delete with the
+    conversation. A list (even an empty one) is the user's answer; leave the body out and the standing setting
+    `attachment_delete_choice` decides. Ids that are not removable (another conversation uses the file) are ignored.
+    """
+    delete_attachment_ids: Optional[List[str]] = None
+    # P-29 (DELETE /conversations/{id} only): also remove the chats started from this one (its children, and theirs), by the plan in
+    # the delete preview's ``children``. Leave it out (or false) and they stay, as before. ``remove_set_up``: the ids of what they set
+    # up to delete or put back (the plan's ``set_up[].id``); ``keep_chats``: children to keep (each with everything below it). Library
+    # files of the children are chosen in ``delete_attachment_ids`` too (their ids are in the plan's ``library_files``).
+    remove_children: bool = False
+    remove_set_up: Optional[List[str]] = None
+    keep_chats: Optional[List[str]] = None
 
 
 class SetKeepAliveOnAppShutdownRequest(BaseModel):

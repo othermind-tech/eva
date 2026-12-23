@@ -15,11 +15,14 @@ from config.settings import (
     ToolApprovalMode,
     AgentMode,
     DEFAULT_SESSION,
+    normalise_step_limit_mode,
 )
 from core.auth.dependencies import get_current_auth
 from core.db.repository import DBRepo, MCPRepo
 from core.db.session import AsyncSessionLocal
 from core.providers.capability_registry import get_model
+from core.security import protected_paths as _pp
+from core.security.risk import analyzers as _risk_analyzers, gate as _risk_gate
 from core.hooks import HookRunner
 from core.mcp import preview_registry
 from core.mcp.manager import MCPManager
@@ -64,10 +67,13 @@ async def get_session(auth=Depends(get_current_auth)):
         system_prompt=session.get("system_prompt") or "",
         fallback_chain=session.get("fallback_chain") or [],
         tool_approval_mode=session.get("tool_approval_mode") or DEFAULT_SESSION["tool_approval_mode"],
+        policy_approval_mode=session.get("policy_approval_mode") or DEFAULT_SESSION["policy_approval_mode"],
+        protected_paths=list(session.get("protected_paths") or []),
         allowed_authorities=session.get("allowed_authorities") or DEFAULT_SESSION["allowed_authorities"],
         agent_mode=session.get("agent_mode") or DEFAULT_SESSION["agent_mode"],
         require_plan_approval=bool(session.get("require_plan_approval", False)),
         max_step_extensions=int(session.get("max_step_extensions", 2)),
+        step_limit_mode=normalise_step_limit_mode(session.get("step_limit_mode")),
         user_memory_enabled=bool(session.get("user_memory_enabled", True)),
         agent_scope_key=session.get("agent_scope_key"),
         agent_memory_enabled=bool(session.get("agent_memory_enabled", True)),
@@ -172,6 +178,26 @@ async def set_session(
     valid_modes = {m.value for m in ToolApprovalMode}
     tool_approval_mode = raw_mode if raw_mode in valid_modes else ToolApprovalMode.AUTO.value
 
+    # Validate policy_approval_mode. A client that does not send it keeps the user's current setting; an unknown
+    # value falls back to the safe default (ask), never to auto.
+    _current_policy_mode = get_user_session(user_id).get("policy_approval_mode") or ToolApprovalMode.ALWAYS_ASK.value
+    _raw_policy_mode = data.policy_approval_mode or _current_policy_mode
+    policy_approval_mode = _raw_policy_mode if _raw_policy_mode in valid_modes else ToolApprovalMode.ALWAYS_ASK.value
+
+    # Validate protected_paths (the user's own list). A client that does not send it keeps the current list.
+    _raw_paths = data.protected_paths if data.protected_paths is not None else list(get_user_session(user_id).get("protected_paths") or [])
+    try:
+        protected_paths_list = _pp.validate_user_patterns(_raw_paths)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    # The rewind memory-fact choice is not part of this request: keep what the user has (PATCH /session/permissions sets it).
+    memory_fact_rewind_choice = get_user_session(user_id).get("memory_fact_rewind_choice") or "ask"
+    attachment_delete_choice = get_user_session(user_id).get("attachment_delete_choice") or "ask"
+    # S-12/S-18: the risk gate settings are not part of this request either: keep what the user has (PATCH /session/permissions sets them).
+    risk_guard = _risk_gate.normalise_guard(get_user_session(user_id).get("risk_guard"))
+    decision_analyzer = get_user_session(user_id).get("decision_analyzer") or None
+
     # Validate and normalise allowed_authorities.
     raw_authorities = data.allowed_authorities or "read_only,mutating,destructive"
     requested_set = {a.strip() for a in raw_authorities.split(",") if a.strip()}
@@ -196,6 +222,10 @@ async def set_session(
     agent_mode = raw_agent_mode
     require_plan_approval = bool(data.require_plan_approval)
     max_step_extensions = int(data.max_step_extensions)
+    # 2026-12-15: a client that does not send it keeps the stored choice (it could not have meant to reset it)
+    step_limit_mode = normalise_step_limit_mode(
+        data.step_limit_mode if data.step_limit_mode is not None else get_user_session(user_id).get("step_limit_mode")
+    )
 
     # ── Long-Term Memory settings ──────────────────────────────────────────
     user_memory_enabled  = bool(data.user_memory_enabled)  if data.user_memory_enabled  is not None else True
@@ -350,6 +380,7 @@ async def set_session(
             "agent_mode": agent_mode,
             "require_plan_approval": require_plan_approval,
             "max_step_extensions": max_step_extensions,
+            "step_limit_mode": step_limit_mode,
             "capability_warnings": len(warnings),
         },
     )
@@ -374,10 +405,17 @@ async def set_session(
                 "tools": tools,
                 "fallback_chain": fallback_chain_dicts,
                 "tool_approval_mode": tool_approval_mode,
+                "policy_approval_mode": policy_approval_mode,
+                "protected_paths": protected_paths_list,
+                "risk_guard": risk_guard,
+                "decision_analyzer": decision_analyzer,
+                "memory_fact_rewind_choice": memory_fact_rewind_choice,
+                "attachment_delete_choice": attachment_delete_choice,
                 "allowed_authorities": allowed_authorities,
                 "agent_mode": agent_mode,
                 "require_plan_approval": require_plan_approval,
                 "max_step_extensions": max_step_extensions,
+                "step_limit_mode": step_limit_mode,
                 "user_memory_enabled":  user_memory_enabled,
                 "agent_scope_key":      agent_scope_key,
                 "agent_memory_enabled": agent_memory_enabled,
@@ -401,10 +439,17 @@ async def set_session(
         tools=tools,
         fallback_chain=fallback_chain_dicts,
         tool_approval_mode=tool_approval_mode,
+        policy_approval_mode=policy_approval_mode,
+        protected_paths=protected_paths_list,
+        risk_guard=risk_guard,
+        decision_analyzer=decision_analyzer,
+        memory_fact_rewind_choice=memory_fact_rewind_choice,
+        attachment_delete_choice=attachment_delete_choice,
         allowed_authorities=allowed_authorities,
         agent_mode=agent_mode,
         require_plan_approval=require_plan_approval,
         max_step_extensions=max_step_extensions,
+        step_limit_mode=step_limit_mode,
         user_memory_enabled=user_memory_enabled,
         agent_scope_key=agent_scope_key,
         agent_memory_enabled=agent_memory_enabled,
@@ -445,10 +490,13 @@ async def set_session(
         "system_prompt": "",  # B-054: deprecated at session level; always empty
         "fallback_chain": fallback_chain_dicts,
         "tool_approval_mode": tool_approval_mode,
+        "policy_approval_mode": policy_approval_mode,
+        "protected_paths": protected_paths_list,
         "allowed_authorities": allowed_authorities,
         "agent_mode": agent_mode,
         "require_plan_approval": require_plan_approval,
         "max_step_extensions": max_step_extensions,
+        "step_limit_mode": step_limit_mode,
         "user_memory_enabled":  user_memory_enabled,
         "agent_scope_key":      agent_scope_key,
         "agent_memory_enabled": agent_memory_enabled,
@@ -472,17 +520,53 @@ class PermissionsUpdateRequest(BaseModel):
     """Request body for PATCH /session/permissions."""
     allowed_authorities: Optional[str] = None
     tool_approval_mode: Optional[str] = None
+    policy_approval_mode: Optional[str] = None
+    protected_paths: Optional[List[str]] = None
+    risk_guard: Optional[str] = None                     # "high" (default) | "medium" | "off" (S-12: when EVA asks before a risky call)
+    decision_analyzer: Optional[dict] = None             # S-12: an optional decision model; {"kind": "none"} turns it off (see core/security/risk/analyzers.py)
+    decision_analyzer_token: Optional[str] = None        # write-only: the bearer token of a decision service ("" clears it); never returned
+    memory_fact_rewind_choice: Optional[str] = None      # "ask" | "delete" | "keep" (TR-08)
+    attachment_delete_choice: Optional[str] = None
 
 
 class PermissionsResponse(BaseModel):
     allowed_authorities: str
     tool_approval_mode: str
+    policy_approval_mode: str = "always_ask"
+    protected_paths: List[str] = []
+    protected_paths_defaults: List[str] = []          # the built-in list, read-only (empty when the deployment turned it off)
+    protected_paths_defaults_enabled: bool = True
+    risk_guard: str = "high"
+    decision_analyzer: Optional[dict] = None
+    memory_fact_rewind_choice: str = "ask"
+    attachment_delete_choice: str = "ask"
 
 
 class PermissionsUpdateResponse(BaseModel):
     status: str
     allowed_authorities: str
     tool_approval_mode: str
+    policy_approval_mode: str = "always_ask"
+    protected_paths: List[str] = []
+    risk_guard: str = "high"
+    decision_analyzer: Optional[dict] = None
+    memory_fact_rewind_choice: str = "ask"
+    attachment_delete_choice: str = "ask"
+
+
+def _public_analyzer(user_id: str, session: dict):
+    """The decision-analyzer setting as a client may see it: the setting, and whether a token is stored (never the token)."""
+    cfg = session.get("decision_analyzer") or None
+    if not cfg:
+        return None
+    token_set = False
+    if cfg.get("kind") == "endpoint":
+        try:
+            from providers.credentials import read_secret  # noqa: PLC0415
+            token_set = bool(read_secret(_risk_analyzers.token_secret_name(user_id)))
+        except Exception:  # noqa: BLE001
+            token_set = False
+    return _risk_analyzers.public_view(cfg, token_set)
 
 
 @router.get("/session/permissions", response_model=PermissionsResponse)
@@ -494,6 +578,8 @@ async def get_permissions(auth=Depends(get_current_auth)):
         allowed_authorities : Comma-separated list of permitted tool authority
                               levels (read_only / mutating / destructive).
         tool_approval_mode  : Human-in-the-Loop gate setting.
+        policy_approval_mode: Who decides a change to a project's policies.eva
+                              ("always_ask" default | "per_conversation" | "auto").
     """
     user_id = auth["user_id"]
     session = get_user_session(user_id)
@@ -501,6 +587,14 @@ async def get_permissions(auth=Depends(get_current_auth)):
     return {
         "allowed_authorities": session.get("allowed_authorities", "read_only,mutating,destructive"),
         "tool_approval_mode": session.get("tool_approval_mode", ToolApprovalMode.AUTO.value),
+        "policy_approval_mode": session.get("policy_approval_mode", ToolApprovalMode.ALWAYS_ASK.value),
+        "protected_paths": list(session.get("protected_paths") or []),
+        "protected_paths_defaults": _pp.builtin_patterns(),
+        "protected_paths_defaults_enabled": _pp.defaults_enabled(),
+        "risk_guard": _risk_gate.normalise_guard(session.get("risk_guard")),
+        "decision_analyzer": _public_analyzer(user_id, session),
+        "memory_fact_rewind_choice": session.get("memory_fact_rewind_choice") or "ask",
+        "attachment_delete_choice": session.get("attachment_delete_choice") or "ask",
     }
 
 
@@ -568,6 +662,59 @@ async def update_permissions(
             )
         session["tool_approval_mode"] = body.tool_approval_mode
 
+    # --- policy_approval_mode ---
+    if body.policy_approval_mode is not None:
+        valid_modes = {m.value for m in ToolApprovalMode}
+        if body.policy_approval_mode not in valid_modes:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Invalid policy_approval_mode '{body.policy_approval_mode}'. "
+                    f"Allowed values: {sorted(valid_modes)}"
+                ),
+            )
+        session["policy_approval_mode"] = body.policy_approval_mode
+
+    # --- memory_fact_rewind_choice (what a rewind does with memory facts learned in the removed turns) ---
+    if body.memory_fact_rewind_choice is not None:
+        if body.memory_fact_rewind_choice not in ("ask", "delete", "keep"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid memory_fact_rewind_choice '{body.memory_fact_rewind_choice}'. Allowed values: ['ask', 'delete', 'keep']",
+            )
+        session["memory_fact_rewind_choice"] = body.memory_fact_rewind_choice
+
+    # --- attachment_delete_choice (what deleting a conversation does with library files only it uses: DB-05) ---
+    if body.attachment_delete_choice is not None:
+        if body.attachment_delete_choice not in ("ask", "delete", "keep"):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid attachment_delete_choice '{body.attachment_delete_choice}'. Allowed values: ['ask', 'delete', 'keep']",
+            )
+        session["attachment_delete_choice"] = body.attachment_delete_choice
+
+    # --- protected_paths (the user's own list; the built-in list is a deployment setting) ---
+    if body.protected_paths is not None:
+        try:
+            session["protected_paths"] = _pp.validate_user_patterns(body.protected_paths)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+
+    # --- risk_guard (S-12: when EVA asks before a call it judges risky) ---
+    if body.risk_guard is not None:
+        if body.risk_guard not in _risk_gate.GUARD_VALUES:
+            raise HTTPException(status_code=422, detail=f"Invalid risk_guard '{body.risk_guard}'. Allowed values: {list(_risk_gate.GUARD_VALUES)}")
+        session["risk_guard"] = body.risk_guard
+    # --- decision_analyzer (an optional decision model that may raise a call's risk, never lower it) ---
+    if body.decision_analyzer is not None:
+        try:
+            session["decision_analyzer"] = _risk_analyzers.validate_config(body.decision_analyzer)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    if body.decision_analyzer_token is not None:
+        from providers.credentials import write_secret  # noqa: PLC0415
+        write_secret(_risk_analyzers.token_secret_name(user_id), body.decision_analyzer_token)
+
     # Write back through the canonical hydration path so validation is applied.
     hydrate_user_session_from_db(user_id, session)
 
@@ -576,7 +723,7 @@ async def update_permissions(
     # This is correct: PATCH /session/permissions is scoped to those fields only.
     #
     # WARNING FOR FUTURE DEVELOPERS: this upsert is NOT a full UserPreference
-    # write. It omits: require_plan_approval, max_step_extensions, user_memory_enabled,
+    # write. It omits: require_plan_approval, max_step_extensions, step_limit_mode, user_memory_enabled,
     # agent_scope_key, agent_memory_enabled, skills_mode, tool_hooks, shell_readonly,
     # user_timezone, user_location, user_language.  Those fields fall back to
     # ORM-level defaults on a first INSERT (if the user calls this endpoint
@@ -601,6 +748,12 @@ async def update_permissions(
                 "tools": session.get("tools", DEFAULT_SESSION["tools"]),
                 "fallback_chain": session.get("fallback_chain", DEFAULT_SESSION["fallback_chain"]),
                 "tool_approval_mode": session.get("tool_approval_mode", DEFAULT_SESSION["tool_approval_mode"]),
+                "policy_approval_mode": session.get("policy_approval_mode", DEFAULT_SESSION["policy_approval_mode"]),
+                "protected_paths": list(session.get("protected_paths") or []),
+                "risk_guard": _risk_gate.normalise_guard(session.get("risk_guard")),
+                "decision_analyzer": session.get("decision_analyzer") or None,
+                "memory_fact_rewind_choice": session.get("memory_fact_rewind_choice") or "ask",
+                "attachment_delete_choice": session.get("attachment_delete_choice") or "ask",
                 "allowed_authorities": session.get("allowed_authorities", DEFAULT_SESSION["allowed_authorities"]),
                 "agent_mode": session.get("agent_mode", DEFAULT_SESSION["agent_mode"]),
             },
@@ -612,6 +765,7 @@ async def update_permissions(
             "user_id": user_id,
             "allowed_authorities": session.get("allowed_authorities"),
             "tool_approval_mode": session.get("tool_approval_mode"),
+            "policy_approval_mode": session.get("policy_approval_mode"),
         },
     )
 
@@ -619,6 +773,12 @@ async def update_permissions(
         "status": "permissions updated",
         "allowed_authorities": session.get("allowed_authorities", "read_only,mutating,destructive"),
         "tool_approval_mode": session.get("tool_approval_mode", ToolApprovalMode.AUTO.value),
+        "policy_approval_mode": session.get("policy_approval_mode", ToolApprovalMode.ALWAYS_ASK.value),
+        "protected_paths": list(session.get("protected_paths") or []),
+        "risk_guard": _risk_gate.normalise_guard(session.get("risk_guard")),
+        "decision_analyzer": _public_analyzer(user_id, session),
+        "memory_fact_rewind_choice": session.get("memory_fact_rewind_choice") or "ask",
+        "attachment_delete_choice": session.get("attachment_delete_choice") or "ask",
     }
 
 

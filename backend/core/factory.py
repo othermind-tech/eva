@@ -8,6 +8,8 @@ from providers.handlers.openai_handler import OpenAIHandler
 from providers.handlers.litellm_handler import LiteLLMHandler
 from providers.handlers.ollama_handler import OllamaHandler
 from providers.handlers.ollama_cloud_handler import OllamaCloudHandler
+from providers.handlers.moonshot_handler import MoonshotHandler
+from providers.handlers.deepseek_handler import DeepSeekHandler
 from providers.handlers.anthropic_handler import AnthropicHandler
 
 from core.tools.builder import build_provider_tools
@@ -43,6 +45,7 @@ class HandlerFactory:
             **config,
             "provider_tools": provider_tools,
             "tool_classes": tool_classes,
+            "provider": provider,        # TR-01: lets a gateway handler pick the right replay policy
         }
 
         if provider == "groq":
@@ -59,6 +62,12 @@ class HandlerFactory:
 
         if provider == "ollama_cloud":
             return OllamaCloudHandler(handler_config)
+
+        if provider == "moonshot":
+            return MoonshotHandler(handler_config)
+
+        if provider == "deepseek":
+            return DeepSeekHandler(handler_config)
 
         if provider == "anthropic":
             return AnthropicHandler(handler_config)

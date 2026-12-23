@@ -16,9 +16,9 @@
 #
 # Three kinds of provider:
 #   native   -- EVA has a dedicated handler (anthropic, openai, groq, ollama,
-#               ollama_cloud).
+#               ollama_cloud, moonshot, deepseek).
 #   gateway  -- served by LiteLLMHandler with the model auto-prefixed
-#               (deepseek, mistral, gemini, ...). Only providers listed here
+#               (mistral, gemini, xai, ...). Only providers listed here
 #               are reachable; EVA deliberately does NOT expose every provider
 #               LiteLLM knows, because each has its own credential shape and
 #               reasoning/parameter quirks that have to be verified one by one.
@@ -91,12 +91,12 @@ _SPECS: Tuple[ProviderSpec, ...] = (
     _native("anthropic",    "Anthropic",      "ANTHROPIC_API_KEY", family=FAMILY_ANTHROPIC),
     _native("ollama",       "Ollama (Local)", None, is_local=True),
     _native("ollama_cloud", "Ollama Cloud",   "OLLAMA_CLOUD_API_KEY"),
+    _native("moonshot",     "Moonshot (Kimi)", "MOONSHOT_API_KEY"),     # TR-06: httpx handler, was a LiteLLM gateway
+    _native("deepseek",     "DeepSeek",       "DEEPSEEK_API_KEY"),      # TR-05: httpx handler, was a LiteLLM gateway
 
-    _gateway("deepseek",     "DeepSeek",            "DEEPSEEK_API_KEY"),
     _gateway("gemini",       "Google Gemini",       "GEMINI_API_KEY"),
     _gateway("mistral",      "Mistral AI",          "MISTRAL_API_KEY"),
     _gateway("xai",          "xAI (Grok)",          "XAI_API_KEY"),
-    _gateway("moonshot",     "Moonshot (Kimi)",     "MOONSHOT_API_KEY"),
     _gateway("zai",          "Z.AI (GLM)",          "ZAI_API_KEY"),
     _gateway("dashscope",    "Alibaba DashScope (Qwen)", "DASHSCOPE_API_KEY"),
     _gateway("minimax",      "MiniMax",             "MINIMAX_API_KEY"),

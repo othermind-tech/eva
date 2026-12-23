@@ -47,16 +47,16 @@ class TestTransitions(unittest.TestCase):
             ALLOWED_TRANSITIONS[ExecutionStatus.AWAITING_STEP_EXTENSION],
         )
 
-    def test_awaiting_step_extension_can_stop_to_completed_not_cancelled(self):
-        """Deliberate design choice: stopping at the step limit is a clean
-        completion (work already done is kept), not a rejection -- must
-        NOT be able to transition to CANCELLED, unlike the plan/tool
-        approval gates' reject path."""
+    def test_awaiting_step_extension_can_complete_and_can_be_cancelled(self):
+        """Answering "stop" at the step limit is a clean completion (work already
+        done is kept), not a rejection -- the gate's tests check that it does not
+        cancel. The run's own Stop must still be able to cancel it: while that
+        move was forbidden the broker silently ignored the cancel (2026-12-04)."""
         from core.execution.models import ExecutionStatus
         from core.execution.transitions import ALLOWED_TRANSITIONS
         allowed = ALLOWED_TRANSITIONS[ExecutionStatus.AWAITING_STEP_EXTENSION]
         self.assertIn(ExecutionStatus.COMPLETED, allowed)
-        self.assertNotIn(ExecutionStatus.CANCELLED, allowed)
+        self.assertIn(ExecutionStatus.CANCELLED, allowed)
 
     def test_awaiting_step_extension_has_watchdog_abort_failsafe(self):
         from core.execution.models import ExecutionStatus

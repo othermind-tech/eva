@@ -1,6 +1,6 @@
 # Open Source
 
-EVA's source code is open. This page explains what that means for you: the licence, how to use and share the code, how to contribute, and where to report a security problem.
+EVA's source code is open, and is published at [github.com/othermind-tech/eva](https://github.com/othermind-tech/eva). This page explains what that means for you: the licence, how to use and share the code, how to contribute, and where to report a security problem.
 
 ---
 

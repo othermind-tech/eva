@@ -32,9 +32,8 @@ Lifecycle
     connection.
   - A failed pre-acquisition send_ping() -- the connection died silently
     while idle (server restart, network blip, idle timeout) and is
-    replaced before the caller ever sees it (OpenHands SDK's
-    is_connected()-before-call pattern; EVA's equivalent primitive is the
-    official mcp SDK's ClientSession.send_ping()).
+    replaced before the caller ever sees it (EVA checks the connection with the
+    official mcp SDK's ClientSession.send_ping() before the call).
   - A failed call_tool() -- evict-and-retry-once, same shape as M-04's
     original call_with_reconnect (since removed -- see note below).
 

@@ -85,6 +85,23 @@ def redirect_workspace_root(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def redirect_transcripts_dir(tmp_path, monkeypatch):
+    """
+    Redirect the conversation record (TR-07) to a throwaway directory for every test, and forget any state a previous
+    test left in the writer's registries. Without this the tests would write records into the developer's real
+    .runtime/transcripts folder.
+    """
+    import core.record.layout as record_layout
+    import core.record.store as record_store
+    monkeypatch.setattr(record_layout, "TRANSCRIPTS_DIR", str(tmp_path / "transcripts"))
+    record_layout.forget_cache_for_tests()
+    record_store.reset_for_tests()
+    yield
+    record_layout.forget_cache_for_tests()
+    record_store.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def redirect_execution_runtime_dir(tmp_path, monkeypatch):
     """
     Redirect core.execution.gate_markers's EXECUTION_RUNTIME_DIR to a

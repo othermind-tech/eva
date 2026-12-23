@@ -12,7 +12,9 @@ Three tools are provided:
   memory_store(scope, content, entry_type, scope_key)
       Immediately write a user fact or agent-scope entry to the DB.
       Source is tagged "agent_self_reported" to distinguish from
-      auto-extracted facts (MemoryExtractor).
+      auto-extracted facts (MemoryExtractor). An agent entry goes to the run's
+      project scope unless the model names another one (core/memory/scope.py);
+      outside a project, with no key, it goes to "assistant".
 
   memory_forget(entry_id, scope)
       Delete a specific memory entry by its ID.
@@ -35,7 +37,9 @@ from pydantic import BaseModel, Field
 
 from core.tools.registry import default_tool
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from config.settings import get_user_session
+from core.memory.scope import agent_scope_for
 
 
 # ── B-033: Sensitive memory grant helper ─────────────────────────────────────
@@ -62,6 +66,10 @@ class MemoryRecallArgs(BaseModel):
         description="Which scope to search: 'user' (personal facts), 'agent' (cross-conversation knowledge), or 'all'",
     )
     limit: int = Field(5, ge=1, le=20, description="Max results to return per scope")
+    scope_key: Optional[str] = Field(
+        None,
+        description="Only search this agent-memory scope (a project's scope key); omit to search every scope",
+    )
 
 
 class MemoryStoreArgs(BaseModel):
@@ -74,9 +82,13 @@ class MemoryStoreArgs(BaseModel):
         "general",
         description="Category or type tag for this entry (e.g. 'preference', 'fact', 'insight')",
     )
-    scope_key: str = Field(
-        "assistant",
-        description="Namespace for agent-scope entries — use to organise knowledge by topic (ignored for user scope)",
+    scope_key: Optional[str] = Field(
+        None,
+        description=(
+            "Namespace for agent-scope entries (ignored for user scope). Leave it empty to store in this conversation's "
+            "project, where the project's conversations will see it; outside a project, an empty key stores in "
+            "'assistant', which is not shown to the model automatically"
+        ),
     )
 
 
@@ -93,7 +105,8 @@ class MemoryForgetArgs(BaseModel):
 @default_tool(
     name="memory_recall",
     description=(
-        "Search long-term memory for facts or knowledge that match a query. "
+        "Search long-term memory for facts or knowledge that match a query. A result holds any word of the query; "
+        "entries that hold the whole phrase, or more of the words, come first. "
         "Use this to recall what you know about the user (scope='user'), any stored "
         "cross-conversation knowledge (scope='agent'), or both (scope='all'). "
         "Returns matching entries plus hints about related Skills if any exist."
@@ -121,6 +134,7 @@ class MemoryRecallTool(ToolBase):
         query: str = args.get("query", "")
         scope: str = args.get("scope", "all").lower()
         limit: int = min(int(args.get("limit", 5)), 20)
+        scope_key: Optional[str] = (args.get("scope_key") or "").strip() or None
 
         user_facts: List[Dict] = []
         agent_entries: List[Dict] = []
@@ -144,7 +158,7 @@ class MemoryRecallTool(ToolBase):
 
             if scope in ("agent", "all"):
                 if agent_mem_on:
-                    entries = await MemoryRepo.search_agent_entries(db, user_id, query, limit=limit)
+                    entries = await MemoryRepo.search_agent_entries(db, user_id, query, limit=limit, scope_key=scope_key)
                     sensitive_blocked = 0
                     for e in entries:
                         is_sensitive = getattr(e, "sensitive", False)
@@ -244,7 +258,8 @@ class MemoryRecallTool(ToolBase):
         "Store a fact or piece of knowledge in long-term memory so it persists "
         "across conversations. "
         "Use scope='user' for personal facts about the user (preferences, background, goals). "
-        "Use scope='agent' for general knowledge, insights, or cross-conversation context. "
+        "Use scope='agent' for general knowledge, insights, or cross-conversation context; it is stored in this "
+        "conversation's project unless you give a scope_key. "
         "Stored entries are immediately available to future memory_recall calls."
     ),
     args_schema=MemoryStoreArgs,
@@ -253,6 +268,9 @@ class MemoryRecallTool(ToolBase):
     summary="Store a fact or piece of knowledge in long-term memory for future recall.",
 )
 class MemoryStoreTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("entity",)
+    effect_line = "Stored a {scope} memory entry"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         from core.db.session import AsyncSessionLocal
         from core.db.repository import MemoryRepo
@@ -268,7 +286,11 @@ class MemoryStoreTool(ToolBase):
         scope: str      = args.get("scope", "").lower()
         content: str    = args.get("content", "").strip()
         entry_type: str = args.get("entry_type", "general")
-        scope_key: str  = args.get("scope_key", "assistant")
+        requested_key: str = (args.get("scope_key") or "").strip()
+        # An agent entry goes where the project's conversations read it (core/memory/scope.py); the model's own key wins; with
+        # neither (a conversation outside a project) it goes to "assistant", which nothing shows automatically.
+        project_scope: Optional[str] = agent_scope_for(getattr(execution, "parent_project_id", None))
+        scope_key: str  = requested_key or project_scope or "assistant"
 
         if not content:
             return ToolResult(result={"error": "content must not be empty"})
@@ -301,6 +323,8 @@ class MemoryStoreTool(ToolBase):
                     fact=content,
                     category=entry_type,
                     source="agent_self_reported",
+                    source_conversation_id=conv_id,
+                    source_execution_id=exec_id,
                 )
                 return ToolResult(result={
                     "stored": True,
@@ -321,6 +345,13 @@ class MemoryStoreTool(ToolBase):
                 source_conversation_id=conv_id,
                 source_execution_id=exec_id,
             )
+            if requested_key:
+                note = "Entry stored in agent memory."
+            elif project_scope:
+                note = "Entry stored in this project's agent memory."
+            else:
+                note = ("Entry stored in agent memory under 'assistant'. This conversation has no project, so it is not shown "
+                        "automatically; find it with memory_recall.")
             return ToolResult(result={
                 "stored": True,
                 "scope": "agent",
@@ -328,7 +359,7 @@ class MemoryStoreTool(ToolBase):
                 "id": str(row.id),
                 "entry_type": row.entry_type,
                 "content": row.content,
-                "message": "Entry stored in agent memory.",
+                "message": note,
             })
 
 
@@ -348,6 +379,8 @@ class MemoryStoreTool(ToolBase):
     summary="Delete a specific memory entry by its ID (use memory_recall first to find IDs).",
 )
 class MemoryForgetTool(ToolBase):
+    effects = ("entity",)
+    effect_line = "Deleted a {scope} memory entry"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         from core.db.session import AsyncSessionLocal
         from core.db.repository import MemoryRepo

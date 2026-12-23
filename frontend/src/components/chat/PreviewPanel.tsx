@@ -117,13 +117,13 @@ export default function PreviewPanel({ open, onClose }: Props) {
       style={{
         flex: '1 1 0%', minWidth: 0, height: '100%',
         display: 'flex', flexDirection: 'column',
-        background: 'var(--bg-surface1)',
-        borderLeft: '1px solid var(--border-mid)',
+        background: 'var(--surface-1)',
+        borderLeft: '1px solid var(--border)',
       }}
     >
       {/* Header — URL bar + close */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--border-dim)', flexShrink: 0 }}>
-        <Globe size={15} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
+        <Globe size={15} style={{ color: 'var(--accent)', flexShrink: 0 }} />
         <input
           value={urlInput}
           onChange={e => setUrlInput(e.target.value)}
@@ -131,9 +131,9 @@ export default function PreviewPanel({ open, onClose }: Props) {
           placeholder="localhost:3000"
           disabled={!ready}
           style={{
-            flex: 1, minWidth: 0, fontSize: 12, padding: '6px 10px', borderRadius: 6,
-            background: 'var(--bg-surface2)', border: '1px solid var(--border-dim)',
-            color: 'var(--text-primary)', outline: 'none', fontFamily: '"JetBrains Mono", monospace',
+            flex: 1, minWidth: 0, fontSize: 'var(--fs-xs)', padding: '6px 10px', borderRadius: 6,
+            background: 'var(--surface-2)', border: '1px solid var(--border)',
+            color: 'var(--text)', outline: 'none', fontFamily: 'var(--font-mono)',
           }}
         />
         <button
@@ -156,20 +156,20 @@ export default function PreviewPanel({ open, onClose }: Props) {
       <div ref={contentRef} style={{ flex: 1, position: 'relative', background: '#06090F' }}>
         {!hasElectron && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24, textAlign: 'center' }}>
-            <Globe size={28} style={{ color: 'var(--text-dim)' }} />
-            <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: 0 }}>
+            <Globe size={28} style={{ color: 'var(--text-3)' }} />
+            <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-3)', margin: 0 }}>
               The preview pane needs the EVA desktop app — it's not available in the browser dev build.
             </p>
           </div>
         )}
         {hasElectron && error && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24, textAlign: 'center' }}>
-            <p style={{ fontSize: 12.5, color: 'var(--danger)', margin: 0 }}>{error}</p>
+            <p style={{ fontSize: 'var(--fs-sm)', color: 'var(--bad)', margin: 0 }}>{error}</p>
           </div>
         )}
         {hasElectron && !error && !ready && (
           <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <Loader2 size={20} className="animate-spin" style={{ color: 'var(--text-dim)' }} />
+            <Loader2 size={20} className="u-spin" style={{ color: 'var(--text-3)' }} />
           </div>
         )}
       </div>

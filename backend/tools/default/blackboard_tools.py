@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 
 from core.tools.registry import default_tool
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 
 
 # ── Argument schemas ──────────────────────────────────────────────────────────
@@ -96,6 +97,9 @@ class BlackboardReadArgs(BaseModel):
     summary="Write a value to a named slot in the shared execution blackboard for cross-agent sharing.",
 )
 class BlackboardWriteTool(ToolBase):
+    plan_excluded = True        # a plan run has no blackboard (core/execution/pev_runner.py), so this tool only wastes a call there (found live 2026-12-09)
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("none",)             # TR-09: lives only in this run's memory
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         execution = getattr(self, "execution", None)
         if execution is None:
@@ -158,6 +162,7 @@ class BlackboardWriteTool(ToolBase):
     summary="Read a slot (or all slots) from the shared execution blackboard.",
 )
 class BlackboardReadTool(ToolBase):
+    plan_excluded = True        # a plan run has no blackboard (core/execution/pev_runner.py), so this tool only wastes a call there (found live 2026-12-09)
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         execution = getattr(self, "execution", None)
         if execution is None:

@@ -130,6 +130,9 @@ _ANTHROPIC_ALWAYS_ON_SUBSTRINGS: Tuple[str, ...] = (
     "fable-5", "fable_5", "fable5",
     "mythos-5", "mythos_5", "mythos5",
     "mythos-preview", "mythos_preview",
+    # TR-02 (2026-11-14, Anthropic's current model docs): Claude Opus 5.5 rejects `disabled` at every effort level,
+    # and Claude Sonnet 5.5 rejects it too (it turns thinking down with `between_tools`, which EVA does not send).
+    "opus-5-5", "opus_5_5", "sonnet-5-5", "sonnet_5_5",
 )
 
 # EVA-owned classification, replacing what used to be borrowed from
@@ -148,11 +151,22 @@ _ANTHROPIC_ALWAYS_ON_SUBSTRINGS: Tuple[str, ...] = (
 # split) and Anthropic's public docs; update this list when Anthropic ships
 # a new model generation -- a rare event compared to litellm's own point
 # releases, which is what actually broke this.
-_ANTHROPIC_ADAPTIVE_SUBSTRINGS: Tuple[str, ...] = (
-    "sonnet-5", "sonnet_5", "sonnet5",
-    "opus-4-7", "opus_4_7", "opus47",
-    "opus-4-8", "opus_4_8", "opus48",
-) + _ANTHROPIC_ALWAYS_ON_SUBSTRINGS  # fable-5 / mythos-5 / mythos-preview are also adaptive-shape, and always-on
+# TR-02 (2026-11-14): the classification is now INVERTED. Until then this was a list of the adaptive models, and it
+# missed claude-opus-5, claude-opus-5-5 and claude-haiku-5-5, which accept ONLY adaptive thinking (the Models API says
+# so: GET /v1/models -> capabilities.thinking.types: {adaptive: true, enabled: false}); they were sent the old
+# `{"type": "enabled", "budget_tokens": N}` and would have been rejected. A list of what is NOT adaptive is closed (the
+# older families below never grow) while the list of adaptive models grows with every release, so "adaptive unless
+# known older" stays correct for models released after this was written.
+#   budget_tokens only (Models API, 2026-11-14): claude-opus-4-5, claude-sonnet-4-5, claude-haiku-4-5 and everything
+#   older. claude-opus-4-6 / claude-sonnet-4-6 accept both; adaptive is recommended and budget_tokens is deprecated
+#   there, so they are classified adaptive.
+_ANTHROPIC_LEGACY_SUBSTRINGS: Tuple[str, ...] = (
+    "claude-3", "claude-2", "claude-instant",
+    "opus-3", "sonnet-3", "haiku-3",
+    "opus-4-0", "opus-4-1", "opus-4-5", "opus-4-2025",
+    "sonnet-4-0", "sonnet-4-5", "sonnet-4-2025",
+    "haiku-4-5",
+)
 
 # Legacy budget_tokens values per unified level. minimal/low/medium/high
 # match litellm's own real per-level constants at the time this was last
@@ -175,15 +189,17 @@ def _anthropic_always_on(model: str) -> bool:
 
 
 def _is_adaptive_thinking_model(model: str) -> bool:
-    model_l = model.lower()
-    return any(s in model_l for s in _ANTHROPIC_ADAPTIVE_SUBSTRINGS)
+    """True for every model that takes ``thinking: {"type": "adaptive"}`` -- all of them except the known older
+    budget_tokens families (see _ANTHROPIC_LEGACY_SUBSTRINGS)."""
+    model_l = model.lower().replace("_", "-").replace(".", "-")
+    return not any(s in model_l for s in _ANTHROPIC_LEGACY_SUBSTRINGS)
 
 
 def anthropic_reasoning_support(model: str) -> ReasoningSupport:
     """
     Which reasoning levels a Claude model accepts, and whether it can be
     disabled. Shape detection (adaptive vs. legacy budget_tokens) is an
-    EVA-owned classification (see _ANTHROPIC_ADAPTIVE_SUBSTRINGS above) --
+    EVA-owned classification (see _ANTHROPIC_LEGACY_SUBSTRINGS above) --
     previously borrowed from litellm's private internals, which broke when
     those internals changed shape across a litellm upgrade.
 
@@ -212,13 +228,25 @@ def anthropic_thinking_param(level: Optional[str], model: str) -> Optional[dict]
         return None
 
     if _is_adaptive_thinking_model(model):
-        snapped = snap_to_nearest_level(level, _ANTHROPIC_ADAPTIVE_LEVELS) or "medium"
-        return {"type": "adaptive", "effort": snapped}
+        # TR-02: Anthropic's documented shape is {"type": "adaptive"} with the depth in the top-level
+        # `output_config.effort` (see anthropic_effort_param). This used to send {"type": "adaptive", "effort": ...};
+        # that shape was never confirmed against the live API and is not the documented one.
+        return {"type": "adaptive"}
 
     budget = _ANTHROPIC_LEGACY_BUDGET_TOKENS.get(level)
     if budget is None:
         return None
     return {"type": "enabled", "budget_tokens": budget}
+
+
+def anthropic_effort_param(level: Optional[str], model: str) -> Optional[dict]:
+    """
+    The ``output_config`` for an adaptive model's reasoning depth, e.g. ``{"effort": "high"}``, or None when there is
+    nothing to send (reasoning off, or a budget_tokens model, whose depth is the token budget instead).
+    """
+    if level is None or level == "off" or not _is_adaptive_thinking_model(model):
+        return None
+    return {"effort": snap_to_nearest_level(level, _ANTHROPIC_ADAPTIVE_LEVELS) or "medium"}
 
 
 def anthropic_supports_temperature(model: str, temperature: float) -> bool:
@@ -277,6 +305,24 @@ def ollama_think_value(level: Optional[str]) -> Optional[str]:
 
 
 # ---------------------------------------------------------------------------
+# Moonshot (Kimi) K3 -- thinking is always on; `reasoning_effort` takes
+# low / high / max (providers/handlers/moonshot_handler.py maps EVA's levels
+# onto those three). Because it can never be switched off, a session saved
+# with reasoning "off" is moved to a default level with a warning, exactly
+# like the always-on Claude models (api/session.py).
+# ---------------------------------------------------------------------------
+MOONSHOT_SUPPORT = ReasoningSupport(levels=("low", "high", "xhigh"), can_disable=False)
+
+# ---------------------------------------------------------------------------
+# DeepSeek -- thinking is a request switch (`thinking: enabled | disabled`) and
+# depth is `reasoning_effort` low / high / max (providers/handlers/deepseek_handler.py
+# maps EVA's levels onto those). Verified live 2026-11-13: DeepSeek accepts the
+# values and rejects unknown ones. Thinking CAN be turned off.
+# ---------------------------------------------------------------------------
+DEEPSEEK_SUPPORT = ReasoningSupport(levels=("low", "high", "xhigh"), can_disable=True)
+
+
+# ---------------------------------------------------------------------------
 # OpenAI / Groq / LiteLLM -- no reliable per-model level data exists
 # anywhere (confirmed: litellm's own get_supported_openai_params() and its
 # real request-transform code both lack model-aware validation for
@@ -316,6 +362,10 @@ def get_reasoning_support(provider: str, model: str) -> ReasoningSupport:
     provider_l = provider.lower()
     if provider_l == "anthropic":
         return anthropic_reasoning_support(model)
+    if provider_l == "moonshot":
+        return MOONSHOT_SUPPORT
+    if provider_l == "deepseek":
+        return DEEPSEEK_SUPPORT
     if provider_l in ("ollama", "ollama_cloud"):
         # Local Ollama and Ollama Cloud share the same level contract
         # (see ollama_think_value docstring) -- no model-family list

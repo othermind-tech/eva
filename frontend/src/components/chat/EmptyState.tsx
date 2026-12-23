@@ -1,145 +1,47 @@
 import { Zap, Brain, Code2, FileSearch, Wrench, Lightbulb, BookOpen, Rocket } from 'lucide-react'
 import { useAuthStore } from '@/store/authStore'
 import { useSessionStore } from '@/store/sessionStore'
+import { useSettings } from '@/settings/settingsStore'
+import { Chip, logoFor, useResolvedTheme } from '@/ui'
 
 interface Props {
   onSelect: (text: string) => void
 }
 
 const SUGGESTIONS = [
-  {
-    icon: Brain,
-    label: 'Think through a problem',
-    sub:   'Step-by-step reasoning & analysis',
-    prompt: 'Help me think through this step by step: ',
-    color: 'var(--neural)',
-    dim:   'rgba(124,108,243,0.08)',
-    glow:  'rgba(124,108,243,0.15)',
-  },
-  {
-    icon: Code2,
-    label: 'Write or review code',
-    sub:   'Debug, refactor, explain code',
-    prompt: 'Review this code and suggest improvements:\n\n```\n\n```',
-    color: 'var(--eva-primary)',
-    dim:   'rgba(0,201,255,0.06)',
-    glow:  'rgba(0,201,255,0.14)',
-  },
-  {
-    icon: FileSearch,
-    label: 'Search knowledge base',
-    sub:   'Find answers from your documents',
-    prompt: 'Search my knowledge base and summarize what you find about: ',
-    color: 'var(--success)',
-    dim:   'rgba(0,212,160,0.06)',
-    glow:  'rgba(0,212,160,0.14)',
-  },
-  {
-    icon: Wrench,
-    label: 'Use tools to get things done',
-    sub:   'Web search, file ops, and more',
-    prompt: 'Use your available tools to help me: ',
-    color: 'var(--amber)',
-    dim:   'rgba(245,158,11,0.06)',
-    glow:  'rgba(245,158,11,0.14)',
-  },
-  {
-    icon: Rocket,
-    label: 'Execute a multi-step plan',
-    sub:   'Break down & complete complex tasks',
-    prompt: 'Create and execute a step-by-step plan to: ',
-    color: 'var(--neural)',
-    dim:   'rgba(124,108,243,0.06)',
-    glow:  'rgba(124,108,243,0.14)',
-  },
-  {
-    icon: Lightbulb,
-    label: 'Brainstorm ideas',
-    sub:   'Creative exploration & suggestions',
-    prompt: 'Brainstorm creative ideas for: ',
-    color: 'var(--amber)',
-    dim:   'rgba(245,158,11,0.06)',
-    glow:  'rgba(245,158,11,0.14)',
-  },
-  {
-    icon: BookOpen,
-    label: 'Explain a concept',
-    sub:   'Clear, detailed explanations',
-    prompt: 'Explain this concept in depth, with examples: ',
-    color: 'var(--eva-primary)',
-    dim:   'rgba(0,201,255,0.06)',
-    glow:  'rgba(0,201,255,0.14)',
-  },
-  {
-    icon: Zap,
-    label: 'Quick answer',
-    sub:   'Fast, direct response',
-    prompt: '',
-    color: 'var(--success)',
-    dim:   'rgba(0,212,160,0.06)',
-    glow:  'rgba(0,212,160,0.14)',
-  },
+  { icon: Brain, label: 'Think through a problem', sub: 'Step-by-step reasoning & analysis', prompt: 'Help me think through this step by step: ' },
+  { icon: Code2, label: 'Write or review code', sub: 'Debug, refactor, explain code', prompt: 'Review this code and suggest improvements:\n\n```\n\n```' },
+  { icon: FileSearch, label: 'Search knowledge base', sub: 'Find answers from your documents', prompt: 'Search my knowledge base and summarize what you find about: ' },
+  { icon: Wrench, label: 'Use tools to get things done', sub: 'Web search, file ops, and more', prompt: 'Use your available tools to help me: ' },
+  { icon: Rocket, label: 'Execute a multi-step plan', sub: 'Break down & complete complex tasks', prompt: 'Create and execute a step-by-step plan to: ' },
+  { icon: Lightbulb, label: 'Brainstorm ideas', sub: 'Creative exploration & suggestions', prompt: 'Brainstorm creative ideas for: ' },
+  { icon: BookOpen, label: 'Explain a concept', sub: 'Clear, detailed explanations', prompt: 'Explain this concept in depth, with examples: ' },
+  { icon: Zap, label: 'Quick answer', sub: 'Fast, direct response', prompt: '' },
 ]
 
+/** The new-chat screen: a greeting, the model in use, and a few starting points (a click fills the message box). */
 export default function EmptyState({ onSelect }: Props) {
   const username = useAuthStore(s => s.username)
-  const config   = useSessionStore(s => s.config)
-
+  const config = useSessionStore(s => s.config)
+  const openSettings = useSettings(s => s.openSettings)
+  const theme = useResolvedTheme()
   const greeting = username ? getGreeting(username) : 'What can I help with?'
 
   return (
-    <div className="empty">
-      {/* Logo mark */}
-      <div className="empty-mark">
-        <img src="/eva-icon.svg" alt="EVA" style={{ width: 62, height: 62 }} />
-      </div>
-
-      {/* Greeting */}
+    <div className="u-empty">
+      <img src={logoFor(theme)} alt="EVA" width={56} height={56} style={{ margin: '0 auto 14px', display: 'block' }} />
       <h1>{greeting}</h1>
-      <p>
+      <p className="u-muted" style={{ margin: 0 }}>
         {config.model
-          ? <>Running on <span style={{ color: 'var(--eva-primary)', fontFamily: 'JetBrains Mono, monospace', fontSize: 13 }}>{config.model}</span></>
-          : 'Configure a model in Session Settings ⚙ to get started'}
+          ? <>Running on <span className="u-mono" style={{ color: 'var(--accent)' }}>{config.model}</span></>
+          : <>No model chosen yet. <button type="button" className="u-link" onClick={() => openSettings('models')}>Choose a model to get started</button></>}
       </p>
-
-      {/* Suggestion cards */}
-      <div className="suggest-grid">
-        {SUGGESTIONS.map(({ icon: Icon, label, sub, prompt, color, dim, glow }) => (
-          <button
-            key={label}
-            className="suggest-card"
-            onClick={() => onSelect(prompt)}
-            onMouseEnter={e => {
-              const t = e.currentTarget
-              t.style.borderColor = color
-              t.style.background  = glow
-              t.style.boxShadow   = `0 4px 20px ${color}20`
-            }}
-            onMouseLeave={e => {
-              const t = e.currentTarget
-              t.style.borderColor = ''
-              t.style.background  = ''
-              t.style.boxShadow   = ''
-            }}
-            style={{ background: dim }}
-          >
-            <div
-              className="sc-icon"
-              style={{ background: `${color}18`, border: `1px solid ${color}30`, color }}
-            >
-              <Icon size={14} />
-            </div>
-            <div className="sc-body">
-              <p className="sc-label">{label}</p>
-              <p className="sc-sub">{sub}</p>
-            </div>
-          </button>
+      <div className="u-sugg">
+        {SUGGESTIONS.map(({ icon: Icon, label, sub, prompt }) => (
+          <Chip key={label} title={sub} onClick={() => onSelect(prompt)}><Icon size={14} aria-hidden /> {label}</Chip>
         ))}
       </div>
-
-      <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-        Click a suggestion to get started, or type your own message below
-      </p>
+      <p className="u-faint" style={{ fontSize: 'var(--fs-xs)', marginTop: 18 }}>Click a suggestion to get started, or type your own message below</p>
     </div>
   )
 }

@@ -45,6 +45,7 @@ ALLOWED_TRANSITIONS: Dict[ExecutionStatus, Set[ExecutionStatus]] = {
         ExecutionStatus.AWAITING_APPROVAL,       # tool approval gate
         ExecutionStatus.AWAITING_PLAN_APPROVAL,  # PEV: plan approval gate (inline pause)
         ExecutionStatus.AWAITING_STEP_EXTENSION, # V6.12: ReAct step-limit gate
+        ExecutionStatus.AWAITING_INPUT,          # UX-03: the model asked the user a question
         ExecutionStatus.AWAITING_WAKEUP,         # P-19: agent scheduled a wakeup and paused
         ExecutionStatus.VERIFYING,               # PEV: post-step verification
     },
@@ -74,16 +75,30 @@ ALLOWED_TRANSITIONS: Dict[ExecutionStatus, Set[ExecutionStatus]] = {
     # (and after the V6.11 forced-best-effort-answer attempt has already
     # run) waiting for a user decision to extend or stop.
     # Continue → RUNNING (react.tool_steps reset, extensions_used incremented)
-    # Stop / decline / extensions exhausted / timeout → COMPLETED
-    #   (deliberately NOT CANCELLED — stopping here means "keep the work
-    #   already done," a natural completion, not a rejection; matches the
-    #   gap tracker's DoneChunk(status="completed_at_limit") design, not
-    #   the plan/tool-approval gates' reject-is-CANCELLED precedent)
+    # "Stop" on the question / decline / extensions exhausted / timeout → COMPLETED
+    #   (stopping at the limit means "keep the work already done," a natural
+    #   completion, not a rejection; matches the
+    #   DoneChunk(status="completed_at_limit") design, not the
+    #   plan/tool-approval gates' reject-is-CANCELLED precedent)
+    # The run's own Stop (POST /cancel) → CANCELLED, as from every other
+    #   pause. Without it the broker silently refused the cancel and the run
+    #   went on waiting (found 2026-12-04).
     # Watchdog → ABORTED (gate itself got stuck — same failsafe as the
     #   other two approval gates above)
     ExecutionStatus.AWAITING_STEP_EXTENSION: {
         ExecutionStatus.RUNNING,
         ExecutionStatus.COMPLETED,
+        ExecutionStatus.CANCELLED,
+        ExecutionStatus.ABORTED,
+    },
+    # UX-03: the model called ask_user and the run waits for the user.
+    # Answer / skip / time-out → RUNNING (the answer, or a note that there was none, is the tool's result: a question that goes
+    #   unanswered does NOT end the run, unlike a plan or tool approval)
+    # The run's own Stop (POST /cancel) → CANCELLED
+    # Watchdog → ABORTED (the gate itself got stuck)
+    ExecutionStatus.AWAITING_INPUT: {
+        ExecutionStatus.RUNNING,
+        ExecutionStatus.CANCELLED,
         ExecutionStatus.ABORTED,
     },
     # P-19 Phase 1: nothing blocks in this coroutine waiting for a decision
@@ -99,3 +114,14 @@ ALLOWED_TRANSITIONS: Dict[ExecutionStatus, Set[ExecutionStatus]] = {
         ExecutionStatus.ABORTED,
     },
 }
+
+
+def ended_before_start(execution) -> bool:
+    """
+    True when a cancel or abort landed after the worker accepted the job but before the runner made its first move, so there is
+    nothing to start. The runners return at once in that case: the worker's own ``finally`` still records the run (as cancelled).
+    Without this, the first move (PENDING -> RUNNING / PLANNING) was refused by the state machine and the worker reported a run
+    the user had cancelled as a failure (an ERROR with a traceback, and an ``execution.failed`` notification).
+    """
+    cancel_token = getattr(execution, "cancel_token", None)
+    return execution.status in TERMINAL_STATES or bool(getattr(cancel_token, "cancelled", False))

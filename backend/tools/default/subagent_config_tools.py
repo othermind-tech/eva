@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 
 from core.tools.registry import default_tool
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.config_validation import validate_tool_names, validate_model_provider
 
 
@@ -93,6 +94,9 @@ class DeleteSubagentConfigArgs(BaseModel):
     summary="Save a new reusable subagent from a name, system prompt, and tool list.",
 )
 class CreateSubagentConfigTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("entity",)
+    effect_line = "Created the agent definition {name}"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         execution = getattr(self, "execution", None)
         user_id = getattr(execution, "user_id", None)
@@ -113,6 +117,10 @@ class CreateSubagentConfigTool(ToolBase):
                     "modify it, or choose a different name."
                 ),
             })
+        from core.defaults import rules as _rules  # noqa: PLC0415
+        _why = _rules.own_name_refusal("agent", name)         # ORG-01: eva-... and the defaults' names are EVA's
+        if _why:
+            return ToolResult(result={"error": _why})
 
         tools = args.get("tools") or []
         invalid_tools = validate_tool_names(tools, execution)
@@ -219,6 +227,9 @@ class GetSubagentConfigTool(ToolBase):
     summary="Change one or more fields of an existing subagent, leaving the rest untouched.",
 )
 class EditSubagentConfigTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    effects = ("entity",)
+    effect_line = "Changed the agent definition {name}"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         execution = getattr(self, "execution", None)
         user_id = getattr(execution, "user_id", None)
@@ -239,6 +250,24 @@ class EditSubagentConfigTool(ToolBase):
                     "or get_subagent_config to check the exact name."
                 ),
             })
+
+        if getattr(existing, "is_default", False):
+            # ORG-01: one of EVA's defaults is read-only: only its model, provider and step limit may change here
+            from core.defaults import rules as _rules  # noqa: PLC0415
+            requested = {f: args.get(f) for f in ("description", "system_prompt", "model", "provider", "max_steps", "tools")
+                         if args.get(f) is not None}
+            current = {"name": name, "description": existing.description, "system_prompt": existing.system_prompt,
+                       "model": existing.model, "provider": existing.provider, "max_steps": existing.max_steps, "tools": existing.tools}
+            try:
+                changes = _rules.settings_changes("agent", requested, current)
+            except _rules.DefaultsError as exc:
+                return ToolResult(result={"error": f"{exc} Ask the user to make a copy of it in the Agents panel, or create "
+                                                   "your own agent with create_subagent_config under another name."})
+            if not changes:
+                return ToolResult(result={"error": "No fields to change were provided. Pass at least one field to update."})
+            await subagent_registry.upsert(user_id, {"name": name, **changes})
+            _rules.remember_settings(user_id, "agent", name, changes)
+            return ToolResult(result={"updated": True, "name": name, "changed_fields": sorted(changes)})
 
         update_data: Dict[str, Any] = {"name": name}
         for field in ("description", "system_prompt", "model", "provider", "max_steps"):
@@ -317,6 +346,8 @@ class EditSubagentConfigTool(ToolBase):
     summary="Permanently delete a subagent configuration by name.",
 )
 class DeleteSubagentConfigTool(ToolBase):
+    effects = ("entity",)
+    effect_line = "Deleted the agent definition {name}"
     async def run(self, args: Dict[str, Any]) -> ToolResult:
         execution = getattr(self, "execution", None)
         user_id = getattr(execution, "user_id", None)
@@ -329,6 +360,11 @@ class DeleteSubagentConfigTool(ToolBase):
 
         from core.agents.registry import subagent_registry
 
+        _row = await subagent_registry.get(user_id, name)
+        if _row is not None and getattr(_row, "is_default", False):
+            # ORG-01: deleting one of EVA's defaults is the user's decision (it stays deleted through every update)
+            return ToolResult(result={"error": f"'{name}' is one of EVA's default agents. Only the user can delete it, in the Agents "
+                                               "panel; ask them if it should go."})
         deleted = await subagent_registry.delete(user_id, name)
         if not deleted:
             return ToolResult(result={"error": f"No subagent named '{name}' found."})

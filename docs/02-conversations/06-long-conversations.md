@@ -48,9 +48,15 @@ The last point is intentional: the summary does not say "several items remain". 
 
 ---
 
+## Summarize from here: compressing on your terms
+
+You don't have to wait for EVA to compress a conversation. In the **⋯ menu** of any message you sent, **Summarize from here** condenses the conversation from that message onward into a summary row, without removing anything: the full record stays on your computer and you can still read it. It is useful when a long detour is over and you want EVA to carry forward only the conclusions. A rewind or edit placed before the summary removes it; a rewind placed after it keeps it, and **Undo** brings it back. See [Rewind, fork and summarize](08-rewind-fork-and-summarize.md).
+
+---
+
 ## Nothing to configure
 
-Conversation compression is always on and requires no setup. If you prefer a model with a larger context window to defer compression further, that is the only relevant choice — the compression system itself has no user-facing settings.
+Automatic compression is always on and requires no setup. If you prefer a model with a larger context window to defer compression further, that is the only relevant choice — the automatic compression itself has no user-facing settings.
 
 ---
 

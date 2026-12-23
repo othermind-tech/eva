@@ -1,20 +1,25 @@
 # Conversation History
 
-Every conversation you have with EVA is saved automatically and remains accessible indefinitely. Conversations do not expire, and nothing is deleted unless you choose to delete it.
+Every conversation you have with EVA is saved automatically. Conversations do not expire, and nothing is deleted unless you choose to delete it (or move it to the trash through cleanup — see [Storage and cleanup](../14-analytics/02-storage-and-cleanup.md)).
+
+Your conversations are kept as a **record** on your computer: each message, each tool call and its result, each plan and approval, in the order they happened. When you reopen a conversation, EVA rebuilds the screen from that record, so a reload reads the way the live view did — the plan, the tool cards, the questions it asked and what you answered. A few things are shown more quietly on reload: reasoning is collapsed, and approvals appear as one-line notes.
 
 ---
 
 ## Finding past conversations
 
-The conversation list organises your history by recency — today, yesterday, the past week, and older. A search bar filters by title as you type. To narrow further, a filter option lets you restrict results by last activity (past 24 hours, 3 days, 7 days, or 30 days) and sort by recency, alphabetical order, or creation date.
+The **Chat** list in the sidebar groups your conversations by recent activity — **Today**, **Yesterday**, **Last 7 days** and **Older**. A search box (**Search chats**) filters by title as you type, and the filter button next to it narrows the list further:
 
-Conversations linked to a project appear under that project rather than in the main list. To find them, navigate to the project and open its Conversations tab.
+- **Last activity** — All time, Last 24h, Last 3 days, Last 7 days, Last 30 days
+- **Sort by** — Recent first, A → Z, or Created
+
+Conversations linked to a project appear under that project rather than in the main list. Switch the sidebar to **Projects**, open the project, and choose **Conversations**.
 
 ---
 
 ## Exporting
 
-Any conversation can be exported as a file. Three formats are available:
+Any conversation can be exported from its **⋯ menu** (top bar or sidebar row) → **Export as JSON / Markdown / text**:
 
 **JSON** — the complete structured record: every message, timestamp, tool call input and result, and execution metadata. Use this for archiving, feeding into other tools programmatically, or when you want a full audit trail of what EVA did and how.
 
@@ -26,17 +31,29 @@ Any conversation can be exported as a file. Three formats are available:
 
 ## Organising
 
-**Renaming** — EVA generates a title from the content of your first message. This can be changed at any time. Giving conversations clear names makes them easier to find later, especially in long-running work where many threads exist.
+**Renaming** — EVA generates a title from the content of your first message. Click the title in the top bar, or choose **Rename** in the ⋯ menu. Clear names make conversations easier to find in long-running work.
 
-**Moving to a project** — A standalone conversation can be linked to a project at any time. Once linked, the conversation gains access to the project's context and appears under the project's Conversations tab. This is useful when a standalone exploration grows into structured ongoing work.
+**Moving to a project** — **Move to project…** in the ⋯ menu links a standalone conversation to an active project at any time. Once linked, the conversation gains access to the project's context and appears under the project's Conversations. Files EVA created in the chat move into the project's folder with it, and nothing is overwritten (a file with the same name is kept as `name (2)`).
+
+---
+
+## Going back in a conversation
+
+You can step back in a conversation without losing it. Each message you sent has a **⋯ menu** with **Rewind to before this message**, **Fork from here** and **Summarize from here**, covered in [Rewind, fork and summarize](08-rewind-fork-and-summarize.md). You can also **edit** a message you sent, or **retry** a reply: both remove the turn that followed and run it again.
 
 ---
 
 ## Deleting
 
-Conversations can be deleted individually from the conversation list or from within the conversation itself. Deletion is permanent — the conversation is removed from the database immediately and cannot be recovered.
+Delete a conversation from its **⋯ menu** or from the sidebar. A dialog says **This cannot be undone**: the conversation, its record and its working files are removed.
+
+- If the conversation used files in your library that nothing else uses, the dialog lists them so you can remove them too (unticked to start with). See [the file library](02-context-and-attachments.md#the-file-library).
+- If the conversation started other chats from suggested tasks, you can tick **Also remove the chat it started**; those go to the trash for 7 days.
+- Conversations that are still running a response are not removed.
 
 If there is any chance you will want to refer back to a conversation, export it before deleting.
+
+> **Older conversations.** Conversations from before the record existed are converted automatically the first time the new version starts. EVA checks each converted conversation against the original before relying on it. A converted conversation doesn't have the reasoning, the model name or the token counts that the old format never saved.
 
 ---
 

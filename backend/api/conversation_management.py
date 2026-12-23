@@ -1,4 +1,5 @@
 import asyncio
+import json
 import shutil
 from datetime import datetime, timezone
 
@@ -14,10 +15,14 @@ from api.schemas.responses import (
     PaginatedMessagesResponse,
     DeleteConversationResponse,
     DeleteAllConversationsResponse,
+    DeletePreviewResponse,
+    LibraryFileResponse,
 )
+from api.schemas.requests import DeleteConversationRequest
 
 from core.db.session import AsyncSessionLocal
-from core.db.models import Conversation, Message, ConversationSummary, AgentMemoryEntry
+from core.db.models import Conversation, AgentMemoryEntry
+from core.record import view as _record_view
 from core.db import repository as DBRepoModule
 from core.db.repository import AttachmentRepo, ConversationAttachmentRepo, ExecutionMetricsRepo
 from core.auth.dependencies import get_current_auth
@@ -38,6 +43,91 @@ class TruncateMessagesResponse(BaseModel):
     deleted: int
 
 
+class RewindPreviewResponse(BaseModel):
+    """What a rewind to a message would restore and what it could not (TR-09). Nothing is changed by asking."""
+    from_message_id: Optional[str] = None
+    from_seq: Optional[int] = None
+    has_changes: bool = False                       # false: nothing to restore, so the dialog offers the plain rewind only
+    files: List[Dict[str, Any]] = []                # {path, action: restore|delete|mkdir, conflict, tool}
+    conflicts: List[str] = []                       # paths somebody else changed since EVA last wrote them
+    unchanged_files: int = 0
+    not_restored: List[Dict[str, Any]] = []         # {path, reason, reason_text, tool}: protected, too large, ...
+    restore_points_missing: int = 0                 # files whose restore point was dropped by the size limits
+    entities: List[Dict[str, Any]] = []             # {line, tool, effect_id}: daemons, agents, wakeups, ... that would be undone
+    cannot_undo: List[str] = []                     # neutral lines: emails sent, git commits, ...
+    shell_commands: List[Dict[str, Any]] = []
+    scan_incomplete: bool = False
+    memory_facts: List[Dict[str, Any]] = []         # {id, scope, text}: facts learned in the turns that would be removed
+    memory_choice: str = "ask"                      # the user's standing choice: ask | delete | keep
+    memory_choice_required: bool = False            # facts exist and the choice is "ask": the dialog must ask
+    modes: List[str] = ["conversation_and_changes", "conversation_only", "changes_only"]
+    last_rewind: Dict[str, Any] = {}                # {can_undo, mode, ...} of the last rewind of this conversation
+
+
+class RewindRequest(BaseModel):
+    to_message_id: str
+    mode: str = "conversation_and_changes"
+    confirm: bool = False                           # must be true: the dialog's confirmation (nothing is touched without it)
+    skip_paths: List[str] = []                      # conflicts the user chose not to overwrite
+    memory_facts: Optional[str] = None              # "delete" | "keep" (needed when the conversation is cut and facts were learned)
+    remember_memory_choice: bool = False            # "always do this": saved as the user's setting
+
+
+class RewindResponse(BaseModel):
+    mode: str
+    from_message_id: str
+    messages_removed: int = 0
+    stopped_executions: int = 0
+    restore_id: Optional[str] = None
+    files: List[Dict[str, Any]] = []
+    entities: List[Dict[str, Any]] = []
+    not_restored: List[Dict[str, Any]] = []
+    conflicts_skipped: List[str] = []
+    memory_facts: Dict[str, Any] = {}
+    suggestions_withdrawn: int = 0                  # task cards (suggest a task) offered in the removed turns, now withdrawn
+    conversation_empty: bool = False
+    can_undo: bool = True
+
+
+class UndoRewindResponse(BaseModel):
+    undone: bool
+    mode: Optional[str] = None
+    files: List[Dict[str, Any]] = []
+    entities: List[Dict[str, Any]] = []
+    memory_facts_restored: int = 0
+    suggestions_reopened: int = 0                   # task cards the rewind had withdrawn, open again
+
+
+class ForkRequest(BaseModel):
+    from_message_id: str
+    include_turn: bool = True                       # false: fork from BEFORE the turn that holds the message
+    title: Optional[str] = None
+
+
+class ForkResponse(BaseModel):
+    conversation_id: str
+    title: Optional[str] = None
+    project_id: Optional[str] = None
+    forked_from_conversation_id: str
+    forked_from_message_id: str
+    records: int = 0
+    # A conversation with no project gets a one-time copy of its scratch folder, as it was at the fork point; what was copied,
+    # rolled back or left out is here (empty for a project conversation, which shares the project's folder).
+    files: Dict[str, Any] = {}
+
+
+class SummarizeFromRequest(BaseModel):
+    from_message_id: str
+
+
+class SummarizeFromResponse(BaseModel):
+    summary: str
+    from_message_id: str
+    records: int
+    row_id: Optional[str] = None                    # the id of the new `summary` row (it is in the message list from now on)
+    row: Optional[MessageResponse] = None           # that row, to show without a reload
+
+
 class PromoteConversationResponse(BaseModel):
     conversation_id: str
     project_id: str
@@ -45,7 +135,10 @@ class PromoteConversationResponse(BaseModel):
     # "attach" scenario fields
     already_attached: Optional[bool] = None
     workspace_moved: Optional[bool] = None
-    files_moved: Optional[int] = None
+    files_moved: Optional[int] = None                       # files put into the project's folder
+    moved: Optional[List[str]] = None                       # their names there (a folder ends with "/"), at most 200
+    renamed: Optional[List[Dict[str, str]]] = None          # {"from", "to"}: a name that was taken, nothing was overwritten
+    left: Optional[List[Dict[str, str]]] = None             # {"name", "why"}: what was not put into the project's folder
     # "files" scenario fields
     promoted: Optional[List[str]] = None
     errors: Optional[List[Dict[str, str]]] = None
@@ -165,9 +258,11 @@ async def list_messages(
         logger.warning(f"Unauthorized messages list: convo={conversation_id} user={user_id}")
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    msgs, has_more, next_cursor = await DBRepoModule.DBRepo.list_messages_paginated(
-        db, conversation_id, limit=limit, before_id=before
-    )
+    ref = _record_ref(convo)
+    if _record_exists(ref):
+        msgs, has_more, next_cursor = _record_view.list_messages(ref, limit=limit, before_id=before)
+    else:                                   # no record: nothing has been said in it yet
+        msgs, has_more, next_cursor = [], False, None
     return PaginatedMessagesResponse(messages=msgs, has_more=has_more, next_cursor=next_cursor)
 
 
@@ -178,6 +273,7 @@ async def list_messages(
 async def truncate_messages(
     conversation_id: str,
     from_message_id: str = Query(..., description="Delete this message and all that follow it"),
+    undo_changes: bool = Query(False, description="Also put back the files and other changes the removed turns made (default: leave them)"),
     auth=Depends(get_current_auth),
     db=Depends(get_db),
 ):
@@ -187,9 +283,232 @@ async def truncate_messages(
     convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
     if not convo or convo.user_id != user_id:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    count = await DBRepoModule.DBRepo.delete_messages_from(db, conversation_id, from_message_id)
+    ref = _record_ref(convo)
+    if _record_exists(ref):
+        # TR-07: a revert on the record, whole turns only (an id that is not a user message snaps to the start of its turn).
+        # TR-08: the same cut as a rewind to "conversation only" (changes stay; the model is told what is still in place), or,
+        # when the user asked for it, also putting the changes back.
+        from core.restore import rewind as _rewind  # noqa: PLC0415
+        try:
+            out = await _rewind.rewind(ref, user_id=user_id, to_message_id=from_message_id,
+                                       mode=_rewind.MODE_BOTH if undo_changes else _rewind.MODE_CONVERSATION,
+                                       memory_choice="keep")
+        except _rewind.RewindError as exc:
+            if exc.code == "message_not_found":
+                return {"deleted": 0}                  # as before: an id that is not a live message cuts nothing
+            raise _rewind_http_error(exc)
+        count = out["messages_removed"]
+    else:
+        count = 0                                      # no record: there is nothing to cut
     logger.info(f"Truncated {count} messages from convo={conversation_id} at msg={from_message_id}")
     return {"deleted": count}
+
+
+# ============================
+# Rewind preview (TR-09): what restoring to a message would do. Read only.
+# ============================
+@router.get("/conversations/{conversation_id}/rewind-preview", response_model=RewindPreviewResponse)
+async def rewind_preview(
+    conversation_id: str,
+    to: str = Query(..., description="Rewind to before the turn that holds this message"),
+    auth=Depends(get_current_auth),
+    db=Depends(get_db),
+):
+    """The lists the rewind dialog shows: the files and other changes that would be put back, the conflicts, what cannot be
+    restored and what cannot be undone. Changes nothing."""
+    user_id = auth["user_id"]
+    convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
+    if not convo or convo.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    ref = _record_ref(convo)
+    if not _record_exists(ref):
+        return RewindPreviewResponse()
+    from core.restore import service as _restore_service  # noqa: PLC0415
+    start = await asyncio.to_thread(_restore_service.turn_start_of, ref, to)
+    if start is None:
+        raise HTTPException(status_code=404, detail="Message not found")
+    data = await asyncio.to_thread(_restore_service.preview, ref, int(start["seq"]))
+    from core.restore import memory_facts as _memory_facts  # noqa: PLC0415
+    from core.restore import rewind as _rewind  # noqa: PLC0415
+    facts = await _memory_facts.facts_for(ref, int(start["seq"]), user_id=user_id)
+    setting = _memory_facts.current_setting(user_id)
+    state = await asyncio.to_thread(_rewind.rewind_state, ref)
+    return RewindPreviewResponse(
+        from_message_id=start["id"], **data,
+        memory_facts=[{"id": f["id"], "scope": f["scope"], "text": f["text"]} for f in facts],
+        memory_choice=setting, memory_choice_required=bool(facts) and setting == "ask", last_rewind=state)
+
+
+def _rewind_http_error(exc) -> HTTPException:
+    status = {"message_not_found": 404, "nothing_to_undo": 404, "too_late": 409, "busy": 409,
+              "memory_choice_required": 409}.get(getattr(exc, "code", ""), 422)
+    return HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
+
+
+async def _owned_convo_with_record(conversation_id: str, user_id: str, db):
+    convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
+    if not convo or convo.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    ref = _record_ref(convo)
+    if not _record_exists(ref):
+        raise HTTPException(status_code=409, detail="This conversation has no record to change (nothing has been said in it, or it could not be converted).")
+    return convo, ref
+
+
+async def _remember_memory_choice(db, user_id: str, choice: str) -> None:
+    """"Always do this": keep the answer as the user's standing choice (settings can change it back)."""
+    from config.settings import get_user_session  # noqa: PLC0415
+    prefs = await DBRepoModule.DBRepo.get_user_preferences(db, user_id)
+    if prefs is not None:
+        prefs.memory_fact_rewind_choice = choice
+        await db.commit()
+    session = get_user_session(user_id)
+    if isinstance(session, dict) and session.get("provider") is not None:
+        session["memory_fact_rewind_choice"] = choice
+
+
+# ============================
+# Rewind (TR-08): go back to before a turn, with the changes, without them, or only the changes
+# ============================
+@router.post("/conversations/{conversation_id}/rewind", response_model=RewindResponse)
+async def rewind_conversation(
+    conversation_id: str,
+    body: RewindRequest,
+    auth=Depends(get_current_auth),
+    db=Depends(get_db),
+):
+    """Rewind to before the turn that holds ``to_message_id``. ``mode`` is conversation_and_changes (default),
+    conversation_only or changes_only. Nothing happens unless ``confirm`` is true: the dialog's confirmation."""
+    user_id = auth["user_id"]
+    convo, ref = await _owned_convo_with_record(conversation_id, user_id, db)
+    if not body.confirm:
+        raise HTTPException(status_code=422, detail={"code": "confirmation_required",
+                                                     "message": "confirm must be true; ask the user first (see rewind-preview)"})
+    from core.restore import rewind as _rewind  # noqa: PLC0415
+    try:
+        out = await _rewind.rewind(ref, user_id=user_id, to_message_id=body.to_message_id, mode=body.mode,
+                                   skip_paths=body.skip_paths, memory_choice=body.memory_facts)
+    except _rewind.RewindError as exc:
+        raise _rewind_http_error(exc)
+    if body.remember_memory_choice and body.memory_facts in ("delete", "keep"):
+        await _remember_memory_choice(db, user_id, body.memory_facts)
+    if out.get("conversation_empty"):
+        # The first turn went: the title was made from it, so it is made again with the next first message.
+        convo.title = None
+        await db.commit()
+    logger.info("Rewound convo=%s mode=%s removed=%s", conversation_id, body.mode, out.get("messages_removed"))
+    return out
+
+
+@router.post("/conversations/{conversation_id}/rewind/undo", response_model=UndoRewindResponse)
+async def undo_rewind(conversation_id: str, auth=Depends(get_current_auth), db=Depends(get_db)):
+    """Undo the last rewind. Possible until the next message is sent in the conversation."""
+    user_id = auth["user_id"]
+    convo, ref = await _owned_convo_with_record(conversation_id, user_id, db)
+    from core.restore import rewind as _rewind  # noqa: PLC0415
+    try:
+        out = await _rewind.undo_rewind(ref, user_id=user_id)
+    except _rewind.RewindError as exc:
+        raise _rewind_http_error(exc)
+    return out
+
+
+@router.get("/conversations/{conversation_id}/rewind/state")
+async def rewind_state(conversation_id: str, auth=Depends(get_current_auth), db=Depends(get_db)):
+    """Whether the last rewind can still be undone (for the Undo button)."""
+    user_id = auth["user_id"]
+    convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
+    if not convo or convo.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    ref = _record_ref(convo)
+    if not _record_exists(ref):
+        return {"can_undo": False}
+    from core.restore import rewind as _rewind  # noqa: PLC0415
+    return await asyncio.to_thread(_rewind.rewind_state, ref)
+
+
+# ============================
+# Fork (TR-08): a new conversation that starts as a copy of this one up to a message
+# ============================
+@router.post("/conversations/{conversation_id}/fork", response_model=ForkResponse)
+async def fork_conversation(
+    conversation_id: str,
+    body: ForkRequest,
+    auth=Depends(get_current_auth),
+    db=Depends(get_db),
+):
+    """Copy the conversation up to (and including) the turn of ``from_message_id`` into a new conversation in the same project,
+    with the same system prompt and the attachment links up to that point. Settings (provider, model, ...) are the user's
+    session. Restore points are not copied: the fork never undoes what the parent did."""
+    user_id = auth["user_id"]
+    convo, ref = await _owned_convo_with_record(conversation_id, user_id, db)
+    from core.execution import execution_registry  # noqa: PLC0415
+    from core.execution.models import ExecutionStatus  # noqa: PLC0415
+    latest = execution_registry.get_latest(conversation_id)
+    if latest is not None and latest.status == ExecutionStatus.RUNNING:
+        raise HTTPException(status_code=409, detail={"code": "busy", "message": "A response is in progress; wait for it or stop it first."})
+    from core.record import fork as _fork  # noqa: PLC0415
+    try:
+        point = await asyncio.to_thread(_fork.fork_point, ref, body.from_message_id, body.include_turn)
+    except _fork.ForkError as exc:
+        raise HTTPException(status_code=404 if exc.code == "message_not_found" else 422,
+                            detail={"code": exc.code, "message": exc.message})
+    title = body.title or (f"{convo.title} (fork)" if getattr(convo, "title", None) else None)
+    new = await DBRepoModule.DBRepo.create_conversation(db, user_id=user_id, title=title, project_id=getattr(convo, "project_id", None))
+    try:
+        new.system_prompt = getattr(convo, "system_prompt", None)
+        await db.commit()
+        copied = await asyncio.to_thread(
+            _fork.copy_record, ref, user_id, new.id, getattr(convo, "project_id", None), point["cut_seq"],
+            {"conversation_id": conversation_id, "message_id": body.from_message_id, "cut_seq": point["cut_seq"]})
+        files: Dict[str, Any] = {}
+        if not getattr(convo, "project_id", None):
+            from config.settings import get_user_session  # noqa: PLC0415
+            from core.record import fork_files as _fork_files  # noqa: PLC0415
+            files = await asyncio.to_thread(
+                _fork_files.copy_scratch_folder, ref, user_id=user_id, new_conversation_id=new.id,
+                next_turn_seq=point["next_turn_seq"],
+                user_patterns=list((get_user_session(user_id) or {}).get("protected_paths") or []))
+        for ca in await ConversationAttachmentRepo.list_for_conversation(db, conversation_id):
+            if ca.message_id and ca.message_id not in copied["live_ids"]:
+                continue
+            await ConversationAttachmentRepo.create(
+                db, new.id, user_id, ca.attachment_type, attachment_id=ca.attachment_id,
+                ref_conversation_id=ca.ref_conversation_id, ref_execution_id=ca.ref_execution_id, message_id=ca.message_id,
+                rag_indexed=ca.rag_indexed, rag_job_id=ca.rag_job_id)
+    except BaseException:
+        from core.record import layout as _layout  # noqa: PLC0415
+        await asyncio.to_thread(_layout.delete_conversation, user_id, new.id)
+        from utils.workspace import delete_conversation_workspace as _del_ws  # noqa: PLC0415
+        await asyncio.to_thread(_del_ws, user_id, new.id)
+        await db.delete(new)
+        await db.commit()
+        raise
+    logger.info("Forked convo=%s into %s at msg=%s", conversation_id, new.id, body.from_message_id)
+    return ForkResponse(conversation_id=new.id, title=new.title, project_id=getattr(new, "project_id", None),
+                        forked_from_conversation_id=conversation_id, forked_from_message_id=body.from_message_id,
+                        records=copied["records"], files=files)
+
+
+# ============================
+# Summarize from here (TR-08)
+# ============================
+@router.post("/conversations/{conversation_id}/summarize-from", response_model=SummarizeFromResponse)
+async def summarize_from(conversation_id: str, body: SummarizeFromRequest, auth=Depends(get_current_auth), db=Depends(get_db)):
+    """Replace what the model reads of the conversation from this message on by one summary (the messages stay visible)."""
+    user_id = auth["user_id"]
+    convo, ref = await _owned_convo_with_record(conversation_id, user_id, db)
+    from config.settings import get_user_session  # noqa: PLC0415
+    from core.record import summarize_from as _sf  # noqa: PLC0415
+    try:
+        out = await _sf.summarize_from(ref, user_id=user_id, from_message_id=body.from_message_id, session=get_user_session(user_id))
+    except _sf.SummarizeError as exc:
+        raise HTTPException(status_code=404 if exc.code == "message_not_found" else 422,
+                            detail={"code": exc.code, "message": exc.message})
+    except Exception as exc:
+        logger.warning("Summarize from here failed", exc_info=True)
+        raise HTTPException(status_code=502, detail={"code": "summary_failed", "message": f"The summary could not be written: {exc}"})
+    return out
 
 
 # ============================
@@ -210,7 +529,8 @@ async def get_message(
         logger.warning(f"Unauthorized get_message: convo={conversation_id} user={user_id}")
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    msg = await DBRepoModule.DBRepo.get_message(db, message_id)
+    ref = _record_ref(convo)
+    msg = _record_view.get_message(ref, message_id) if _record_exists(ref) else None
     if not msg:
         logger.warning(f"Message not found: {message_id}")
         raise HTTPException(status_code=404, detail="Message not found")
@@ -267,17 +587,11 @@ async def export_conversation(
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     # Fetch ALL messages — full export, no pagination cap.
-    messages = await DBRepoModule.DBRepo.list_messages_for_conversation(db, conversation_id)
-
-    # Stable ordering: sequence (preferred) → created_at (fallback for old rows)
-    messages = sorted(
-        messages,
-        key=lambda m: (
-            m.sequence is None,   # None → True → sorts last
-            m.sequence if m.sequence is not None else 0,
-            m.created_at,
-        ),
-    )
+    ref = _record_ref(convo)
+    if _record_exists(ref):
+        messages = _record_view.all_messages(ref, with_notices=True)   # oldest first, live messages only (plans, approvals and errors too)
+    else:                                                      # no record: an empty conversation
+        messages = []
 
     # Optionally strip tool-call / tool-result turns
     if not include_tool_calls:
@@ -400,30 +714,108 @@ async def export_conversation(
 # ============================
 # Delete all Conversations for a User
 # ============================
+def _delete_preview(conversation_id: Optional[str], files, user_id: str) -> DeletePreviewResponse:
+    from core.files.attachment_cleanup import current_choice  # noqa: PLC0415
+    removable = [f for f in files if not f.shared]
+    return DeletePreviewResponse(
+        conversation_id=conversation_id,
+        files=[LibraryFileResponse(**f.as_dict()) for f in files],
+        removable_count=len(removable),
+        removable_bytes=sum(f.size_bytes or 0 for f in removable),
+        shared_count=len(files) - len(removable),
+        attachment_delete_choice=current_choice(user_id),
+    )
+
+
+@router.get("/conversations/all/delete-preview", response_model=DeletePreviewResponse)
+async def delete_all_preview(auth=Depends(get_current_auth), db=Depends(get_db)):
+    """
+    DB-05: for the "delete all conversations" dialog: every library file that any of the user's conversations links to.
+    Deleting everything leaves none of them used, so all are removable. Declared before the per-conversation route so that
+    "all" is not read as a conversation id.
+    """
+    from core.files.attachment_cleanup import library_files_of  # noqa: PLC0415
+    user_id = auth["user_id"]
+    return _delete_preview(None, await library_files_of(db, user_id, None), user_id)
+
+
+@router.get("/conversations/{conversation_id}/delete-preview", response_model=DeletePreviewResponse)
+async def delete_conversation_preview(conversation_id: str, auth=Depends(get_current_auth), db=Depends(get_db)):
+    """
+    DB-05: for the delete dialog: the library files this conversation links to, and which of them only it uses (removable)
+    or another conversation also uses (shared: kept whatever is chosen). Also returns the user's standing choice.
+    """
+    from core.files.attachment_cleanup import library_files_of  # noqa: PLC0415
+    user_id = auth["user_id"]
+    convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
+    if not convo or convo.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    out = _delete_preview(conversation_id, await library_files_of(db, user_id, [conversation_id]), user_id)
+    out.children = await _children_plan(user_id, conversation_id)
+    return out
+
+
+async def _children_plan(user_id: str, conversation_id: str):
+    """P-29: the plan for removing every chat started from this one (with everything below each), or None when it has none."""
+    from core import children as _children  # noqa: PLC0415
+    try:
+        nodes = await _children.family(user_id, conversation_id)
+        if not nodes:
+            return None
+        return await _children.build_plan(user_id, conversation_id, [n.id for n in nodes.values() if n.depth == 1],
+                                          "deleted together with the chat they were started from", nodes=nodes)
+    except Exception as _e:  # noqa: BLE001 -- the dialog still works without the children section
+        logger.warning(f"Could not work out the children of conversation={conversation_id}: {_e}")
+        return None
+
+
 @router.delete("/conversations", response_model=DeleteAllConversationsResponse)
 async def delete_all_conversations(
+    body: Optional[DeleteConversationRequest] = None,
     auth=Depends(get_current_auth),
     db=Depends(get_db),
     response_model=DeleteAllConversationsResponse,
 ):
+    from core.files.attachment_cleanup import library_files_of, files_to_remove, delete_library_files  # noqa: PLC0415
     user_id = auth["user_id"]
     logger.info(f"Deleting all conversations for user={user_id}")
 
+    # DB-05: the library files the conversations use, worked out before their links go
+    candidates = await library_files_of(db, user_id, None)
+
     deleted_count = await DBRepoModule.DBRepo.delete_all_conversations_for_user(db, user_id)
     logger.info(f"Deleted {deleted_count} conversations for user={user_id}")
+
+    # TR-07: their records go with them
+    try:
+        from core.record.backend import get_backend as _record_backend  # noqa: PLC0415
+        await asyncio.to_thread(_record_backend().delete_all_conversations, user_id)
+    except Exception as _e:
+        logger.warning(f"Failed to delete conversation records for user={user_id}: {_e}")
 
     # Remove all conversation scratch dirs in one shot (B-075)
     conv_root = get_user_root(user_id) / "conversations"
     if conv_root.exists():
         try:
-            shutil.rmtree(conv_root, ignore_errors=True)
+            await asyncio.to_thread(shutil.rmtree, conv_root, True)       # Q-10: off the event loop
             logger.info(f"Deleted all conversation workspace dirs for user={user_id}")
         except Exception as _e:
             logger.warning(
                 f"Failed to delete conversation workspace dirs for user={user_id}: {_e}"
             )
+    # P-27: the chats' scratch in every project folder goes with them
+    try:
+        from core import scratch as _scratch  # noqa: PLC0415
+        await asyncio.to_thread(_scratch.remove_all_chats, await _scratch.project_folders_of(user_id))
+    except Exception as _e:  # noqa: BLE001
+        logger.warning(f"Failed to delete the chats' scratch for user={user_id}: {_e}")
 
-    return {"deleted_conversations": deleted_count}
+    # DB-05: the library files the user chose (or the standing choice) go with them
+    deleted_files = await delete_library_files(
+        db, user_id, files_to_remove(user_id, candidates, body.delete_attachment_ids if body else None))
+
+    return {"deleted_conversations": deleted_count, "deleted_files": deleted_files,
+            "kept_files": len(candidates) - deleted_files}
 
 # ============================
 # Delete a Specific Conversation
@@ -431,10 +823,12 @@ async def delete_all_conversations(
 @router.delete("/conversations/{conversation_id}", response_model=DeleteConversationResponse)
 async def delete_conversation(
     conversation_id: str,
+    body: Optional[DeleteConversationRequest] = None,
     auth=Depends(get_current_auth),
     db=Depends(get_db),
     response_model=DeleteConversationResponse,
 ):
+    from core.files.attachment_cleanup import library_files_of, files_to_remove, delete_library_files  # noqa: PLC0415
     user_id = auth["user_id"]
     logger.info(f"Deleting conversation={conversation_id} for user={user_id}")
 
@@ -443,23 +837,60 @@ async def delete_conversation(
         logger.warning(f"Conversation not found or unauthorized delete attempt: {conversation_id} user={user_id}")
         raise HTTPException(status_code=404, detail="Conversation not found")
 
+    # P-29: its children first, when the user asked (their links to it go with it, so they are found before it goes). Worked out again
+    # from scratch, as the card's answer is: the preview may be minutes old.
+    children_results = None
+    if body is not None and body.remove_children:
+        from core import children as _children  # noqa: PLC0415
+        plan = await _children_plan(user_id, conversation_id)
+        if plan is not None:
+            child_file_ids = {f["attachment_id"] for f in plan.get("library_files") or []}
+            try:
+                children_results = await _children.apply(
+                    user_id, conversation_id, plan, remove_set_up=body.remove_set_up or [], keep_chats=body.keep_chats or [],
+                    delete_attachment_ids=[a for a in (body.delete_attachment_ids or []) if a in child_file_ids])
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"remove_children: {exc}")
+
+    # DB-05: the library files this conversation uses, worked out before its links go
+    candidates = await library_files_of(db, user_id, [conversation_id])
+    from core import scratch as _scratch  # noqa: PLC0415
+    _scratch_folder = await _scratch.project_folder_of(user_id, getattr(convo, "project_id", None))       # P-27, read before the row goes
+
     await DBRepoModule.DBRepo.delete_conversation_and_children(db, conversation_id)
     logger.info(f"Deleted conversation={conversation_id} user={user_id}")
 
-    # Remove the conversation's scratch workspace dir (B-075)
-    conv_dir = get_conversation_dir(user_id, conversation_id)
-    if conv_dir.exists():
-        try:
-            shutil.rmtree(conv_dir, ignore_errors=True)
-            logger.info(
-                f"Deleted conversation workspace dir: conv={conversation_id} user={user_id}"
-            )
-        except Exception as _e:
-            logger.warning(
-                f"Failed to delete workspace dir for conversation={conversation_id}: {_e}"
-            )
+    # TR-07: its record goes with it
+    try:
+        from core.record.backend import get_backend as _record_backend  # noqa: PLC0415
+        await asyncio.to_thread(_record_backend().delete_conversation, user_id, conversation_id)
+    except Exception as _e:
+        logger.warning(f"Failed to delete the record of conversation={conversation_id}: {_e}")
 
-    return {"deleted_conversation_id": conversation_id}
+    # Remove the conversation's working folders (B-075): the standard one and every one under a project. Removing only the folder
+    # the chat pointed at left the redirect stub, and any folder an earlier move had left behind.
+    try:
+        from utils.workspace import delete_conversation_workspace  # noqa: PLC0415
+        freed = await asyncio.to_thread(delete_conversation_workspace, user_id, conversation_id)        # Q-10: off the event loop
+        logger.info(f"Deleted conversation workspace: conv={conversation_id} user={user_id} bytes={freed}")
+        # P-27: its scratch goes too (a project chat's is in the project's folder; a chat's own folder went whole above)
+        await asyncio.to_thread(_scratch.remove_chat, user_id, conversation_id, _scratch_folder)
+    except Exception as _e:
+        logger.warning(f"Failed to delete the workspace of conversation={conversation_id}: {_e}")
+
+    # DB-05: the library files only this conversation used go too when the user chose so (or the standing choice says so)
+    # (a child's file already deleted above is no longer a candidate; the list is the same one)
+    deleted_files = await delete_library_files(
+        db, user_id, files_to_remove(user_id, candidates, body.delete_attachment_ids if body else None))
+
+    return {"deleted_conversation_id": conversation_id, "deleted_files": deleted_files,
+            "kept_files": len(candidates) - deleted_files, "children": children_results}
+
+
+def _copy_into_project(src, dst) -> None:
+    """One promoted file (Q-10: run in a worker thread)."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
 
 
 # ============================================================
@@ -552,6 +983,18 @@ async def promote_conversation_files(
                 "files_moved": 0,
             }
 
+        # The files go into the project's folder, where a chat started there writes. If that folder cannot be written to (a drive
+        # that is not there), nothing is changed: the chat is not moved and its files stay.
+        from core.storage import chat_move  # noqa: PLC0415
+        if await asyncio.to_thread(chat_move.has_files_to_move, user_id, conversation_id):
+            try:
+                await asyncio.to_thread(chat_move.ensure_reachable, user_id, body.project_id, project.workspace_path)
+            except chat_move.FolderNotReachable:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The project's folder cannot be reached, so the chat was not moved. Its files are where they were.",
+                )
+
         # Set project_id on the DB row
         try:
             async with AsyncSessionLocal() as write_db:
@@ -568,6 +1011,15 @@ async def promote_conversation_files(
                 detail=f"Failed to update conversation project link: {_db_exc}",
             )
 
+        # P-27: the chat's scratch moves first, to the new project's scratch (the move below keeps a chat's .eva folder with the chat)
+        try:
+            from core import scratch as _scratch  # noqa: PLC0415
+            _old_folder = await _scratch.project_folder_of(user_id, getattr(convo, "project_id", None))
+            _new_folder = _scratch.project_folder(user_id, body.project_id, project.workspace_path)
+            await asyncio.to_thread(_scratch.move_chat, user_id, conversation_id, _old_folder, _new_folder)
+        except Exception as _sc_exc:  # noqa: BLE001 -- scratch is throwaway; the move goes on
+            logger.warning("Promote Scenario 1: the chat's scratch could not be moved conv=%s err=%s", conversation_id, _sc_exc)
+
         # Move the workspace directory (blocking I/O — run in thread pool)
         try:
             move_result = await asyncio.to_thread(
@@ -575,6 +1027,7 @@ async def promote_conversation_files(
                 user_id,
                 conversation_id,
                 body.project_id,
+                project.workspace_path,
             )
         except Exception as _fs_exc:
             logger.error(
@@ -584,6 +1037,26 @@ async def promote_conversation_files(
             raise HTTPException(
                 status_code=500,
                 detail=f"Failed to move conversation workspace: {_fs_exc}",
+            )
+
+        # TR-09: the files moved, so the restore points that name them are pointed at where each one is now
+        try:
+            from core.record.backend import StreamRef as _Ref  # noqa: PLC0415
+            from core.restore.hook import store_for as _store_for  # noqa: PLC0415
+            _store = await asyncio.to_thread(_store_for, _Ref.conversation(user_id, conversation_id))
+            if _store is not None and _store.exists():
+                await asyncio.to_thread(_store.repoint, move_result["repoint"])
+        except Exception as _rb_exc:
+            logger.warning("Promote Scenario 1: could not re-point the restore points conv=%s err=%s", conversation_id, _rb_exc)
+
+        # TR-07: the record moves into the project's folder with the conversation
+        try:
+            from core.record.backend import get_backend as _record_backend  # noqa: PLC0415
+            await asyncio.to_thread(_record_backend().move_conversation, user_id, conversation_id, body.project_id)
+        except Exception as _rec_exc:
+            logger.warning(
+                "Promote Scenario 1: could not move the conversation record conv=%s project=%s err=%s",
+                conversation_id, body.project_id, _rec_exc,
             )
 
         logger.info(
@@ -597,6 +1070,9 @@ async def promote_conversation_files(
             "already_attached": False,
             "workspace_moved": True,
             "files_moved": move_result["files_moved"],
+            "moved": move_result["moved_names"],
+            "renamed": move_result["renamed"],
+            "left": move_result["left"],
         }
 
     # ── Scenario 2: Copy specific files to project workspace ─────────────────
@@ -606,6 +1082,12 @@ async def promote_conversation_files(
 
     promoted: List[str] = []
     errors: List[Dict[str, str]] = []
+
+    # TR-09: files copied into the project are something the conversation did; take restore points so a rewind removes them
+    from core.restore import direct as _restore_direct  # noqa: PLC0415
+    _restore_token = await _restore_direct.begin_write(
+        user_id, conversation_id, None,          # None: the target project is not this conversation's (its record must not move)
+        [str(dst_dir / rel) for rel in body.files if isinstance(rel, str)], tool="promote_files")
 
     for rel_path in body.files:
         # Guard against path traversal
@@ -622,12 +1104,12 @@ async def promote_conversation_files(
             continue
         dst = dst_dir / rel_path
         try:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(target, dst)
+            await asyncio.to_thread(_copy_into_project, target, dst)      # Q-10: a big file must not stall the server
             promoted.append(rel_path)
         except Exception as exc:
             errors.append({"file": rel_path, "error": str(exc)})
 
+    await _restore_direct.finish_write(_restore_token)
     logger.info(
         "Promoted %d file(s) from conv=%s to project=%s (errors=%d) user=%s",
         len(promoted), conversation_id, body.project_id, len(errors), user_id,
@@ -692,23 +1174,56 @@ def _ca_to_response(ca) -> ConversationAttachmentResponse:
     )
 
 
+def _record_ref(convo):
+    from core.record.backend import StreamRef  # noqa: PLC0415
+    return StreamRef.conversation(convo.user_id, convo.id, getattr(convo, "project_id", None))
+
+
+def _record_exists(ref) -> bool:
+    from core.record.backend import get_backend  # noqa: PLC0415
+    return get_backend().exists(ref)
+
+
+def _reference_events(ref):
+    """(events, model) of a conversation, in the shape the conversation-reference summary reads."""
+    events: list = []
+    model = "unknown"
+    for rec in _record_view.live_records(ref, resolve=True):
+        canon = rec.get("canon") or {}
+        kind = rec.get("kind")
+        if kind == "user" and rec.get("subtype") != "attachment_context":
+            events.append({"type": "user_message", "content": canon.get("content") or ""})
+        elif kind == "model_call" and _record_view.is_main_call(rec):
+            if model == "unknown" and rec.get("model"):
+                model = rec["model"]
+            if canon.get("tool_calls"):
+                events.append({"type": "tool_call", "calls": [
+                    {"tool_name": c.get("name"), "args": c.get("arguments") or {}} for c in canon["tool_calls"]]})
+            elif canon.get("content"):
+                events.append({"type": "assistant_message", "content": canon["content"]})
+        elif kind == "tool_result":
+            events.append({"type": "tool_result", "results": [
+                {"tool_name": canon.get("tool_name"), "result": json.dumps(canon.get("result"), ensure_ascii=False)}]})
+    return events, model
+
+
 async def _inject_context_message(db, conversation_id: str, content: str) -> str:
     """Insert an attachment context message and return its message_id.
 
-    Uses role="user" (not "system") so that MemoryEngine.build_context()
+    Uses role="user" (not "system") so that the history builder (core/record/history.py)
     includes it in the LLM message list.  role="system" messages are
     silently stripped by both _append_message_with_tools (no handler) and
     the worker.py post-build filter.  mtype="attachment_context" distinguishes
     these injected blocks from real user messages in any DB queries.
     """
-    msg = await DBRepoModule.DBRepo.add_message(
-        db,
-        conversation_id=conversation_id,
-        role="user",
-        content=content,
-        mtype="attachment_context",
-    )
-    return msg.id
+    # TR-07: the record is the transcript; the id of the record is the id of the message.
+    convo = await DBRepoModule.DBRepo.get_conversation(db, conversation_id)
+    if convo is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    from core.record.recorder import RecordWriter  # noqa: PLC0415
+    return await RecordWriter.for_conversation(
+        convo.user_id, conversation_id, project_id=getattr(convo, "project_id", None)
+    ).user_message(content, subtype="attachment_context")
 
 
 @router.post("/conversations/{conversation_id}/attachments",
@@ -803,7 +1318,7 @@ async def link_attachment_to_conversation(
         if att.attachment_type == "image":
             # Images are always inline. This message is placeholder text; the real base64 is
             # read from Attachment.blob_path and forwarded at inference time via
-            # ConversationAttachment.message_id (M-07: MemoryEngine._image_attachments_for_vision()
+            # ConversationAttachment.message_id (M-07: history.image_attachments_for_vision()
             # in core/memory/engine.py), but ONLY for a confirmed vision-capable model -- for any
             # other model this placeholder is genuinely all the agent sees, by design.
             context_text = (
@@ -915,45 +1430,21 @@ async def link_attachment_to_conversation(
             raise HTTPException(status_code=404, detail="Referenced conversation not found.")
 
         title = ref_convo.title or "Untitled"
-        conv_dir = get_conversation_dir(user_id, body.conversation_ref_id)
-        jsonl_path = conv_dir / "conversation.jsonl"
-        summary_path = conv_dir / "summary.md"
+        from core.record.backend import get_backend as _backend_for_ref  # noqa: PLC0415
+        ref_ref = _record_ref(ref_convo)
+        date_str = ref_convo.created_at.strftime("%Y-%m-%d") if ref_convo.created_at else "unknown"
 
-        # ── Determine if summary.md needs (re)generation ─────────────────────
-        # Cache by mtime: regenerate only if conversation.jsonl is newer than summary.md
-        need_summary = True
-        if summary_path.exists() and jsonl_path.exists():
-            if summary_path.stat().st_mtime >= jsonl_path.stat().st_mtime:
-                need_summary = False
-
-        if need_summary:
-            if jsonl_path.exists():
-                # Read all events from the real-time JSONL journal
-                events: list[dict] = []
-                with open(jsonl_path, encoding="utf-8") as _f:
-                    for _line in _f:
-                        _line = _line.strip()
-                        if _line:
-                            try:
-                                events.append(_json.loads(_line))
-                            except Exception:
-                                pass
-
-                # Genuine events: user messages, assistant messages, tool calls, tool results
-                genuine_events = [
-                    e for e in events
-                    if e.get("type") in ("user_message", "assistant_message", "tool_call", "tool_result")
-                ]
-
-                date_str = (
-                    ref_convo.created_at.strftime("%Y-%m-%d")
-                    if ref_convo.created_at else "unknown"
-                )
-                model_used = next(
-                    (e.get("model", "unknown") for e in events if e.get("type") == "execution_start"),
-                    "unknown",
-                )
-
+        if _record_exists(ref_ref):
+            # The summary is built from the referenced conversation's RECORD and cached beside it, keyed by the
+            # newest sequence number (a new message makes a new summary; the same record is never summarised twice).
+            last_seq = _record_view.last_seq(ref_ref)
+            stamp = f"<!-- seq:{last_seq} -->\n"
+            cached = _backend_for_ref().read_aux(ref_ref, "reference-summary.md")
+            if cached and cached.startswith(stamp):
+                summary_content = cached[len(stamp):]
+            else:
+                events, model_used = _reference_events(ref_ref)
+                genuine_events = events
                 if len(genuine_events) <= 15:
                     # ── Pure-code summary (fast, free) ────────────────────────
                     md_lines = [
@@ -975,17 +1466,20 @@ async def link_attachment_to_conversation(
                                 md_lines.append("")
                         elif etype == "tool_call":
                             for call in e.get("calls", []):
-                                args_str = _json.dumps(call.get("args", {}), ensure_ascii=False)[:300]
+                                args_str = json.dumps(call.get("args", {}), ensure_ascii=False)[:300]
                                 md_lines.append(f"**Tool call:** `{call.get('tool_name')}({args_str})`")
                         elif etype == "tool_result":
                             for res in e.get("results", []):
                                 result_str = str(res.get("result", ""))[:400]
                                 md_lines.append(f"**Tool result** `{res.get('tool_name')}`: {result_str}")
                                 md_lines.append("")
-                    summary_text = "\n".join(md_lines)
-
+                    summary_content = "\n".join(md_lines)
                 else:
                     # ── LLM summary (> 15 genuine events) ────────────────────
+                    import json as _json
+                    from prompts.memory import CONVERSATION_EXPORT_PROMPT
+                    from core.providers.fallback_call import resolve_and_call_once
+                    from core.tools.user_registry import UserToolRegistry
                     transcript_lines: list[str] = []
                     for e in events:
                         etype = e.get("type")
@@ -1004,26 +1498,13 @@ async def link_attachment_to_conversation(
                                 transcript_lines.append(
                                     f'TOOL_RESULT ({res.get("tool_name")}): {str(res.get("result", ""))[:500]}'
                                 )
-
                     export_prompt = CONVERSATION_EXPORT_PROMPT.format(
-                        title=title,
-                        date=date_str,
-                        message_count=len(genuine_events),
-                        model=model_used,
+                        title=title, date=date_str, message_count=len(genuine_events), model=model_used,
                     )
-                    # Resolve-Attempt-Record tier (V6.8): the user is
-                    # waiting on this synchronous request and sees any
-                    # failure immediately, so a manual retry (re-issuing
-                    # this same POST) is the natural recovery path -- and
-                    # it benefits from whatever this attempt just recorded
-                    # into the shared cooldown store. Also fixes a real
-                    # pre-existing bug: this call had no try/except at all,
-                    # so a failure fell through to a raw, unstructured 500
-                    # instead of EVA's normal {"code": ..., "detail": ...}
-                    # error envelope (nothing here was persisted yet at
-                    # that point, so retrying is always safe).
+                    # Resolve-Attempt-Record tier (V6.8): the user is waiting on this synchronous request and sees any
+                    # failure at once, so a manual retry is the natural recovery path.
                     try:
-                        summary_text = await resolve_and_call_once(
+                        summary_content = await resolve_and_call_once(
                             session=session,
                             system_prompt=export_prompt,
                             messages=[{"role": "user", "content": "\n".join(transcript_lines)}],
@@ -1041,43 +1522,9 @@ async def link_attachment_to_conversation(
                             status_code=502,
                             detail=f"Failed to summarize referenced conversation: {exc}",
                         ) from exc
-
-            else:
-                # ── Fallback: JSONL not yet available (pre-journal conversation) ─
-                # Use filtered DB transcript — same as the previous implementation.
-                all_msgs = await DBRepoModule.DBRepo.list_messages_for_conversation(
-                    db, body.conversation_ref_id
-                )
-                genuine_db = sorted(
-                    [
-                        m for m in all_msgs
-                        if m.role in ("user", "assistant")
-                        and m.content
-                        and getattr(m, "type", None) != "attachment_context"
-                    ],
-                    key=lambda m: (m.sequence is None, m.sequence or 0, m.created_at),
-                )
-                fb_lines = [f"# {title}", "", "## Transcript (DB fallback — journal not available)", ""]
-                for m in genuine_db[:20]:
-                    label = "User" if m.role == "user" else "Assistant"
-                    fb_lines.append(f"**{label}:** {(m.content or '').strip()[:600]}")
-                    fb_lines.append("")
-                summary_text = "\n".join(fb_lines)
-
-            # Append workspace-relative read_file reference (Electron-safe: no absolute paths)
-            rel_jsonl = f"conversations/{body.conversation_ref_id}/conversation.jsonl"
-            summary_text += (
-                f"\n\n---\n"
-                f"*Full transcript: `{rel_jsonl}` — use the read_file tool for exact details.*"
-            )
-            summary_path.write_text(summary_text, encoding="utf-8")
-
-        # Read summary.md for inline injection
-        summary_content = (
-            summary_path.read_text(encoding="utf-8")
-            if summary_path.exists()
-            else "(Summary unavailable)"
-        )
+                _backend_for_ref().write_aux(ref_ref, "reference-summary.md", stamp + summary_content)
+        else:
+            summary_content = f"# {title}\n\n(This conversation has no messages.)"
 
         context_text = (
             f"[CONVERSATION REFERENCE]\n"

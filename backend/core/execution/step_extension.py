@@ -17,12 +17,16 @@
 # Cross-process signalling
 # -------------------------
 #   gate_step_extension()    -> blpop("step_extension_decision:{token}", timeout=N)
-#   resolve_step_extension() -> rpush("step_extension_decision:{token}", "1"|"0")
+#   resolve_step_extension() -> rpush("step_extension_decision:{token}", "1"|"0"|"2")
+#
+# The decision is "0" stop, "1" allow more, "2" allow more and keep going for the rest of this task (2026-12-15): the gate sets
+# ``execution.step_limit_keep_going`` and the engine then passes the step limit without asking again (up to STEP_LIMIT_HARD_CEILING).
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -59,6 +63,9 @@ async def _push_step_limit_reached_event(
     max_steps: int,
     extensions_used: int,
     extensions_max: int,
+    at_ceiling: bool = False,
+    tool_calls_total: int = 0,
+    tool_call_ceiling: int = 0,
 ) -> None:
     """Write a step_limit_reached chunk to the shadow buffer (SSE)."""
     from core.broker import local_broker as _broker
@@ -71,6 +78,9 @@ async def _push_step_limit_reached_event(
         "max_steps": max_steps,
         "extensions_used": extensions_used,
         "extensions_max": extensions_max,
+        "ceiling": at_ceiling,
+        "tool_calls_total": tool_calls_total,
+        "tool_call_ceiling": tool_call_ceiling,
     })
     logger.debug(
         "[StepExtension] step_limit_reached event pushed to SSE stream",
@@ -102,6 +112,9 @@ async def gate_step_extension(
     extensions_used: int,
     extensions_max: int,
     timeout_seconds: int = _STEP_EXTENSION_TIMEOUT,
+    at_ceiling: bool = False,
+    tool_calls_total: int = 0,
+    tool_call_ceiling: int = 0,
 ) -> bool:
     """
     Pause execution until the user decides to continue or stop at the
@@ -153,26 +166,44 @@ async def gate_step_extension(
 
     # Push SSE event so client can show the continue/stop UI.
     await _push_step_limit_reached_event(
-        execution_id, token, steps_used, max_steps, extensions_used, extensions_max
+        execution_id, token, steps_used, max_steps, extensions_used, extensions_max,
+        at_ceiling, tool_calls_total, tool_call_ceiling,
+    )
+    from core.record.context import record_event  # noqa: PLC0415  (TR-07, shadow mode)
+    await record_event(execution, "gate", {
+        "gate": "step_extension", "event": "requested", "steps_used": steps_used, "max_steps": max_steps,
+        "extensions_used": extensions_used, "extensions_max": extensions_max,
+        **({"ceiling": True, "tool_calls_total": tool_calls_total, "tool_call_ceiling": tool_call_ceiling} if at_ceiling else {}),
+    })
+    # The app-wide feed too (/events/stream): a user on another screen has no stream of this chat open.
+    from core.execution.gate_wait import wait_for_decision  # noqa: PLC0415
+    from core.tools.approval import _publish_gate_event  # noqa: PLC0415
+    await _publish_gate_event(
+        execution, "execution.awaiting_step_extension", summary="The step limit was reached: continue or stop?",
+        step_extension_token=token, steps_used=steps_used, max_steps=max_steps, extensions_used=extensions_used,
+        extensions_max=extensions_max, expires_at=int(time.time() + timeout_seconds),
+        ceiling=at_ceiling, tool_calls_total=tool_calls_total, tool_call_ceiling=tool_call_ceiling,
     )
 
+    cancelled = False
     timed_out = False
     continue_ = False
+    keep_going = False
 
     heartbeat_task = asyncio.create_task(
         _step_extension_heartbeat(execution_id, pending_key, extended_ttl)
     )
 
     try:
-        result = await client.blpop(
-            _step_extension_decision_key(token),
-            timeout=timeout_seconds,
-        )
-        if result is None:
+        result, cancelled = await wait_for_decision(execution, client, _step_extension_decision_key(token), timeout_seconds)
+        if cancelled:
+            pass
+        elif result is None:
             timed_out = True
         else:
             decision_bytes = result[1] if isinstance(result, (list, tuple)) else result
-            continue_ = (decision_bytes == b"1" or decision_bytes == "1")
+            continue_ = decision_bytes in (b"1", "1", b"2", "2")
+            keep_going = decision_bytes in (b"2", "2")
     except Exception as exc:
         logger.error(
             "[StepExtension] error during blpop wait — auto-stopping",
@@ -198,10 +229,41 @@ async def gate_step_extension(
 
     if timed_out:
         continue_ = False
+        keep_going = False
         logger.warning(
             "[StepExtension] decision timed out — auto-stopping (clean completion)",
             extra={"execution_id": execution_id, "timeout_seconds": timeout_seconds},
         )
+
+    await record_event(execution, "gate", {                       # TR-07 (shadow mode)
+        "gate": "step_extension", "event": "resolved", "continue": continue_, "timed_out": timed_out, "cancelled": cancelled,
+        **({"keep_going": True} if keep_going else {}),
+    })
+    outcome = "cancelled" if cancelled else "timed_out" if timed_out else ("continued" if continue_ else "stopped")
+    await _publish_gate_event(
+        execution, "execution.step_extension_resolved",
+        summary={"continued": "More steps were allowed.", "stopped": "The run was ended at the step limit.",
+                 "timed_out": "The step limit question was not answered in time.",
+                 "cancelled": "The run was stopped while it asked about the step limit."}[outcome],
+        step_extension_token=token, decision=outcome, keep_going=keep_going,
+    )
+
+    if cancelled:
+        # A stopped run is cancelled, not "completed at the limit". Back to RUNNING, from where whatever runs next may move.
+        execution.status = ExecutionStatus.RUNNING
+        execution.cancel_token.cancelled = True
+        return False
+
+    if continue_ and keep_going:
+        # "Keep going for this task": the engine reads this flag and passes the step limit without asking again. It lives on the
+        # run (its execution object), so it ends with the task and is never stored.
+        try:
+            execution.step_limit_keep_going = True
+            if at_ceiling:
+                # Said yes at the safety ceiling: that buys one more ceiling's worth of tool calls (the engine reads this count).
+                execution.step_limit_ceiling_renewals = int(getattr(execution, "step_limit_ceiling_renewals", 0) or 0) + 1
+        except Exception:
+            logger.warning("[StepExtension] could not mark the run as keep-going", extra={"execution_id": execution_id})
 
     if continue_:
         # Put the broker's status back to RUNNING, as the approval gate does after an
@@ -222,7 +284,7 @@ async def gate_step_extension(
     return continue_
 
 
-async def resolve_step_extension(token: str, continue_: bool) -> bool:
+async def resolve_step_extension(token: str, continue_: bool, keep_going: bool = False) -> bool:
     """
     Signal the waiting gate_step_extension() coroutine via the broker.
 
@@ -237,13 +299,13 @@ async def resolve_step_extension(token: str, continue_: bool) -> bool:
         )
         return False
 
-    decision = "1" if continue_ else "0"
+    decision = ("2" if keep_going else "1") if continue_ else "0"          # keep_going only means something with continue
     await client.rpush(_step_extension_decision_key(token), decision)
     await client.expire(_step_extension_decision_key(token), 120)
     await client.delete(_step_extension_pending_key(token))
 
     logger.info(
         "[StepExtension] decision resolved",
-        extra={"token": token, "continue": continue_},
+        extra={"token": token, "continue": continue_, "keep_going": bool(continue_ and keep_going)},
     )
     return True

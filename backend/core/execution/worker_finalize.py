@@ -87,21 +87,21 @@ async def _finalize_execution(
     )
     if _is_terminal_non_success and first_tool_step_msg_id:
         try:
-            async with AsyncSessionLocal() as _rb_db:
-                _n_deleted = await DBRepo.delete_messages_from(
-                    _rb_db,
-                    conversation_id,
-                    first_tool_step_msg_id[0],
-                )
-                logger.info(
-                    "Rolled back cancelled execution tool messages",
-                    extra={
-                        "execution_id": execution_id,
-                        "conversation_id": conversation_id,
-                        "messages_deleted": _n_deleted,
-                        "first_msg_id": first_tool_step_msg_id[0],
-                    },
-                )
+            # TR-07: the rollback is a revert on the record from the model call that started the tools to the end
+            # (the user's message stays, as before). The model never sees any of it again. What it did that is still done,
+            # the checklist, the plan and the refused calls are written again: core/record/stopped.py.
+            from core.record.stopped import cut_stopped_run  # noqa: PLC0415
+            _n_deleted = await cut_stopped_run(
+                user_id, conversation_id, resolved_project_id, execution_id, first_tool_step_msg_id[0])
+            logger.info(
+                "Rolled back cancelled execution tool messages",
+                extra={
+                    "execution_id": execution_id,
+                    "conversation_id": conversation_id,
+                    "messages_deleted": _n_deleted,
+                    "first_msg_id": first_tool_step_msg_id[0],
+                },
+            )
         except Exception as _rb_exc:
             logger.warning(
                 "Failed to roll back cancelled execution messages",
@@ -198,6 +198,13 @@ async def _finalize_execution(
             ),
             name=f"hook-stop-{execution_id}",
         )
+
+    # P-30: messages that reached this chat while its run was ending, and the report of a child whose job this run was. Last, so the
+    # run's status and record are final. Never raises.
+    if execution_mode in ("conversational", "plan_execute"):
+        from core import chat_messages as _chat_messages  # noqa: PLC0415
+        _final_text = await asyncio.to_thread(_chat_messages.final_text_of, user_id, conversation_id, resolved_project_id, execution_id)
+        await _chat_messages.after_run(execution, final_text=_final_text)
 
 
 # ------------------------------------------------------------

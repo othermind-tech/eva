@@ -27,12 +27,13 @@ import asyncio
 import time
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
 from core.tools.registry import default_tool
 from core.shell.executor import ShellExecutor
 from core.shell.safety import ShellSafety, SafetyAction
+from core import scratch as _scratch
 
 
 # Well inside the dispatcher's per-tool timeout (TOOL_EXECUTION_TIMEOUT_SECONDS, 300 s default).
@@ -41,6 +42,10 @@ _TAIL_POLL_INTERVAL_SECONDS = 0.5
 
 
 class BackgroundProcessArgs(BaseModel):
+    # 2026-12-07: what the process is for, in a few words: shown on the approval prompt
+    description: Optional[str] = Field(default=None, description=(
+        "Only for action='start': what the process is for, in 5 to 10 words, e.g. 'Start the dev server'. Shown to the user "
+        "when starting it needs their approval."))
     action: Literal["start", "list", "tail", "stop"] = Field(
         description=(
             "'start' launches a new detached process (requires `command`). "
@@ -60,6 +65,13 @@ class BackgroundProcessArgs(BaseModel):
             "a shell."
         ),
     )
+
+    @field_validator("command", mode="before")
+    @classmethod
+    def _command_as_string(cls, value):
+        """A command written as one string is split into its arguments (core/shell/command_args.py)."""
+        from core.shell.command_args import split_command  # noqa: PLC0415
+        return split_command(value)
     cwd: Optional[str] = Field(
         default=None,
         description=(
@@ -130,6 +142,19 @@ class BackgroundProcessArgs(BaseModel):
     summary="Start/list/tail/stop a long-running background process (dev server, watch build) that outlives this tool call.",
 )
 class BackgroundProcessTool(ToolBase):
+    effects = ("entity",)
+    effect_line = "Background process: {action}"
+    purpose_arg = "description"
+
+    @classmethod
+    def refusal(cls, args: Dict[str, Any], execution: Any) -> Optional[Dict[str, Any]]:
+        """A start the safety check refuses is refused before the approval prompt (the same check as in run)."""
+        command = args.get("command")
+        user_id = getattr(execution, "user_id", None)
+        if args.get("action") != "start" or not command or not isinstance(command, list) or not user_id:
+            return None
+        safety = ShellSafety.check_for_user(command, user_id=user_id, project_workspace=getattr(execution, "project_workspace", None))
+        return ShellSafety.blocked_result(safety, command) if ShellSafety.refused_whatever(safety) else None
 
     @staticmethod
     async def _find_live_duplicate(*, user_id, command, explicit_cwd, conversation_id, project_workspace):
@@ -178,27 +203,11 @@ class BackgroundProcessTool(ToolBase):
             if not parsed.command:
                 return ToolResult(result={"error": "command is required for action='start'."})
 
-            from config.settings import get_user_session
-            from utils.workspace import get_user_workspace
-
-            session = get_user_session(user_id)
-            tool_approval = session.get("tool_approval_mode", "auto")
-            shell_readonly = bool(session.get("shell_readonly", False))
-            workspace_root = project_workspace or get_user_workspace(user_id)
-
-            safety = ShellSafety.check(
-                cmd=parsed.command,
-                workspace_root=workspace_root,
-                tool_approval_mode=tool_approval,
-                shell_readonly=shell_readonly,
-            )
+            from core.tools.dispatcher import user_approved  # noqa: PLC0415
+            safety = ShellSafety.check_for_user(parsed.command, user_id=user_id, project_workspace=project_workspace,
+                                                approved=user_approved(getattr(self, "execution", None), getattr(self, "call_id", None)))
             if safety.action == SafetyAction.BLOCK:
-                return ToolResult(result={
-                    "error": f"[EVA SHELL SAFETY] {safety.reason}",
-                    "classification": safety.classification.value,
-                    "blocked": True,
-                    "cmd": parsed.command,
-                })
+                return ToolResult(result=ShellSafety.blocked_result(safety, parsed.command))
 
             # A model that loses track of what it started (or retries after a confusing result)
             # will issue the same start again. A second copy of a server can never bind its port,
@@ -236,6 +245,8 @@ class BackgroundProcessTool(ToolBase):
                 explicit_cwd=parsed.cwd,
                 project_workspace=project_workspace,
                 keep_alive_on_app_shutdown=parsed.keep_alive_on_app_shutdown,
+                extra_env=_scratch.env_for(getattr(self, "execution", None)),     # P-27: EVA_SCRATCH, the starter's scratch folder
+                scratch_dir=_scratch.process_root(getattr(self, "execution", None)),  # P-29: its own folder inside the starter's
             )
             return ToolResult(result=result)
 

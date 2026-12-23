@@ -2,8 +2,8 @@
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, DateTime, Text, Integer, Boolean, JSON, ForeignKey, Float,
-    UniqueConstraint,
+    Column, String, DateTime, Text, Integer, BigInteger, Boolean, JSON, ForeignKey, Float, Date,
+    UniqueConstraint, Index,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -96,63 +96,9 @@ class Conversation(Base):
     system_prompt = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    # P-30: times messages from a parent or a child woke this chat since the user last wrote in it (the cap on wakes in a row)
+    message_wakes = Column(Integer, nullable=False, default=0, server_default="0")
 
-    messages = relationship("Message", back_populates="conversation")
-
-class Message(Base):
-    __tablename__ = "messages"
-    id = Column(String, primary_key=True, default=new_uuid)
-    conversation_id = Column(String, ForeignKey("conversations.id"), nullable=False, index=True)
-    role = Column(String, nullable=False)  # user | assistant | tool | system
-    content = Column(Text, nullable=True)  # final aggregated content
-    reasoning = Column(Text, nullable=True)  # optional hidden reasoning
-    type = Column(String, nullable=True)  # text | reasoning | tool_call | error etc (optional)
-    tool_name = Column(String, nullable=True)
-    tool_args = Column(JSON, nullable=True)
-    tool_result = Column(JSON, nullable=True)
-    finish_reason = Column(String, nullable=True)
-    chunked = Column(Boolean, default=False)  # indicates streamed originally
-    # Monotonically increasing position of this message within its conversation.
-    # Set by add_message() at insert time using SELECT COUNT(*).  Nullable so
-    # that rows inserted before this column existed are not affected.
-    # Sort key priority: sequence (non-null) → created_at (fallback for old rows).
-    sequence = Column(Integer, nullable=True, index=True)
-    # NOTE: use a lambda so the expression is evaluated per-insert, not once
-    # at class-definition time (a common Python/SQLAlchemy gotcha).
-    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-    conversation = relationship("Conversation", back_populates="messages")
-    tool_calls = relationship("ToolCall", uselist=True, back_populates="message")
-
-
-class ToolCall(Base):
-    __tablename__ = "tool_calls"
-    id = Column(String, primary_key=True, default=new_uuid)
-    message_id = Column(String, ForeignKey("messages.id"), nullable=False, index=True)
-    tool_name = Column(String, nullable=False)
-    arguments = Column(JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-
-    message = relationship("Message", back_populates="tool_calls")
-
-
-class ConversationSummary(Base):
-    __tablename__ = "conversation_summaries"
-
-    id = Column(String, primary_key=True, default=new_uuid)
-
-    user_id = Column(String, nullable=False, index=True)
-    conversation_id = Column(
-        String,
-        ForeignKey("conversations.id"),
-        nullable=False,
-        index=True,
-        unique=True,
-    )
-    summary_text = Column(Text, nullable=False)
-    last_message_id = Column(String, nullable=False)
-    token_estimate = Column(Integer, nullable=False)
-    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 class UserPreference(Base):
     __tablename__ = "user_preferences"
@@ -206,6 +152,9 @@ class UserPreference(Base):
     # Maximum number of extra step extensions the agent may request during
     # execution before being forced to conclude.  Added via Alembic migration.
     max_step_extensions = Column(Integer, default=2, nullable=False)
+
+    # What happens when a task reaches its step limit (2026-12-15): "ask" (default) or "keep_going". See config/settings.py.
+    step_limit_mode = Column(String, default="ask", nullable=False, server_default="ask")
 
     # ── Long-Term Memory Settings (added V3.0) ────────────────────────────
     # Scope 2 — User: inject extracted user-level facts (preferences, style).
@@ -272,6 +221,28 @@ class UserPreference(Base):
     # Never skips the plan's own final step regardless of this setting (see pev_runner.py).
     pev_lookahead_skip_enabled = Column(Boolean, default=True, nullable=False, server_default="1")
 
+    # Policy approval (2026-11-17): who decides when a change to a project's policies.eva is made, by the agent,
+    # the post-turn updater or a daemon. Same values as tool_approval_mode: "always_ask" (default: the user
+    # decides every change), "per_conversation" (asked once per conversation), "auto" (applied without asking).
+    policy_approval_mode = Column(String, default="always_ask", nullable=False, server_default="always_ask")
+
+    # Protected paths (S-13, 2026-11-18): the user's own patterns for files and folders the file tools ask about before
+    # touching (core/security/protected_paths.py). A JSON list of strings; the built-in list is not stored here.
+    protected_paths = Column(JSON, nullable=False, default=list, server_default="[]")
+    # S-12/S-18 (2026-12-01): the risk gate. risk_guard: "high" (default) | "medium" | "off". decision_analyzer: NULL (off) or the
+    # JSON setting of an optional decision model (core/security/risk/analyzers.py); a token for a decision service is not stored here
+    # but in the OS credential store.
+    risk_guard = Column(String, nullable=False, default="high", server_default="high")
+    decision_analyzer = Column(JSON, nullable=True)
+
+    # Rewind (TR-08, 2026-11-27): what to do with memory facts learned in the turns a rewind removes. "ask" (default: the
+    # dialog asks every time) | "delete" | "keep" ("always do this"; the user can change it back in settings).
+    memory_fact_rewind_choice = Column(String, default="ask", nullable=False, server_default="ask")
+
+    # DB-05 (2026-11-29): what deleting a conversation does with the library files only that conversation uses. "ask" (default:
+    # the delete dialog asks; with no answer the files are kept) | "delete" | "keep" ("always do this"; changeable in settings).
+    attachment_delete_choice = Column(String, default="ask", nullable=False, server_default="ask")
+
     updated_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -310,6 +281,8 @@ class MCPConfig(Base):
 
     # User-controlled enabled/disabled flag
     enabled = Column(Boolean, default=True, nullable=False)
+    # ORG-01 (2026-12-08): one of EVA's defaults (from the pack); read-only except its on/off switch
+    is_default = Column(Boolean, default=False, nullable=False, server_default="0")
 
     # Set True by project cascade (pause/archive); cleared on project resume.
     # Never touched by the user directly.
@@ -505,6 +478,8 @@ class ExecutionMetrics(Base):
     The endpoint GET /executions/{id}/metrics returns this record.
     """
     __tablename__ = "execution_metrics"
+    # DB-03: the cost sums filter one user's rows by time (migration 0025)
+    __table_args__ = (Index("ix_execution_metrics_user_created", "user_id", "created_at"),)
 
     # ── Identity ──────────────────────────────────────────────────────
     execution_id    = Column(String, primary_key=True)
@@ -596,6 +571,46 @@ class ExecutionMetrics(Base):
     # For daemon runs set in phase-1 INSERT; for regular runs set by worker.
     started_at   = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ExpenditureDaily(Base):
+    """
+    The permanent expenditure ledger (DB-03, 2026-11-29): what was spent, per day, kept for ever.
+
+    execution_metrics holds one detailed row per run (tool latencies, error text, ...) and is cleaned up: a finished run is
+    folded into this table after METRICS_RETENTION_DAYS, at once when its conversation or daemon is deleted, and when a
+    daemon's runs go beyond the newest 50. Folding adds the run's numbers to the row of its day and key and deletes the
+    detail, in one transaction. Nothing here is ever deleted, so cost history survives every cleanup.
+
+    One row per (user, UTC day, project, kind, source, item, status, trigger):
+      kind    "llm" (a model call, today the only kind), "tool" (a paid tool), "mcp" (a paid MCP server). The two paid kinds
+              have no producer yet; the shape is ready so that adding one needs no migration.
+      source  the provider (llm), the vendor or MCP server (tool, mcp); "unknown" when not recorded
+      item    the model (llm), the tool name (tool, mcp); "unknown" when not recorded
+    Money is USD only. ``cost_known_count`` is how many of ``runs`` had a cost, so a total with unknown prices can still be
+    shown as partial. Text keys are never NULL (a NULL would break the composite key), "" means no project.
+    """
+    __tablename__ = "expenditure_daily"
+
+    user_id    = Column(String, primary_key=True)
+    day        = Column(Date,   primary_key=True)            # UTC day of the run's created_at
+    project_id = Column(String, primary_key=True, default="")
+    kind       = Column(String, primary_key=True, default="llm")
+    source     = Column(String, primary_key=True, default="unknown")
+    item       = Column(String, primary_key=True, default="unknown")
+    status     = Column(String, primary_key=True, default="completed")
+    trigger    = Column(String, primary_key=True, default="conversation")
+
+    runs               = Column(Integer, nullable=False, default=0)       # runs (llm) or calls (tool, mcp)
+    cost_usd           = Column(Float,   nullable=False, default=0.0)     # sum of the known costs
+    cost_known_count   = Column(Integer, nullable=False, default=0)
+    prompt_tokens      = Column(BigInteger, nullable=False, default=0)
+    completion_tokens  = Column(BigInteger, nullable=False, default=0)
+    reasoning_tokens   = Column(BigInteger, nullable=False, default=0)    # a subset of completion_tokens
+    cached_tokens      = Column(BigInteger, nullable=False, default=0)    # a subset of prompt_tokens
+    total_steps        = Column(BigInteger, nullable=False, default=0)
+    duration_ms_total  = Column(BigInteger, nullable=False, default=0)
+    last_completed_at  = Column(DateTime(timezone=True), nullable=True)
 
 
 # ===============================
@@ -745,6 +760,86 @@ class ScheduledWakeup(Base):
     resumed_execution_id = Column(String, nullable=True)
 
 
+class ChatMessage(Base):
+    """
+    P-30 (2026-12-07): one message between a parent and one of its children (a chat started from its task cards, or a background helper
+    it started), from sending to delivery. EVA carries it: the sender never writes into the receiver's record; the receiver's side writes
+    it there when it is delivered (at its next step, or as the prompt of a turn it is woken for).
+
+    direction: to_parent | to_child.  kind: message (sent with a tool) | report (written by EVA when a child's job ends).
+    A helper is named by its execution (``*_execution_id``) inside its parent's conversation; a chat by its conversation alone.
+    status: pending | delivered | undeliverable.  delivered_how: next_step | woke | next_turn.
+    """
+    __tablename__ = "chat_messages"
+
+    id = Column(String, primary_key=True, default=new_uuid)
+    user_id = Column(String, nullable=False, index=True)
+    direction = Column(String, nullable=False)
+    kind = Column(String, nullable=False, default="message")
+    sender_conversation_id = Column(String, nullable=False)
+    sender_execution_id = Column(String, nullable=True)
+    sender_name = Column(String, nullable=False, default="")
+    receiver_conversation_id = Column(String, nullable=False)
+    receiver_execution_id = Column(String, nullable=True)
+    receiver_name = Column(String, nullable=False, default="")
+    text = Column(Text, nullable=False)
+    paths = Column(Text, nullable=True)                                # JSON list of paths the sender named
+    status = Column(String, nullable=False, default="pending", index=True)
+    delivered_how = Column(String, nullable=True)
+    delivered_execution_id = Column(String, nullable=True, index=True)  # the run that received it (a woken one: the run it started)
+    note = Column(Text, nullable=True)                                 # why it could not be delivered, or why it waits
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    delivered_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_chat_messages_receiver", "receiver_conversation_id", "status"),
+        Index("ix_chat_messages_sender", "sender_conversation_id"),
+    )
+
+
+class TaskSuggestion(Base):
+    """
+    A piece of work the model offered the user as a card ("suggest a task", 2026-12-06, slice 1 of the project-manager plan).
+
+    The model writes it with suggest_task; the user starts it (a new chat whose first message is ``prompt``) or dismisses it; the
+    model may withdraw one that went stale. Nothing here starts work by itself. The card is this row: what was offered stays in the
+    conversation record (a ``suggestion`` event), so a rewind past the offer withdraws the card (status ``withdrawn``,
+    ``resolved_by`` rewind) and an undo of that rewind opens it again.
+
+    status: open | started | dismissed | withdrawn | expired.  resolved_by: user | model | rewind | expired.
+    ``started_conversation_id`` is the child chat: with ``conversation_id`` (the chat that offered it) it is the parent link a later
+    parent-readable scratch pad or a workstream mailbox can attach to.
+
+    No foreign keys: the card outlives neither chat on purpose (DBRepo deletes it with its conversation) and a project may be gone.
+    """
+    __tablename__ = "task_suggestions"
+
+    id = Column(String, primary_key=True, default=new_uuid)
+    user_id = Column(String, nullable=False, index=True)
+    conversation_id = Column(String, nullable=False, index=True)       # the chat that offered it
+    execution_id = Column(String, nullable=True, index=True)           # the run that offered it
+    project_id = Column(String, nullable=True)                         # the offering chat's project, where the new chat goes by default
+
+    title = Column(String, nullable=False)
+    description = Column(Text, nullable=False, default="")             # one line for the card: why it is worth doing
+    prompt = Column(Text, nullable=False)                              # the first message of the new chat (written to stand alone)
+    fingerprint = Column(String, nullable=False, default="")           # hash of title + prompt: an identical open offer is not repeated
+
+    status = Column(String, nullable=False, default="open", index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_by = Column(String, nullable=True)
+    resolution_note = Column(Text, nullable=True)                      # why the model withdrew it, or why it expired
+
+    started_conversation_id = Column(String, nullable=True, index=True)
+    started_execution_id = Column(String, nullable=True)
+
+    __table_args__ = (
+        Index("ix_task_suggestions_user_status", "user_id", "status"),
+        Index("ix_task_suggestions_conversation_status", "conversation_id", "status"),
+    )
+
+
 # ===============================
 # Long-Term Memory (V3.0)
 # ===============================
@@ -780,6 +875,10 @@ class UserMemoryFact(Base):
                           nullable=False)
     updated_at   = Column(DateTime(timezone=True), nullable=True)
     expires_at   = Column(DateTime(timezone=True), nullable=True)
+    # TR-08: where the fact was learned, so a rewind can offer to delete the facts of the turns it removes. Null for a
+    # fact entered by hand or from before this column existed.
+    source_conversation_id = Column(String, nullable=True, index=True)
+    source_execution_id    = Column(String, nullable=True)
 
 
 class AgentMemoryEntry(Base):
@@ -861,6 +960,8 @@ class SubagentConfig(Base):
     # False (default) for user-created agents.
     # Used to enforce tool-list protection and to offer Reset/Clone actions in the UI.
     is_default  = Column(Boolean, default=False, nullable=False, server_default="0")
+    # ORG-01 (2026-12-08): a user may turn an agent off (a default one without copying it); a turned-off agent cannot be delegated to
+    enabled     = Column(Boolean, default=True, nullable=False, server_default="1")
 
     created_at  = Column(
         DateTime(timezone=True),
@@ -969,6 +1070,13 @@ class DaemonConfig(Base):
     max_steps   = Column(Integer, default=5, nullable=False)
 
     run_interval_seconds = Column(Integer, nullable=True)   # None = manual only
+    # Clock schedule (P-17): a 5-field cron line and the IANA time zone it is read in. A daemon has either an interval or a schedule.
+    schedule_cron     = Column(String, nullable=True)
+    schedule_timezone = Column(String, nullable=True)
+    # Set when the last run was a catch-up for a time missed while EVA was closed: how late it started (seconds); else None.
+    last_run_late_seconds = Column(Integer, nullable=True)
+    # The last few scheduled turns that did not run: [{"at": iso, "slot": iso, "reason": "..."}], newest last, at most 10.
+    recent_skips = Column(JSON, nullable=True)
     enabled     = Column(Boolean, default=True, nullable=False)
 
     last_run_at = Column(DateTime(timezone=True), nullable=True)
@@ -998,6 +1106,13 @@ class DaemonConfig(Base):
     # None = user-global daemon (not scoped to any project).
     project_id  = Column(String, nullable=True, index=True)
 
+    # ── Script mode (P-05a) ───────────────────────────────────────────────────
+    # "agent" (default): every run asks a model what to do (system_prompt, tools, provider and model apply).
+    # "script": every run executes the saved script `script_name` (a DaemonScript of the same user) with no model call, so
+    # it needs no provider or key; system_prompt, trigger_message, tools, model, provider and max_steps are not used.
+    execution_mode = Column(String, default="agent", nullable=False, server_default="agent")
+    script_name    = Column(String, nullable=True)
+
     created_at  = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -1011,6 +1126,32 @@ class DaemonConfig(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "name", name="uq_daemon_user_name"),
+    )
+
+
+class DaemonScript(Base):
+    """
+    A script that script-mode daemons run (P-05a).
+
+    The file lives in ~/eva_workspace/{user_id}/daemon_scripts/{name}. This row is the record of what was saved through the
+    controlled path (script_save, POST /daemon-scripts, where the user sees the whole script): `sha256` is the hash of that
+    content. A run refuses a script whose file no longer matches it, so a change made behind that path (a shell command, an
+    editor, a file tool) never runs unattended.
+    """
+    __tablename__ = "daemon_scripts"
+
+    id          = Column(String, primary_key=True, default=new_uuid)
+    user_id     = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    name        = Column(String, nullable=False)          # the file name, with its extension (disk_report.py)
+    description = Column(Text, nullable=True)
+    size_bytes  = Column(Integer, nullable=False, default=0)
+    sha256      = Column(String, nullable=False)
+    created_at  = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at  = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc),
+                         onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_daemon_script_user_name"),
     )
 
 
@@ -1236,7 +1377,7 @@ class ConversationAttachment(Base):
     ref_execution_id    = Column(String, nullable=True)
     # System message injected as context for this attachment.
     # Stored so that the context can be re-injected if the message is truncated.
-    message_id      = Column(String, ForeignKey("messages.id"), nullable=True)
+    message_id      = Column(String, nullable=True)
     # True if the file was too large for inline injection and was RAG-indexed instead.
     rag_indexed     = Column(Boolean, default=False, nullable=False)
     # RAG ingestion job ID (poll GET /rag/ingest/{job_id}/status)
@@ -1246,3 +1387,30 @@ class ConversationAttachment(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class ProjectPolicyProposal(Base):
+    """
+    A change to a project's policies.eva that is waiting for the user's decision (policy approval, 2026-11-17).
+
+    Created when the post-turn updater or a daemon wants to change the policies while the user's
+    policy_approval_mode asks first. The user approves (the change is applied) or rejects it; a proposal nobody
+    decides on expires after expires_at and is never applied.
+    """
+    __tablename__ = "project_policy_proposals"
+
+    id = Column(String, primary_key=True, default=new_uuid)
+    user_id = Column(String, ForeignKey("users.id"), index=True, nullable=False)
+    project_id = Column(String, index=True, nullable=False)
+    conversation_id = Column(String, nullable=True)
+    # "updater" (post-turn project memory) | "daemon" (an unattended run)
+    source = Column(String, nullable=False)
+    # {file, action, section, content, old_string, new_string}, exactly as it will be applied
+    instruction = Column(JSON, nullable=False)
+    # One readable line for the UI: what would be added / replaced
+    summary = Column(Text, nullable=False)
+    # "pending" | "approved" | "rejected" | "expired" | "failed" (approved but could not be applied)
+    status = Column(String, nullable=False, default="pending", index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    decided_at = Column(DateTime(timezone=True), nullable=True)

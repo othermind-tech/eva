@@ -191,6 +191,10 @@ ProviderKeyError = _credentials.ProviderKeyError   # defined beside the key stor
 class ProviderAPIError(RuntimeError):
     """Raised when a live provider API call fails unexpectedly."""
 
+    # Set when the provider answered with an error (TR-11: the balance service maps these to what the caller sees).
+    status_code: Optional[int] = None      # the HTTP status
+    retry_after: Optional[int] = None      # seconds, from a Retry-After header
+
 
 # ---------------------------------------------------------------------------
 # Shared utility

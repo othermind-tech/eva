@@ -224,9 +224,12 @@ class ShellExecutor:
         timeout: int = _DEFAULT_TIMEOUT,
         project_workspace: Optional[str] = None,
         cancel_token: Optional[Any] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Execute a command with persistent session state.
+
+        extra_env (P-27): variables for this one command on top of the session's (EVA_SCRATCH, the run's scratch folder).
 
         cancel_token (V6.15, S-09): duck-typed (checks a `.cancelled`
         attribute) rather than importing CancellationToken from
@@ -249,6 +252,7 @@ class ShellExecutor:
             timeout=timeout,
             project_workspace=project_workspace,
             cancel_token=cancel_token,
+            extra_env=extra_env,
         )
 
     @staticmethod
@@ -289,8 +293,15 @@ class ShellExecutor:
         explicit_cwd: Optional[str] = None,
         project_workspace: Optional[str] = None,
         keep_alive_on_app_shutdown: bool = False,
+        extra_env: Optional[Dict[str, str]] = None,
+        scratch_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
+        scratch_dir (P-29): the scratch folder of whoever starts it. Given, the process gets its own folder inside it,
+        ``<scratch_dir>/processes/<process id>/``: its log is written there and EVA_SCRATCH points there, so its throwaway files and
+        its log go with its starter (a removed child takes its processes' files with it). Not given, or the folder cannot be made: the
+        log goes to the user's ``_background_logs`` folder, as before.
+
         Spawn cmd detached: its own process group/session, stdout+stderr
         redirected to a log file (not PIPE -- nothing will drain a pipe
         after this call returns), and returns immediately with
@@ -315,13 +326,27 @@ class ShellExecutor:
         from utils.workspace import get_user_workspace
         import uuid as _uuid
 
-        log_dir = Path(get_user_workspace(user_id)) / "_background_logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = str(log_dir / f"{_uuid.uuid4()}.log")
+        process_id = str(_uuid.uuid4())
+        own_scratch: Optional[str] = None
+        if scratch_dir:
+            try:
+                folder = Path(scratch_dir) / "processes" / process_id
+                folder.mkdir(parents=True, exist_ok=True)
+                own_scratch = str(folder)
+            except OSError:
+                logger.debug("[background_process] could not make the process's scratch folder", exc_info=True)
+        if own_scratch:
+            log_path = str(Path(own_scratch) / "output.log")
+            from core.scratch import ENV_NAME as _SCRATCH_ENV  # noqa: PLC0415
+            extra_env = {**(extra_env or {}), _SCRATCH_ENV: own_scratch}
+        else:
+            log_dir = Path(get_user_workspace(user_id)) / "_background_logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = str(log_dir / f"{process_id}.log")
 
         _is_windows = platform.system() == "Windows"
         from utils.child_env import child_environment
-        spawn_kwargs: Dict[str, Any] = {"env": child_environment()}
+        spawn_kwargs: Dict[str, Any] = {"env": child_environment(extra=extra_env or None)}
         if _is_windows:
             # CREATE_BREAKAWAY_FROM_JOB (V6.58 Phase 3 live-testing finding):
             # CREATE_NEW_PROCESS_GROUP alone only exempts the child from
@@ -415,12 +440,14 @@ class ShellExecutor:
                 conversation_id=conversation_id,
                 project_id=project_id,
                 execution_id=execution_id,
+                process_id=process_id,
             )
 
         return {
             "process_id": row.id,
             "pid": proc.pid,
             "log_path": log_path,
+            **({"scratch": own_scratch} if own_scratch else {}),
             "cwd": effective_cwd,
             "keep_alive_on_app_shutdown": keep_alive_on_app_shutdown,
             "status": "running",
@@ -563,6 +590,7 @@ class ShellExecutor:
         conversation_id: Optional[str] = None,
         project_workspace: Optional[str] = None,
         cancel_token: Optional[Any] = None,
+        extra_env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
 
         if not cmd:
@@ -595,6 +623,8 @@ class ShellExecutor:
 
         # ── Build environment ───────────────────────────────────────────
         env = session.effective_env()
+        if extra_env:
+            env = {**env, **extra_env}
 
         # ── Execute ─────────────────────────────────────────────────────
         # V6.15 (S-09): asyncio.create_subprocess_exec() -- NOT

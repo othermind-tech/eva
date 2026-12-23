@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { projectsApi } from '@/api/projects'
 import { executionsApi } from '@/api/executions'
+import { extractErrorDetail } from '@/lib/errors'
+import { useAlerts } from '@/ui'
 import type { ExecutionStatus } from '@/types/api'
 
 const POLL_MS = 2000
@@ -13,6 +15,20 @@ const POLL_MS = 2000
 // before the run had actually finished. An unknown/future status should
 // default to "still going", not "must be done".
 const TERMINAL_STATUSES = new Set<ExecutionStatus>(['completed', 'failed', 'cancelled'])
+
+/**
+ * A sync that did not start, as an alert (a tooltip alone is not seen). Returns the sentence, and the running sync's id when
+ * the reason is that one is already going.
+ */
+export function reportSyncProblem(projectId: string, err: unknown): { message: string; running: string | null } {
+  const detail = (err as { detail?: { code?: string; execution_id?: string } } | undefined)?.detail
+  const running = detail?.code === 'sync_already_running' ? detail.execution_id ?? null : null
+  const message = extractErrorDetail(err, 'Sync failed to start.')
+  const id = `sync:${projectId}`
+  useAlerts.getState().raise({ id, tone: 'warn', group: 'problem', title: message })
+  setTimeout(() => useAlerts.getState().resolve(id), 8_000)
+  return { message, running }
+}
 
 /**
  * Section 83 (Phase C) — manual project resync. Shared by the project detail
@@ -34,8 +50,9 @@ export function useProjectSync(projectId: string) {
       setExecutionId(data.execution_id)
     },
     onError: (err) => {
-      const apiErr = err as { status?: number; detail?: string }
-      setTriggerError(apiErr.detail || 'Sync failed to start.')
+      const { message, running } = reportSyncProblem(projectId, err)
+      setTriggerError(message)
+      if (running) setExecutionId(running)     // follow the one that is going: the button shows it
     },
   })
 

@@ -34,6 +34,9 @@ from core.types import (
 )
 from core.error_handling import classify_error
 from core.providers.reasoning_support import ollama_think_value
+from providers.replay import policy_for, prepare_outgoing
+
+_REPLAY_POLICY = policy_for("ollama")  # TR-01: what this provider needs back in assistant messages
 
 logger = logging.getLogger(__name__)
 
@@ -183,11 +186,14 @@ class OllamaHandler:
                             "arguments": raw_args,
                         }
                     })
-                adapted.append({
+                adapted_msg = {
                     "role": "assistant",
                     "content": msg.get("content") or "",
                     "tool_calls": tool_calls_adapted,
-                })
+                }
+                if msg.get("thinking"):          # TR-01: put there by prepare_outgoing() per the replay policy
+                    adapted_msg["thinking"] = msg["thinking"]
+                adapted.append(adapted_msg)
 
             elif role == "tool":
                 adapted.append({
@@ -224,6 +230,7 @@ class OllamaHandler:
         # reprocessing. That reuse is internal to the Ollama server process,
         # not a request-configurable API feature, so there is no
         # cache_control-equivalent parameter for this handler to set.
+        messages = prepare_outgoing(messages, _REPLAY_POLICY)   # TR-01
         ollama_messages = self._build_messages(system_prompt, messages)
         tools = self.provider_tools if self.provider_tools else None
         think = ollama_think_value(reasoning)

@@ -7,7 +7,7 @@ import { REASON_NOT_CONFIGURED } from '@/lib/errors'
 export default function ProviderFieldError({ message, reason }: { message: string; reason?: string | null }) {
   const openProfileModal = useUiStore(s => s.openProfileModal)
   return (
-    <p style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 4, lineHeight: 1.45 }}>
+    <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginTop: 4, lineHeight: 1.45 }}>
       {message}
       {reason === REASON_NOT_CONFIGURED && (
         <>
@@ -15,7 +15,7 @@ export default function ProviderFieldError({ message, reason }: { message: strin
           <button
             type="button"
             onClick={() => openProfileModal('account')}
-            style={{ color: 'var(--eva-primary)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 11.5, textDecoration: 'underline' }}
+            style={{ color: 'var(--accent)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 'var(--fs-xs)', textDecoration: 'underline' }}
           >
             Add a key
           </button>

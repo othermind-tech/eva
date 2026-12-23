@@ -1,7 +1,19 @@
-import { get, post, del } from './client'
-import type { SessionConfig, SessionResponse, PreviewEndpointsResponse } from '@/types/api'
+import { get, post, patch, del } from './client'
+import type {
+  SessionConfig, SessionResponse, PreviewEndpointsResponse, SessionPermissions, SessionPermissionsUpdate,
+  SessionPermissionsUpdateResult,
+} from '@/types/api'
 
 export const sessionApi = {
+  // S-13 / S-17 — the permission settings, with the read-only built-in protected list
+  getPermissions: () =>
+    get<SessionPermissions>('/session/permissions'),
+
+  // Saves only the fields sent. 422 carries a message to show when a field is invalid (for example a bad
+  // protected-path pattern).
+  updatePermissions: (body: SessionPermissionsUpdate) =>
+    patch<SessionPermissionsUpdateResult>('/session/permissions', body),
+
   // Read full current session config (B-006) — use on app startup to hydrate UI
   getSession: () =>
     get<SessionResponse>('/session'),

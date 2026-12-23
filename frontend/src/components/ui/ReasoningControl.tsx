@@ -36,9 +36,9 @@ export default function ReasoningControl({ supports_reasoning, levels, canDisabl
     const isOn   = forced ? true : value != null
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+        <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-2)' }}>
           Reasoning
-          {forced && <span style={{ fontSize: 10, color: 'var(--text-faint)', marginLeft: 4 }}>(required)</span>}
+          {forced && <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginLeft: 4 }}>(required)</span>}
         </span>
         <button
           role="switch"
@@ -46,9 +46,9 @@ export default function ReasoningControl({ supports_reasoning, levels, canDisabl
           disabled={forced}
           onClick={() => { if (!forced) onChange(isOn ? null : (effectiveLevels[0] as ReasoningLevel | undefined) ?? 'medium') }}
           style={{
-            width: 34, height: 19, borderRadius: 999, border: 'none',
+            width: 34, height: 19, borderRadius: '999px', border: 'none',
             cursor: forced ? 'not-allowed' : 'pointer',
-            background: isOn ? 'var(--neural)' : 'var(--bg-surface3)',
+            background: isOn ? 'var(--neural)' : 'var(--surface-3)',
             position: 'relative', transition: 'background 150ms', flexShrink: 0,
             opacity: forced ? 0.65 : 1,
           }}
@@ -68,12 +68,12 @@ export default function ReasoningControl({ supports_reasoning, levels, canDisabl
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>Reasoning</span>
+      <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--text-2)' }}>Reasoning</span>
       <div style={{
         display: 'flex', gap: 3,
-        background: 'var(--bg-surface2)',
-        border: '1px solid var(--border-dim)',
-        borderRadius: 9, padding: 3,
+        background: 'var(--surface-2)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--r-ctl)', padding: 3,
       }}>
         {showOff && (
           <SegBtn
@@ -102,9 +102,9 @@ function SegBtn({ label, active, onClick }: { label: string; active: boolean; on
       style={{
         flex: 1, padding: '4px 6px',
         borderRadius: 6, border: 'none', cursor: 'pointer',
-        fontSize: 11, fontWeight: active ? 600 : 400,
+        fontSize: 'var(--fs-xs)', fontWeight: active ? 600 : 400,
         background: active ? 'var(--neural)' : 'transparent',
-        color: active ? '#fff' : 'var(--text-muted)',
+        color: active ? '#fff' : 'var(--text-3)',
         transition: 'background 120ms, color 120ms',
         whiteSpace: 'nowrap',
       }}

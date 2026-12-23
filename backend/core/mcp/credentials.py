@@ -19,12 +19,8 @@ live MCPConnection).
 Deliberately no new UI, no new request field: this runs automatically on
 every create/update, scanning the exact same env/headers a user already
 submits today (whether hand-built or pasted from a standard MCP config
-JSON) -- a competitive-analysis pass (Claude Code, Claude Desktop, ChatGPT,
-OpenHands) found nothing in that set that protects the at-rest/API-response
-half of this problem better than this design does; OpenHands' web UI has a
-nicer *input* form (a password-masked field) but its own frontend code
-suggests its backend still returns the real value on read, which this
-design never does.
+JSON). The value is kept out of the at-rest and API-response copies of
+the configuration: the response never returns the real value on read.
 
 is_secret_key() is adapted from OpenHands SDK's
 openhands-sdk/openhands/sdk/utils/redact.py (MIT License,
@@ -241,6 +237,8 @@ def resolve_secrets(config) -> Tuple[Optional[Dict[str, str]], Optional[Dict[str
                 logger.warning("[MCP] keyring lookup failed for '%s': %s", ref, exc)
                 real_value = None
             if real_value is not None:
+                from core.security import known_secrets  # noqa: PLC0415  (S-13)
+                known_secrets.register(f"mcp:{k}", real_value)
                 result[k] = real_value
         return result
 

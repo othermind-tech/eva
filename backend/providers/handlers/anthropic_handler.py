@@ -24,18 +24,24 @@
 #                  (not "stop" | "tool_calls" | "length")
 #
 #   Extended/adaptive thinking (V6.7, reasoning=<level>):
-#     Requires betas=["interleaved-thinking-2025-05-14"] and a "thinking"
-#     param in the request -- shape depends on model generation, resolved
-#     dynamically via core/providers/reasoning_support.py (borrows
-#     litellm's own AnthropicConfig, not a hand-maintained model list):
-#       Legacy (Opus 4.5, Haiku 4.5, earlier Claude 4):
-#         thinking={"type":"enabled","budget_tokens":N}
-#       Newer (Sonnet 5, Opus 4.7/4.8, Fable 5, Mythos 5/Preview):
-#         thinking={"type":"adaptive","effort":"low"|"medium"|"high"}
-#         -- and the newest of these (Fable 5, Mythos 5, Mythos Preview)
-#         cannot disable thinking at all; "type":"disabled" is rejected.
-#     Response contains "thinking" content blocks with streaming
-#     "thinking_delta" events regardless of which shape was requested.
+#     The request shape depends on the model generation (core/providers/reasoning_support.py):
+#       Budget style (Opus 4.5, Sonnet 4.5, Haiku 4.5 and older):
+#         thinking={"type":"enabled","budget_tokens":N}, with the beta header interleaved-thinking-2025-05-14
+#       Adaptive (everything newer: Opus 4.6+, Sonnet 4.6+, Haiku 5.5, Fable, Mythos ...; most of them reject
+#         "enabled" outright):
+#         thinking={"type":"adaptive"} and the depth in output_config={"effort":"low"|"medium"|"high"}; no beta
+#         header (interleaved thinking is built in). Some models cannot disable thinking at all.
+#     TR-02 (2026-11-14): the effort used to be sent INSIDE thinking ({"type":"adaptive","effort":...}); that is not
+#     the documented shape and was never confirmed against the live API. Both are unverified live until an account
+#     with credit runs tests/test_anthropic_handler_live.py.
+#     Response contains "thinking" content blocks with streaming "thinking_delta" events, and a signature
+#     ("signature_delta") that the API requires back, unchanged, on the assistant turn of a tool loop.
+#
+#   Replay (TR-02): when a response holds thinking blocks, the handler returns the assistant message's exact content
+#   blocks (thinking text and signature, redacted_thinking, text, tool_use) as an AssistantRecordChunk; the next
+#   request sends them back verbatim (providers/replay.py, use_wire). Responses without thinking blocks need no
+#   record: the portable form converts to the same blocks. A record made by another Claude model is not replayed
+#   (thinking blocks only belong to the model and conversation that produced them).
 #
 # ── Streaming event sequence ─────────────────────────────────────────────────
 #   message_start        → event.message.usage.input_tokens
@@ -55,17 +61,21 @@ from providers import credentials as _credentials
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from core.types import (
+    AssistantRecordChunk,
     ErrorChunk,
     ReasoningChunk,
     StreamChunk,
     TextChunk,
-    ToolCallChunk,
     UsageChunk,
 )
 from core.error_handling import classify_error
+from utils.tool_normalizer import build_tool_call, build_tool_calls, is_cut_off, parse_tool_arguments
 from providers.usage import make_anthropic_usage_chunk
-from core.providers.reasoning_support import anthropic_thinking_param
+from core.providers.reasoning_support import anthropic_effort_param, anthropic_thinking_param
 from core.providers.multimodal import data_uri_to_anthropic_source, is_multimodal_content
+from providers.replay import REPLAY_KEY, policy_for, prepare_outgoing
+
+_REPLAY_POLICY = policy_for("anthropic")  # TR-01: what this provider needs back in assistant messages
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +264,101 @@ def _convert_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# Replay record (TR-02): the exact assistant content blocks, thinking signatures included
+# ---------------------------------------------------------------------------
+
+_THINKING_TYPES = ("thinking", "redacted_thinking")
+
+
+def _wire_block_from_start(block: Any) -> Dict[str, Any]:
+    """The starting state of one streamed content block, to be filled by its deltas."""
+    btype = getattr(block, "type", "") or ""
+    if btype == "thinking":
+        return {"type": "thinking", "thinking": getattr(block, "thinking", "") or "", "signature": getattr(block, "signature", "") or ""}
+    if btype == "redacted_thinking":
+        return {"type": "redacted_thinking", "data": getattr(block, "data", "") or ""}
+    if btype == "text":
+        return {"type": "text", "text": getattr(block, "text", "") or ""}
+    if btype == "tool_use":
+        return {"type": "tool_use", "id": getattr(block, "id", "") or "", "name": getattr(block, "name", "") or "", "input": {}}
+    return {"type": btype}
+
+
+def _response_block_dict(block: Any) -> Dict[str, Any]:
+    """One content block of a non-streaming response as the same plain dict the streaming path builds."""
+    d = _wire_block_from_start(block)
+    if d["type"] == "tool_use":
+        raw = getattr(block, "input", None)
+        d["input"] = raw if isinstance(raw, dict) else {}
+    return d
+
+
+def _clean_wire_blocks(blocks: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    """
+    The content blocks of one assistant message in the form the API accepts back, or None when there is nothing to
+    replay (no thinking block) or it could not be replayed faithfully: an unsigned thinking block is rejected, and a
+    block type this handler does not rebuild (server-tool results ...) would be lost.
+    """
+    out: List[Dict[str, Any]] = []
+    has_thinking = False
+    for b in blocks:
+        t = b.get("type")
+        if t == "thinking":
+            if not b.get("signature"):
+                return None
+            out.append({"type": "thinking", "thinking": b.get("thinking") or "", "signature": b["signature"]})
+            has_thinking = True
+        elif t == "redacted_thinking":
+            if not b.get("data"):
+                return None
+            out.append({"type": "redacted_thinking", "data": b["data"]})
+            has_thinking = True
+        elif t == "text":
+            if b.get("text"):                       # the API rejects an empty text block
+                out.append({"type": "text", "text": b["text"]})
+        elif t == "tool_use":
+            out.append({"type": "tool_use", "id": b.get("id") or "", "name": b.get("name") or "",
+                        "input": b.get("input") if isinstance(b.get("input"), dict) else {}})
+        else:
+            return None
+    return out if has_thinking else None
+
+
+def _record_from_blocks(blocks: List[Dict[str, Any]], model: str) -> Optional[AssistantRecordChunk]:
+    cleaned = _clean_wire_blocks(blocks)
+    if cleaned is None:
+        return None
+    return AssistantRecordChunk(provider=PROVIDER_NAME, model=model, wire={"role": "assistant", "content": cleaned})
+
+
+def _drop_foreign_model_wire(messages: List[Dict[str, Any]], model: str) -> List[Dict[str, Any]]:
+    """Thinking blocks are only valid for the model (and conversation) that produced them: a wire message made by
+    another model is replaced by its portable form. The caller's list and messages are not modified."""
+    out: List[Dict[str, Any]] = []
+    for m in messages:
+        rec = m.get(REPLAY_KEY) if isinstance(m, dict) else None
+        if isinstance(rec, dict) and rec.get("wire") is not None and rec.get("model") != model:
+            m = {**m, REPLAY_KEY: {**rec, "wire": None}}
+        out.append(m)
+    return out
+
+
+def _tool_loop_lacks_thinking(converted: List[Dict[str, Any]]) -> bool:
+    """True when the last assistant turn is a tool call without a thinking block: history that came from another
+    provider (or from storage, which keeps none). On the budget-style models the API rejects a request that
+    enables thinking over such a turn, so thinking is switched off for that one request."""
+    for msg in reversed(converted):
+        if msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            return False
+        kinds = {b.get("type") for b in content if isinstance(b, dict)}
+        return "tool_use" in kinds and not (kinds & set(_THINKING_TYPES))
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Handler
 # ---------------------------------------------------------------------------
 
@@ -316,10 +421,11 @@ class AnthropicHandler:
         messages: List[Dict[str, Any]],
         reasoning: Optional[str],
     ) -> Dict[str, Any]:
+        converted = _convert_messages(prepare_outgoing(_drop_foreign_model_wire(messages, self.model), _REPLAY_POLICY))  # TR-01 / TR-02
         req: Dict[str, Any] = {
             "model":      self.model,
             "max_tokens": self.max_tokens,
-            "messages":   _convert_messages(messages),
+            "messages":   converted,
         }
         if system_prompt:
             # V6.8: prompt caching. EVA re-sends this same system_prompt
@@ -345,8 +451,15 @@ class AnthropicHandler:
         if self._temperature is not None:
             req["temperature"] = self._temperature
         thinking = anthropic_thinking_param(reasoning, self.model)
+        if thinking is not None and thinking.get("type") == "enabled" and _tool_loop_lacks_thinking(converted):
+            logger.info("[anthropic] thinking switched off for this request: the last tool turn carries no thinking block",
+                        extra={"model": self.model})
+            thinking = None
         if thinking is not None:
             req["thinking"] = thinking
+            effort = anthropic_effort_param(reasoning, self.model)      # adaptive models: the depth, in output_config
+            if effort:
+                req["output_config"] = effort
         return req
 
     # ------------------------------------------------------------------
@@ -369,7 +482,8 @@ class AnthropicHandler:
         this method builds the request for whatever level it's given.
         """
         req = self._build_request(system_prompt, messages, reasoning)
-        use_beta = req.get("thinking") is not None  # extended thinking requires the beta header
+        # Only the budget style ("enabled") needs the interleaved-thinking beta; adaptive thinking has it built in.
+        use_beta = (req.get("thinking") or {}).get("type") == "enabled"
 
         logger.debug(
             "[anthropic] sending request",
@@ -403,6 +517,11 @@ class AnthropicHandler:
                 cache_write   = getattr(response.usage, "cache_creation_input_tokens", 0) or 0
                 stop_reason   = getattr(response, "stop_reason", None)
 
+                # A reply cut off while writing a tool call leaves that (last) block incomplete.
+                _cut_block = None
+                if is_cut_off(stop_reason) and response.content and getattr(response.content[-1], "type", "") == "tool_use":
+                    _cut_block = response.content[-1]
+
                 for block in response.content:
                     btype = getattr(block, "type", "")
 
@@ -417,19 +536,22 @@ class AnthropicHandler:
                         yield TextChunk(content=text, finish_reason=stop_reason)
 
                     elif btype == "tool_use":
-                        raw_input = block.input
-                        args = raw_input if isinstance(raw_input, dict) else {}
-                        yield ToolCallChunk(
-                            call_id=block.id,
-                            tool_name=block.name,
-                            arguments=args,
-                        )
+                        if block is _cut_block:
+                            yield build_tool_call(block.id, block.name, None, stop_reason)
+                        else:
+                            yield build_tool_call(block.id, block.name, block.input)
 
                 yield make_anthropic_usage_chunk(
                     input_tokens=input_tokens, output_tokens=output_tokens,
                     cache_read_tokens=cache_read, cache_creation_tokens=cache_write,
                     provider=PROVIDER_NAME, model=self.model,
                 )
+                _blocks = [_response_block_dict(b) for b in response.content]
+                if _cut_block is not None:
+                    _blocks[-1] = {**_blocks[-1], "input": {}}       # what could not be read does not go back
+                _record = _record_from_blocks(_blocks, self.model)
+                if _record is not None:
+                    yield _record
                 return
 
             # ==============================================================
@@ -445,6 +567,10 @@ class AnthropicHandler:
             _cache_read_tokens:  int = 0
             _cache_write_tokens: int = 0
             _output_tokens:      int = 0
+            _wire_blocks:        List[Dict[str, Any]] = []      # TR-02: the exact content blocks, in order
+            _wire_cur:           Optional[Dict[str, Any]] = None
+            _pending_calls:      List[tuple] = []               # (id, name, input JSON), until the stop reason is known
+            _last_block_type:    str = ""
 
             if use_beta:
                 stream_ctx = client.beta.messages.stream(
@@ -479,6 +605,7 @@ class AnthropicHandler:
                             _current_block_id   = getattr(block, "id",   "")
                             _current_block_name = getattr(block, "name", "")
                             _tc_json_acc = ""
+                            _wire_cur = _wire_block_from_start(block)
 
                     # ── content_block_delta: stream text / accumulate tool ─
                     elif etype == "content_block_delta":
@@ -490,11 +617,15 @@ class AnthropicHandler:
                                 txt = getattr(delta, "text", "")
                                 if txt:
                                     _had_text = True
+                                    if _wire_cur is not None and _wire_cur.get("type") == "text":
+                                        _wire_cur["text"] += txt
                                     yield TextChunk(content=txt)
 
                             elif dtype == "thinking_delta":
                                 thinking = getattr(delta, "thinking", "")
                                 if thinking:
+                                    if _wire_cur is not None and _wire_cur.get("type") == "thinking":
+                                        _wire_cur["thinking"] += thinking
                                     yield ReasoningChunk(content=thinking)
 
                             elif dtype == "input_json_delta":
@@ -502,28 +633,22 @@ class AnthropicHandler:
                                 # do NOT yield until the block is complete.
                                 _tc_json_acc += getattr(delta, "partial_json", "")
 
-                            # signature_delta: extended-thinking cryptographic
-                            # signature — not useful for EVA, skip silently.
+                            elif dtype == "signature_delta":
+                                # TR-02: the cryptographic signature of a thinking block. The API requires it back,
+                                # unchanged, on the assistant turn of a tool loop, so it is kept (it used to be dropped).
+                                if _wire_cur is not None and _wire_cur.get("type") == "thinking":
+                                    _wire_cur["signature"] = (_wire_cur.get("signature") or "") + (getattr(delta, "signature", "") or "")
 
                     # ── content_block_stop: flush accumulated tool call ────
                     elif etype == "content_block_stop":
                         if _current_block_type == "tool_use":
-                            try:
-                                args = json.loads(_tc_json_acc) if _tc_json_acc else {}
-                            except json.JSONDecodeError:
-                                logger.warning(
-                                    "[anthropic] tool-use JSON parse failed",
-                                    extra={
-                                        "tool": _current_block_name,
-                                        "raw":  _tc_json_acc[:200],
-                                    },
-                                )
-                                args = {}
-                            yield ToolCallChunk(
-                                call_id=_current_block_id,
-                                tool_name=_current_block_name,
-                                arguments=args,
-                            )
+                            _pending_calls.append((_current_block_id, _current_block_name, _tc_json_acc))
+                        _last_block_type = _current_block_type
+                        if _wire_cur is not None:
+                            if _wire_cur.get("type") == "tool_use":
+                                _wire_cur["input"] = parse_tool_arguments(_tc_json_acc)[0]
+                            _wire_blocks.append(_wire_cur)
+                            _wire_cur = None
                         # Reset per-block state
                         _current_block_type = ""
                         _current_block_id   = ""
@@ -538,9 +663,15 @@ class AnthropicHandler:
                             _output_tokens = getattr(usage, "output_tokens", 0) or 0
                         if delta:
                             stop_reason = getattr(delta, "stop_reason", None)
+                            if stop_reason and _pending_calls:
+                                # "cut off" only when a tool block was the last thing being written
+                                _reason = stop_reason if _last_block_type == "tool_use" else None
+                                for call_chunk in build_tool_calls(_pending_calls, _reason):
+                                    yield call_chunk
+                                _pending_calls = []
                             # Emit a finish TextChunk for text responses.
-                            # Don't emit for "tool_use" — ToolCallChunks were
-                            # already yielded at content_block_stop.
+                            # Don't emit for "tool_use" — the ToolCallChunks
+                            # have just been yielded.
                             if stop_reason and stop_reason not in ("tool_use",):
                                 yield TextChunk(content="", finish_reason=stop_reason)
 
@@ -548,11 +679,18 @@ class AnthropicHandler:
                     elif etype == "message_stop":
                         pass
 
+            # a stream that ended without a stop reason: the finished blocks are still the model's calls
+            for call_chunk in build_tool_calls(_pending_calls):
+                yield call_chunk
+
             yield make_anthropic_usage_chunk(
                 input_tokens=_input_tokens, output_tokens=_output_tokens,
                 cache_read_tokens=_cache_read_tokens, cache_creation_tokens=_cache_write_tokens,
                 provider=PROVIDER_NAME, model=self.model,
             )
+            _record = _record_from_blocks(_wire_blocks, self.model)
+            if _record is not None:
+                yield _record
 
         except Exception as exc:
             _err_type = classify_error(exc)

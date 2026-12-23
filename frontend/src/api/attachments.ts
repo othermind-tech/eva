@@ -19,6 +19,14 @@ export const attachmentsApi = {
     }).then(r => r.data)
   },
 
+  // DB-05: the library. Each file says how many conversations use it (`linked_conversations`, 0 = none).
+  list: (projectId?: string): Promise<AttachmentResponse[]> =>
+    get<AttachmentResponse[]>('/attachments', projectId ? { params: { project_id: projectId } } : undefined),
+
+  // Deletes the file and its row. Links in conversations are NOT removed: the text already injected stays, an image is no longer shown on later turns.
+  remove: (attachmentId: string): Promise<{ status: string; deleted_attachment_id: string }> =>
+    del<{ status: string; deleted_attachment_id: string }>(`/attachments/${attachmentId}`),
+
   // ── Conversation Links ──────────────────────────────────────
 
   // Link an attachment, conversation ref, or execution ref to a conversation

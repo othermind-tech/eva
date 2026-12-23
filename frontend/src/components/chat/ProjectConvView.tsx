@@ -3,6 +3,8 @@ import { ChevronRight, MessageSquare } from 'lucide-react'
 import { useChatStore } from '@/store/chatStore'
 import MessageList from './MessageList'
 import MessageInput from './MessageInput'
+import MessageActionsLayer from './MessageActionsLayer'
+import { useMessageActions } from '@/hooks/useMessageActions'
 
 export default function ProjectConvView({ onBack }: { onBack: () => void }) {
   const messages         = useChatStore(s => s.messages)
@@ -10,6 +12,9 @@ export default function ProjectConvView({ onBack }: { onBack: () => void }) {
   const projectConvTitle = useChatStore(s => s.projectConvTitle)
   const messagesLoadError = useChatStore(s => s.messagesLoadError)
   const [draft, setDraft] = useState('')
+  // Edit, retry, rewind, fork and summarize work in a project conversation the same way as in plain chat.
+  const messageActions = useMessageActions({ setDraft })
+  const { handleEditSend, handleRetry } = messageActions
   const scrollRef         = useRef<HTMLDivElement>(null)
   const bottomRef         = useRef<HTMLDivElement>(null)
 
@@ -24,13 +29,13 @@ export default function ProjectConvView({ onBack }: { onBack: () => void }) {
         <button
           onClick={onBack}
           className="flex items-center gap-1 text-xs shrink-0"
-          style={{ color: 'var(--text-muted)', background: 'none', border: 'none', cursor: 'pointer', padding: '2px 6px 2px 0', marginRight: 4 }}
-          onMouseEnter={e => (e.currentTarget.style.color = 'var(--eva-primary)')}
-          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+          style={{ color: 'var(--text-3)', background: 'none', border: 'none', cursor: 'pointer', padding: '2px 6px 2px 0', marginRight: 4 }}
+          onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
+          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
         >
           <ChevronRight size={11} style={{ transform: 'rotate(180deg)' }} /> Conversations
         </button>
-        <div className="dh-icon" style={{ background: 'rgba(0,201,255,0.08)', borderColor: 'rgba(0,201,255,0.2)', color: 'var(--eva-primary)' }}>
+        <div className="dh-icon" style={{ background: 'color-mix(in srgb, var(--accent) 8%, transparent)', borderColor: 'color-mix(in srgb, var(--accent) 20%, transparent)', color: 'var(--accent)' }}>
           <MessageSquare size={20} />
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -43,19 +48,23 @@ export default function ProjectConvView({ onBack }: { onBack: () => void }) {
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0 }}>
         <div ref={scrollRef} style={{ flex: 1, overflowY: 'auto' }}>
           {messages.length === 0 && messagesLoadError ? (
-            <p className="text-xs text-center py-8" style={{ color: 'var(--danger)' }}>
+            <p className="text-xs text-center py-8" style={{ color: 'var(--bad)' }}>
               {messagesLoadError}
             </p>
           ) : messages.length === 0 ? (
-            <p className="text-xs text-center py-8" style={{ color: 'var(--text-muted)' }}>
+            <p className="text-xs text-center py-8" style={{ color: 'var(--text-3)' }}>
               No messages in this conversation.
             </p>
           ) : (
-            <MessageList messages={messages} />
+            <MessageList
+              messages={messages} onEditSend={handleEditSend} onRetry={handleRetry}
+              onRewind={messageActions.openRewind} onFork={messageActions.fork} onSummarize={messageActions.summarize}
+            />
           )}
           <div ref={bottomRef} />
         </div>
-        <div className="shrink-0 px-3 pb-3 pt-2" style={{ borderTop: '1px solid var(--border-dim)' }}>
+        <div className="shrink-0 px-3 pb-3 pt-2" style={{ borderTop: '1px solid var(--border)' }}>
+          <MessageActionsLayer actions={messageActions} />
           <MessageInput value={draft} onChange={setDraft} />
         </div>
       </div>

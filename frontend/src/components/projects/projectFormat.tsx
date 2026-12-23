@@ -1,3 +1,4 @@
+import { serverTime } from '@/lib/serverTime'
 import { useState } from 'react'
 import { ChevronDown, ChevronRight, Folder, FolderOpen, File, FileText, FileCode, Trash2, Check, X } from 'lucide-react'
 import type { ProjectFile } from '@/api/projects'
@@ -10,16 +11,16 @@ export function copyPath(text: string) {
 
 export function daemonHealth(daemons: { lifecycle_status: string }[]) {
   const count  = daemons.length
-  if (count === 0) return { label: '—', color: 'var(--text-muted)' }
+  if (count === 0) return { label: '—', color: 'var(--text-3)' }
   const active = daemons.filter(d => d.lifecycle_status === 'running').length
-  if (active === count) return { label: `${active} active`,            color: 'var(--success)' }
-  if (active === 0)     return { label: 'all paused',                  color: 'var(--danger)'  }
-  return                       { label: `${active} of ${count} active`, color: 'var(--amber)'  }
+  if (active === count) return { label: `${active} active`,            color: 'var(--ok)' }
+  if (active === 0)     return { label: 'all paused',                  color: 'var(--bad)'  }
+  return                       { label: `${active} of ${count} active`, color: 'var(--warn)'  }
 }
 
 export function relativeDate(iso: string): string {
   try {
-    const diff = Date.now() - new Date(iso).getTime()
+    const diff = Date.now() - serverTime(iso).getTime()
     const mins  = Math.floor(diff / 60_000)
     const hours = Math.floor(diff / 3_600_000)
     const days  = Math.floor(diff / 86_400_000)
@@ -116,19 +117,19 @@ export function FileTreeNode({
           onClick={() => setOpen(o => !o)}
           className="flex items-center gap-1.5 w-full text-left py-1 rounded-lg transition-colors group"
           style={{ paddingLeft: indent + 4 }}
-          onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.04)')}
+          onMouseEnter={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--text) 4%, transparent)')}
           onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
         >
           {open
-            ? <ChevronDown  size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-            : <ChevronRight size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />}
+            ? <ChevronDown  size={11} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
+            : <ChevronRight size={11} style={{ color: 'var(--text-3)', flexShrink: 0 }} />}
           {open
-            ? <FolderOpen size={13} style={{ color: 'var(--amber)', flexShrink: 0 }} />
-            : <Folder     size={13} style={{ color: 'var(--amber)', flexShrink: 0 }} />}
-          <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-secondary)' }}>
+            ? <FolderOpen size={13} style={{ color: 'var(--warn)', flexShrink: 0 }} />
+            : <Folder     size={13} style={{ color: 'var(--warn)', flexShrink: 0 }} />}
+          <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-2)' }}>
             {node.name}
           </span>
-          <span className="text-xs ml-1 shrink-0" style={{ color: 'var(--text-muted)', fontSize: 10 }}>
+          <span className="text-xs ml-1 shrink-0" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
             {node.children.length}
           </span>
         </button>
@@ -157,7 +158,7 @@ export function FileTreeNode({
       {openToast && (
         <div
           className="absolute left-4 -top-7 z-50 px-3 py-1 rounded-lg text-xs whitespace-nowrap pointer-events-none"
-          style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-mid)', color: 'var(--text-secondary)', boxShadow: '0 4px 16px rgba(0,0,0,0.4)' }}
+          style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text-2)', boxShadow: 'var(--shadow-pop)' }}
         >
           {openToast}
         </div>
@@ -166,50 +167,50 @@ export function FileTreeNode({
         className="flex items-center gap-2 py-1 rounded-lg group transition-colors cursor-pointer"
         style={{ paddingLeft: indent + 4 }}
         onClick={handleOpenFile}
-        onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
+        onMouseEnter={e => (e.currentTarget.style.background = 'color-mix(in srgb, var(--text) 6%, transparent)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
         title={workspaceRoot ? `${workspaceRoot}/${file.path}` : file.path}
       >
       <FileIcon path={file.path} size={11} />
-      <span className="text-xs flex-1 truncate font-mono" style={{ color: 'var(--text-primary)', fontSize: 11 }} title={file.path}>
+      <span className="text-xs flex-1 truncate font-mono" style={{ color: 'var(--text)', fontSize: 'var(--fs-xs)' }} title={file.path}>
         {node.name}
       </span>
       {/* source badge */}
       <span className="shrink-0" style={{
-        fontSize: 9, fontWeight: 600, padding: '1px 5px', borderRadius: 99,
-        background: file.source === 'uploaded'  ? 'rgba(245,158,11,0.1)'
-                  : file.source === 'knowledge' ? 'rgba(124,108,243,0.12)'
-                  : 'rgba(0,201,255,0.08)',
-        color:      file.source === 'uploaded'  ? 'var(--amber)'
+        fontSize: 'var(--fs-xs)', fontWeight: 600, padding: '1px 5px', borderRadius: '999px',
+        background: file.source === 'uploaded'  ? 'color-mix(in srgb, var(--warn) 10%, transparent)'
+                  : file.source === 'knowledge' ? 'color-mix(in srgb, var(--neural) 12%, transparent)'
+                  : 'color-mix(in srgb, var(--accent) 8%, transparent)',
+        color:      file.source === 'uploaded'  ? 'var(--warn)'
                   : file.source === 'knowledge' ? 'var(--neural)'
-                  : 'var(--eva-primary)',
+                  : 'var(--accent)',
         border:     `1px solid ${
-          file.source === 'uploaded'  ? 'rgba(245,158,11,0.25)'
-          : file.source === 'knowledge' ? 'rgba(124,108,243,0.28)'
-          : 'rgba(0,201,255,0.2)'
+          file.source === 'uploaded'  ? 'color-mix(in srgb, var(--warn) 25%, transparent)'
+          : file.source === 'knowledge' ? 'color-mix(in srgb, var(--neural) 28%, transparent)'
+          : 'color-mix(in srgb, var(--accent) 20%, transparent)'
         }`,
       }}>
         {file.source}
       </span>
-      <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)', fontSize: 10 }}>{formatBytes(file.size)}</span>
-      <span className="text-xs shrink-0 font-mono" style={{ color: 'var(--text-muted)', fontSize: 10 }} title={new Date(file.modified_at).toLocaleString()}>
+      <span className="text-xs shrink-0" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>{formatBytes(file.size)}</span>
+      <span className="text-xs shrink-0 font-mono" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }} title={new Date(file.modified_at).toLocaleString()}>
         {fmtRelTime(file.modified_at)}
       </span>
       {/* delete — uploaded only; stop propagation so click doesn't trigger openFile */}
       {file.source === 'uploaded' && (
         confirmFile === file.path ? (
           <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
-            <span className="text-xs" style={{ color: 'var(--danger)', fontSize: 10 }}>Delete?</span>
-            <button onClick={() => onDelete(file.path)} className="w-5 h-5 flex items-center justify-center rounded" style={{ color: 'var(--danger)', background: 'rgba(255,77,109,0.1)' }}><Check size={9} /></button>
-            <button onClick={() => setConfirmFile(null)} className="w-5 h-5 flex items-center justify-center rounded" style={{ color: 'var(--text-muted)' }}><X size={9} /></button>
+            <span className="text-xs" style={{ color: 'var(--bad)', fontSize: 'var(--fs-xs)' }}>Delete?</span>
+            <button onClick={() => onDelete(file.path)} className="w-5 h-5 flex items-center justify-center rounded" style={{ color: 'var(--bad)', background: 'color-mix(in srgb, var(--bad) 10%, transparent)' }}><Check size={9} /></button>
+            <button onClick={() => setConfirmFile(null)} className="w-5 h-5 flex items-center justify-center rounded" style={{ color: 'var(--text-3)' }}><X size={9} /></button>
           </div>
         ) : (
           <button
             onClick={e => { e.stopPropagation(); setConfirmFile(file.path) }}
             className="w-5 h-5 flex items-center justify-center rounded opacity-0 group-hover:opacity-100 transition-opacity"
-            style={{ color: 'var(--text-muted)' }}
-            onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
-            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+            style={{ color: 'var(--text-3)' }}
+            onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
+            onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
           >
             <Trash2 size={10} />
           </button>
@@ -221,7 +222,7 @@ export function FileTreeNode({
 }
 
 export function fmtRelTime(iso: string): string {
-  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000)
+  const mins = Math.floor((Date.now() - serverTime(iso).getTime()) / 60000)
   if (mins < 1)  return 'just now'
   if (mins < 60) return `${mins}m ago`
   const hrs = Math.floor(mins / 60)
@@ -233,7 +234,7 @@ export function FileIcon({ path, size = 12 }: { path: string; size?: number }) {
   const ext = path.split('.').pop()?.toLowerCase() ?? ''
   const codeExts = ['py', 'ts', 'tsx', 'js', 'jsx', 'sh', 'json', 'yaml', 'yml', 'toml', 'css', 'html', 'rs', 'go', 'java', 'cpp', 'c', 'rb']
   const textExts = ['md', 'txt', 'csv', 'log', 'rst', 'pdf', 'doc', 'docx']
-  if (codeExts.includes(ext)) return <FileCode size={size} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
+  if (codeExts.includes(ext)) return <FileCode size={size} style={{ color: 'var(--accent)', flexShrink: 0 }} />
   if (textExts.includes(ext)) return <FileText size={size} style={{ color: 'var(--neural)', flexShrink: 0 }} />
-  return <File size={size} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+  return <File size={size} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
 }

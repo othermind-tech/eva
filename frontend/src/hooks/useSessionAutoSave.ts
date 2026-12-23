@@ -15,6 +15,7 @@ export function useSessionAutoSave(): void {
   const isDirty        = useSessionStore(s => s.isDirty)
   const setConfig       = useSessionStore(s => s.setConfig)
   const markClean        = useSessionStore(s => s.markClean)
+  const addNotices       = useSessionStore(s => s.addNotices)
   const setSaveStatus     = useSessionStore(s => s.setSaveStatus)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -28,6 +29,8 @@ export function useSessionAutoSave(): void {
         .then(data => {
           // Sync back any fields the backend adjusted (e.g. reasoning snapped to nearest supported level)
           if (data.reasoning !== config.reasoning) setConfig({ reasoning: data.reasoning ?? null })
+          // Anything the server changed on the user's behalf comes back as warnings: show them
+          if (data.warnings?.length) addNotices(data.warnings)
           markClean()
           setSaveStatus('saved')
           if (flashTimerRef.current) clearTimeout(flashTimerRef.current)

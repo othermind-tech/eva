@@ -109,7 +109,7 @@ def _detect_shell() -> str:
     return "unknown"
 
 
-def _build_environment_context(session: dict, working_folder_kind: Optional[str] = None) -> str:
+def _build_environment_context(session: dict, working_folder_kind: Optional[str] = None, scratch_line: str = "") -> str:
     """
     Return the formatted ## 🖥 Environment block for system prompt injection.
 
@@ -195,6 +195,17 @@ def _build_environment_context(session: dict, working_folder_kind: Optional[str]
             f"- **Working folder:** {which} -- relative paths given to the file tools and to a "
             f"command's `cwd` resolve here. Use relative paths (for example `src/app.py`) rather "
             f"than guessing absolute ones."
+        )
+    if scratch_line:                       # P-27: where the run's scratch is (a relative path), and that it does not last
+        lines.append(scratch_line)
+    from config import settings as _settings  # noqa: PLC0415  (read at call time)
+    if getattr(_settings, "STORE_BUILD", False):
+        # MSIX package: writes under AppData and HKCU by a tool are redirected into the package's private storage.
+        lines.append(
+            "- **Installing things:** this app runs as a packaged (MSIX) Windows app, so what a command installs for the user (`npm -g`, "
+            "`pip install --user`, anything written under AppData or the user registry) can end up in private storage that the user's "
+            "own terminal and other apps do not see, and that is removed when EVA is uninstalled. Install into the project instead "
+            "(a virtual environment, a local `node_modules`)."
         )
     if location:
         lines.append(f"- **Location:** {location}")

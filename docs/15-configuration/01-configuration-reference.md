@@ -4,13 +4,13 @@ EVA has extensive platform fine-tuning available. Every feature has a built-in d
 
 A power user can override any of these defaults by placing an `eva.env` file in the right location and adding the values they want to change. EVA reads this file on every startup. Only include the settings you want to override — everything else continues using the built-in default.
 
-> **Provider API keys do not go here.** API keys for Groq, OpenAI, Anthropic, and all other cloud providers are stored in Windows Credential Manager — configured through the EVA UI (Account → API Keys). Never paste an API key into `eva.env`. This file is for non-secret runtime configuration only.
+> **Provider API keys do not go here.** API keys for Groq, OpenAI, Anthropic, and all other cloud providers are stored in Windows Credential Manager — configured through the EVA UI (Settings → API keys). Never paste an API key into `eva.env`. This file is for non-secret runtime configuration only.
 
 ---
 
 ## Where to put eva.env
 
-`eva.env` goes in the **EVA application data folder** on your machine. On Windows, open File Explorer, click the address bar, type `%APPDATA%\EVA` and press Enter — that is the folder where the file belongs.
+`eva.env` goes in the **EVA application data folder** on your machine. On Windows, open File Explorer, click the address bar, type `%USERPROFILE%\.eva` and press Enter — that is the folder where the file belongs.
 
 EVA also creates and writes to this file automatically for certain settings you configure through the UI — for example, saving an Ollama host URL writes that value into `eva.env` directly. If the file already exists from that, open it and add your overrides alongside whatever EVA has already written. If it doesn't exist yet, create a new text file named `eva.env` in that folder.
 
@@ -27,6 +27,8 @@ The ports EVA runs on aren't part of `eva.env` — the app window itself needs t
 
 Only needed if the default port is already in use by something else on your machine — EVA's startup failure dialog names the port and suggests this if that happens.
 
+Only one EVA can use a data folder at a time: a second copy refuses to start. `EVA_INSTANCE_LOCK_WAIT_SECONDS` (default `10`) is how long a starting EVA waits for one that is still closing, as happens during an update.
+
 ---
 
 ## Format
@@ -41,7 +43,8 @@ Copy the block below, save it as `eva.env` in the correct location, uncomment th
 
 ```bash
 # ─── Agent engine ─────────────────────────────────────────────────────────────
-# MAX_REACT_STEPS=8
+# MAX_REACT_STEPS=15
+# EVA_STEP_HARD_CEILING=300
 # EVA_FIRST_CHUNK_TIMEOUT_S=120
 # EVA_INTER_CHUNK_TIMEOUT_S=30
 # CONTEXT_WATCHDOG_TRIGGER_RATIO=0.85
@@ -186,12 +189,13 @@ Copy the block below, save it as `eva.env` in the correct location, uncomment th
 
 # ─── Logging ──────────────────────────────────────────────────────────────────
 # EVA_LOG_DIR=./logs
-# EVA_LOG_SERVER_MAX_BYTES=52428800
-# EVA_LOG_OBS_MAX_BYTES=104857600
-# EVA_LOG_ERROR_MAX_BYTES=10485760
-# EVA_LOG_SERVER_BACKUP_COUNT=30
-# EVA_LOG_OBS_BACKUP_COUNT=60
-# EVA_LOG_ERROR_BACKUP_COUNT=90
+# EVA_LOG_SERVER_MAX_BYTES=26214400
+# EVA_LOG_OBS_MAX_BYTES=26214400
+# EVA_LOG_ERROR_MAX_BYTES=5242880
+# EVA_LOG_SERVER_BACKUP_COUNT=16
+# EVA_LOG_OBS_BACKUP_COUNT=12
+# EVA_LOG_ERROR_BACKUP_COUNT=40
+# EVA_LOG_MAX_AGE_DAYS=30
 # EVA_LOG_OBS_PROPAGATE=false
 
 # ─── Low-level infrastructure (change only if you know what you're doing) ──────
@@ -220,6 +224,104 @@ Copy the block below, save it as `eva.env` in the correct location, uncomment th
 # CLEANUP_RETRY_MAX_ATTEMPTS=3
 # CLEANUP_RETRY_BASE_DELAY_SECONDS=60
 # CLEANUP_RETRY_MAX_DELAY_SECONDS=300
+
+# ─── Questions, task suggestions and chat messages ─────────────────────────────
+# QUESTION_TIMEOUT_SECONDS=3600
+# TASK_SUGGESTIONS_PER_RUN=3
+# TASK_SUGGESTIONS_OPEN_PER_CONVERSATION=10
+# TASK_SUGGESTIONS_OPEN_PER_USER=100
+# TASK_SUGGESTION_OPEN_DAYS=14
+# TASK_SUGGESTIONS_KEEP_DAYS=30
+# CHAT_MESSAGES_PER_PAIR_PER_HOUR=20
+# CHAT_MESSAGE_WAKES_IN_A_ROW=3
+# CHAT_MESSAGE_MAX_CHARS=4000
+# CHAT_MESSAGE_MAX_PATHS=10
+# CHAT_MESSAGE_REPORT_CHARS=3000
+# CHAT_MESSAGES_KEEP_DAYS=30
+# EVA_MAX_SUBAGENT_DEPTH=3
+# DELEGATE_OUTPUT_SCHEMA_RETRIES=1
+# DELEGATE_OUTPUT_SCHEMA_MAX_CHARS=10000
+
+# ─── Safety and approvals ──────────────────────────────────────────────────────
+# PROTECTED_PATHS_DEFAULTS_ENABLED=true
+# POLICY_PROPOSAL_TTL_DAYS=7
+# APPROVAL_CANCEL_POLL_SECONDS=1
+# APPROVAL_CONTENT_PREVIEW_MAX_LEN=4000
+# EVA_API_RATE_LIMIT_MAX_CALLS=600
+# EVA_API_RATE_LIMIT_WINDOW_SECONDS=60
+# EVA_CHAT_RATE_LIMIT_MAX_CALLS=30
+# EVA_CHAT_RATE_LIMIT_WINDOW_SECONDS=60
+
+# ─── Database copies and custom tools ──────────────────────────────────────────
+# EVA_DB_MIGRATION_BACKUP=1
+# EVA_DB_MIGRATION_BACKUPS_KEEP=3
+# EVA_CUSTOM_TOOLS=1
+# EVA_CUSTOM_TOOLS_DIR=
+
+# ─── Storage, cleanup and scratch space ────────────────────────────────────────
+# EVA_MIN_FREE_DISK_MB=2048
+# EVA_STORAGE_REPORT_MAX_ENTRIES=500000
+# EVA_STORAGE_REPORT_MAX_SECONDS=15
+# EVA_CLEANUP_MIN_AGE_MINUTES=60
+# EVA_CLEANUP_TRASH_DAYS=7
+# EVA_CLEANUP_TRASH_MAX_ITEM_MB=100
+# EVA_CLEANUP_TRASH_MAX_TOTAL_MB=1024
+# EVA_CLEANUP_EMPTY_CHAT_DAYS=7
+# EVA_CLEANUP_FAILED_CHAT_DAYS=7
+# EVA_CLEANUP_IDLE_CHAT_DAYS=180
+# EVA_CLEANUP_SCRATCH_DAYS=30
+# EVA_CLEANUP_DB_MIN_RECLAIM_MB=5
+# EVA_CLEANUP_LOG_MAX_ENTRIES=500
+# SCRATCH_CHAT_DAYS=7
+# SCRATCH_FAILED_RUN_DAYS=3
+
+# ─── Conversation record, restore points and rewind ────────────────────────────
+# EVA_TRANSCRIPTS_DIR=
+# EVA_TRASH_DIR=
+# EVA_TRANSCRIPT_SEGMENT_MAX_BYTES=8388608
+# EVA_TRANSCRIPT_SEGMENT_MAX_RECORDS=5000
+# EVA_TRANSCRIPT_BLOB_THRESHOLD_BYTES=32768
+# EVA_TRANSCRIPT_SUPERSEDED_RETENTION_DAYS=7
+# EVA_TRANSCRIPT_DAEMON_RUNS_KEEP=50
+# EVA_TRANSCRIPT_DAEMON_RUNS_PROTECT_DAYS=30
+# EVA_RESTORE_ENABLED=true
+# EVA_RESTORE_STRICT=false
+# EVA_RESTORE_MAX_FILE_BYTES=52428800
+# EVA_RESTORE_MAX_STORE_BYTES=1073741824
+# EVA_RESTORE_MAX_DIR_FILES=20000
+# EVA_RESTORE_MAX_DIR_BYTES=524288000
+# EVA_RESTORE_SCAN_MAX_FILES=20000
+# EVA_RESTORE_BASELINE_ENABLED=false
+# EVA_FORK_COPY_MAX_BYTES=209715200
+# EVA_METRICS_RETENTION_DAYS=90
+
+# ─── Daemons: schedules, queue and scripts ─────────────────────────────────────
+# DAEMON_QUEUE_MAX_EVENT_RUNS=10
+# DAEMON_SCHEDULE_MIN_GAP_SECONDS=3600
+# DAEMON_AGENT_SCHEDULE_MIN_GAP_SECONDS=60
+# DAEMON_CATCH_UP_WINDOW_DAYS=7
+# DAEMON_CATCH_UP_AFTER_SECONDS=300
+# DAEMON_SCHEDULE_JITTER_SECONDS=120
+# EVA_SCRIPT_TIMEOUT_SECONDS=300
+# EVA_SCRIPT_MAX_OUTPUT_BYTES=65536
+# EVA_SCRIPT_MAX_BYTES=262144
+# EVA_SCRIPT_AGENT_MAX_CHARS=8000
+# EVA_SCRIPT_RETRY_EXIT_CODE=75
+# EVA_SCRIPT_PYTHON=
+
+# ─── Models, images and plans ──────────────────────────────────────────────────
+# EVA_OPENAI_API=responses
+# EVA_IMAGE_DESCRIBE_ENABLED=true
+# EVA_IMAGE_DESCRIBE_TIMEOUT_SECONDS=45
+# EVA_IMAGE_DESCRIBE_MAX_TOKENS=700
+# EVA_IMAGE_DESCRIBE_MAX_CHARS=1500
+# DEEPSEEK_PEAK_MULTIPLIER=2.0
+# DEEPSEEK_PEAK_HOURS_UTC=1-4,6-10
+# DEEPSEEK_OFFPEAK_DATES=
+# MALFORMED_TOOL_CALL_MAX_CONSECUTIVE=1
+# MALFORMED_TOOL_CALL_MAX_TOTAL=5
+# PEV_MAX_CONSECUTIVE_STEP_ERRORS=2
+# PEV_PLAN_VERIFIER_RESULT_CLIP_CHARS=200
 ```
 
 Restart the EVA app for changes to take effect.
@@ -242,8 +344,9 @@ These are EVA's hardcoded starting-point values, defined in `config/settings.py`
 | `agent_mode` | `auto` | How the intent router classifies messages. `auto` = decide dynamically; `chat` = always conversational; `plan_execute` = always run the Plan→Execute→Verify loop. |
 | `require_plan_approval` | `false` | When `true`, the PEV runner pauses after generating a plan and waits for a user decision — approve as generated, edit and approve, or reject — before executing any steps. |
 | `pii_redaction_enabled` | `false` | When `true`, emails, phone numbers, SSNs and card, bank, passport and licence numbers in your messages are replaced with placeholders (e.g. `<EMAIL_ADDRESS>`) before the message is stored, journaled or sent to the model. Names, locations and dates are deliberately left alone. Detection runs entirely on your machine. See [Privacy & Security](../16-appendix/02-privacy-and-security.md). |
-| `pev_lookahead_skip_enabled` | `true` | When `true`, a Plan-Execute-Verify step whose work an earlier step already accomplished is skipped instead of re-run. Never skips the plan's final step. Shown as **Skip completed steps** in Session settings. |
-| `max_step_extensions` | `2` | Number of times a PEV step's reasoning loop may be extended past `MAX_REACT_STEPS` when you choose "Continue" at the step-limit gate. `0` disables the gate — EVA always stops at the limit instead of asking. |
+| `pev_lookahead_skip_enabled` | `true` | When `true`, a Plan-Execute-Verify step whose work an earlier step already accomplished is skipped instead of re-run. Never skips the plan's final step. Shown as **Skip completed steps** in Settings → Behaviour. |
+| `max_step_extensions` | `2` | Number of times a task may be extended past `MAX_REACT_STEPS` when you choose **Allow more** at the step-limit question. `0` means EVA stops at the limit and gives its best answer instead of asking. Shown as **Step extensions** in Settings → Behaviour. |
+| `step_limit_mode` | `ask` | `ask` pauses at the step limit and asks you; `keep_going` passes the limit without asking (never for daemons), up to `EVA_STEP_HARD_CEILING`. Shown as **When a task reaches its step limit** in Settings → Behaviour. |
 | `user_memory_enabled` | `true` | Whether EVA extracts and injects user-level memory facts. |
 | `agent_memory_enabled` | `true` | Whether EVA uses shared agent-scope memory across conversations. |
 | `agent_scope_key` | `null` | Default scope key for agent memory. `null` = disabled until set. Automatically linked to the active project when one is open. |
@@ -262,7 +365,8 @@ Controls the core agent loop and provider timeout behaviour.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `MAX_REACT_STEPS` | `8` | Maximum iterations the ReAct loop may run per execution. Increase for complex multi-step tasks; lower to prevent runaway loops on simpler workloads. In PEV mode, reaching this limit can trigger the step-limit "Continue?" gate — see `max_step_extensions` above. |
+| `MAX_REACT_STEPS` | `15` | Maximum iterations the ReAct loop may run per execution. Increase for complex multi-step tasks; lower to prevent runaway loops on simpler workloads. Reaching this limit triggers the step-limit question — see `max_step_extensions` and `step_limit_mode` above. |
+| `EVA_STEP_HARD_CEILING` | `300` | Safety ceiling: the most tool calls EVA will make in one task without checking with you, even when you chose **Keep going**. At the ceiling it asks again. |
 | `EVA_FIRST_CHUNK_TIMEOUT_S` | `120` | Seconds to wait for the very first token from a provider before treating it as a timeout. Reasoning models (Claude extended-thinking, DeepSeek-R1, o3) can be silent for 60–90 s while thinking — 120 s is the safe default. |
 | `EVA_INTER_CHUNK_TIMEOUT_S` | `30` | Seconds allowed between consecutive tokens once streaming has started. A 30 s gap almost always means a TCP stall — this fires the fallback chain. |
 | `CONTEXT_WATCHDOG_TRIGGER_RATIO` | `0.85` | Once the running conversation reaches this fraction of the model's context window, EVA compresses older tool-call history in place to free up room, keeping the most recent exchange intact. |
@@ -462,6 +566,138 @@ Settings for background processes (`background_process`) and paused tasks (`sche
 
 ---
 
+## Questions, suggestions and chat messages
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `QUESTION_TIMEOUT_SECONDS` | `3600` | How long a question EVA asks you with its question card waits for an answer. Nobody answering does not end the run: EVA is told you may be away and carries on or stops |
+| `TASK_SUGGESTIONS_PER_RUN` | `3` | Most suggested-task cards one run may offer (withdrawing one buys no more) |
+| `TASK_SUGGESTIONS_OPEN_PER_CONVERSATION` | `10` | Most open (not yet started or dismissed) suggestions one conversation may hold |
+| `TASK_SUGGESTIONS_OPEN_PER_USER` | `100` | Most open suggestions you may hold across all conversations |
+| `TASK_SUGGESTION_OPEN_DAYS` | `14` | An open suggestion nobody acted on expires after this many days |
+| `TASK_SUGGESTIONS_KEEP_DAYS` | `30` | A settled suggestion (started, dismissed, withdrawn, expired) is deleted this many days later |
+| `CHAT_MESSAGES_PER_PAIR_PER_HOUR` | `20` | Most messages a parent and a child chat may exchange per hour, in both directions. Automatic reports don't count |
+| `CHAT_MESSAGE_WAKES_IN_A_ROW` | `3` | Most times messages may wake one chat in a row without you writing in it. Past it, a message waits for the chat's next turn and you are told |
+| `CHAT_MESSAGE_MAX_CHARS` | `4000` | Longest message between chats; longer content goes by file path or the receiver reads the sender's chat |
+| `CHAT_MESSAGE_MAX_PATHS` | `10` | Most file paths one message may name |
+| `CHAT_MESSAGE_REPORT_CHARS` | `3000` | How much of a child's final answer is quoted in its automatic report |
+| `CHAT_MESSAGES_KEEP_DAYS` | `30` | Days a delivered message's row is kept (the chats' own records keep the message itself) |
+| `EVA_MAX_SUBAGENT_DEPTH` | `3` | How many levels below the main agent a subagent may delegate further |
+| `DELEGATE_OUTPUT_SCHEMA_RETRIES` | `1` | How many more times a helper whose answer doesn't match the requested answer format is asked again |
+| `DELEGATE_OUTPUT_SCHEMA_MAX_CHARS` | `10000` | Largest answer format (JSON schema) accepted |
+
+---
+
+## Safety and approvals
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `PROTECTED_PATHS_DEFAULTS_ENABLED` | `true` | Whether the built-in list of protected files (environment files, keys, credential files, EVA's own files) is in force. Your own patterns in Settings are separate and unaffected. See [Approvals](../02-conversations/04-approvals.md#protected-files) |
+| `POLICY_PROPOSAL_TTL_DAYS` | `7` | How long a proposed change to a project's rules waits for your decision before it expires and is never applied |
+| `APPROVAL_CANCEL_POLL_SECONDS` | `1` | How often a tool call waiting for your answer checks whether its run was cancelled meanwhile |
+| `APPROVAL_CONTENT_PREVIEW_MAX_LEN` | `4000` | How many characters of a long argument (a file's contents, a script) an approval card shows, for tools where that argument *is* what is being approved |
+| `EVA_API_RATE_LIMIT_MAX_CALLS` / `EVA_API_RATE_LIMIT_WINDOW_SECONDS` | `600` / `60` | Requests one account may make to the local API per window. `0` turns the limit off |
+| `EVA_CHAT_RATE_LIMIT_MAX_CALLS` / `EVA_CHAT_RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | Message sends (each starts a model run) one account may make per window. `0` turns the limit off |
+
+---
+
+## Database copies and custom tools
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `EVA_DB_MIGRATION_BACKUP` | `1` | Before an update changes the database's structure, EVA makes a checked copy into `backups\` in the data folder. It is skipped for a new database, one already up to date, or when there isn't enough free disk. If the copy fails, the update goes ahead (and the failure is logged). `0` turns it off |
+| `EVA_DB_MIGRATION_BACKUPS_KEEP` | `3` | How many of those copies are kept (the newest) |
+| `EVA_CUSTOM_TOOLS` | `1` | Load custom tools from the custom tools folder. `0` turns that off |
+| `EVA_CUSTOM_TOOLS_DIR` | `<data folder>\tools\custom` | Where custom tools are loaded from. The folder is never created for you, and a missing folder is fine. A file tool can't write there, and a shell command that writes there asks first, because the files run as code |
+
+---
+
+## Storage, cleanup and scratch space
+
+See [Storage and Cleanup](../14-analytics/02-storage-and-cleanup.md).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `EVA_MIN_FREE_DISK_MB` | `2048` | Free-space floor on the workspace drive. Below it EVA refuses to *start* uploads, file-writing tools and shell commands. Reading and deleting still work. `0` turns it off |
+| `EVA_STORAGE_REPORT_MAX_ENTRIES` | `500000` | Most files the storage report will count before marking a figure "at least" |
+| `EVA_STORAGE_REPORT_MAX_SECONDS` | `15` | Time budget for the storage report |
+| `EVA_CLEANUP_MIN_AGE_MINUTES` | `60` | The cleaner skips anything changed more recently than this |
+| `EVA_CLEANUP_TRASH_DAYS` | `7` | How long items stay in the trash |
+| `EVA_CLEANUP_TRASH_MAX_ITEM_MB` | `100` | An item larger than this is deleted outright, never moved to the trash |
+| `EVA_CLEANUP_TRASH_MAX_TOTAL_MB` | `1024` | The most one account's trash may hold; what wouldn't fit is deleted |
+| `EVA_CLEANUP_EMPTY_CHAT_DAYS` | `7` | The cleaner offers a never-used chat at least this old |
+| `EVA_CLEANUP_FAILED_CHAT_DAYS` | `7` | …a chat whose every run failed and is at least this old |
+| `EVA_CLEANUP_IDLE_CHAT_DAYS` | `180` | …a chat untouched for this long |
+| `EVA_CLEANUP_SCRATCH_DAYS` | `30` | Scratch files and restore points of a chat are offered when nothing changed for this many days |
+| `EVA_CLEANUP_DB_MIN_RECLAIM_MB` | `5` | The database is offered for compacting when at least this much of it is free space |
+| `EVA_CLEANUP_LOG_MAX_ENTRIES` | `500` | Lines kept in the cleaner's own log (never file paths) |
+| `SCRATCH_CHAT_DAYS` | `7` | A chat's scratch folder goes to the trash this many days after its last message |
+| `SCRATCH_FAILED_RUN_DAYS` | `3` | A failed or stopped daemon run keeps its scratch this many days, then it is deleted |
+
+---
+
+## Conversation record, restore points and rewind
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `EVA_TRANSCRIPTS_DIR` | `%USERPROFILE%\.eva\transcripts` (installed app) | Where the record of every conversation and daemon run is kept. Not in the workspace, by design |
+| `EVA_TRASH_DIR` | next to the record folder | Where cleaned-up items wait in the trash |
+| `EVA_TRANSCRIPT_SEGMENT_MAX_BYTES` | `8388608` (8 MB) | A record file is closed and a new one started at this size… |
+| `EVA_TRANSCRIPT_SEGMENT_MAX_RECORDS` | `5000` | …or this many entries, whichever comes first |
+| `EVA_TRANSCRIPT_BLOB_THRESHOLD_BYTES` | `32768` (32 KB) | A field larger than this is stored once, by content hash, and referenced |
+| `EVA_TRANSCRIPT_SUPERSEDED_RETENTION_DAYS` | `7` | Turns removed by a rewind, edit or retry are purged once no undo is offered and they are this old |
+| `EVA_TRANSCRIPT_DAEMON_RUNS_KEEP` | `50` | Run records kept per daemon |
+| `EVA_TRANSCRIPT_DAEMON_RUNS_PROTECT_DAYS` | `30` | A daemon run record is never pruned while it is younger than this |
+| `EVA_RESTORE_ENABLED` | `true` | Save restore points before file changes (what lets a rewind put files back) |
+| `EVA_RESTORE_STRICT` | `false` | When `true`, a file change is refused if its restore point can't be saved. When `false` it goes ahead and is marked "no restore point" |
+| `EVA_RESTORE_MAX_FILE_BYTES` | `52428800` (50 MB) | Largest file a restore point will save |
+| `EVA_RESTORE_MAX_STORE_BYTES` | `1073741824` (1 GB) | Most restore-point data per conversation |
+| `EVA_RESTORE_MAX_DIR_FILES` / `EVA_RESTORE_MAX_DIR_BYTES` | `20000` / `524288000` | Largest folder (files / bytes) EVA will save as one restore point |
+| `EVA_RESTORE_SCAN_MAX_FILES` | `20000` | Most files compared before and after a shell command |
+| `EVA_RESTORE_BASELINE_ENABLED` | `false` | When `true`, EVA saves a baseline of the folder at the first shell command, so a file a shell command overwrites can later be restored |
+| `EVA_FORK_COPY_MAX_BYTES` | `209715200` (200 MB) | A fork of a conversation with no project copies its scratch folder once, up to this size |
+| `EVA_METRICS_RETENTION_DAYS` | `90` | How long a finished run's detail is kept before it is folded into your usage totals. `0` = never by age |
+
+---
+
+## Daemons: schedules, queue and scripts
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `DAEMON_QUEUE_MAX_EVENT_RUNS` | `10` | How many webhook and event starts may wait behind a running daemon; further ones are refused |
+| `DAEMON_SCHEDULE_MIN_GAP_SECONDS` | `3600` | Least time between two runs of a clock schedule set from the screen |
+| `DAEMON_AGENT_SCHEDULE_MIN_GAP_SECONDS` | `60` | The same, for a schedule EVA sets through its daemon tools |
+| `DAEMON_CATCH_UP_WINDOW_DAYS` | `7` | A time missed while EVA was closed runs once, late, if it is at most this old; older ones are dropped |
+| `DAEMON_CATCH_UP_AFTER_SECONDS` | `300` | A run that starts later than this after its time counts as a catch-up and is marked with how late it was |
+| `DAEMON_SCHEDULE_JITTER_SECONDS` | `120` | A fixed per-daemon start delay (0 to this many seconds) so schedules don't all fire on the minute |
+| `EVA_SCRIPT_TIMEOUT_SECONDS` | `300` | Longest a script daemon's script may run |
+| `EVA_SCRIPT_MAX_OUTPUT_BYTES` | `65536` (64 KB) | Output kept per stream; the rest is dropped |
+| `EVA_SCRIPT_MAX_BYTES` | `262144` (256 KB) | Largest script that can be saved |
+| `EVA_SCRIPT_AGENT_MAX_CHARS` | `8000` | Longest script EVA may save itself, because you must be able to read all of it in the approval |
+| `EVA_SCRIPT_RETRY_EXIT_CODE` | `75` | The exit code a script uses to say "failed for now, try again" |
+| `EVA_SCRIPT_PYTHON` | *(auto)* | Name or path of the Python a script daemon should use; by default EVA picks the first interpreter that runs |
+
+---
+
+## Models, images and plans
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `EVA_OPENAI_API` | `responses` | Which OpenAI interface to use: `responses` (OpenAI's newer API) or `chat` (the older chat-completions API, as a way back) |
+| `EVA_IMAGE_DESCRIBE_ENABLED` | `true` | Write a short description of an image a tool returns, for later turns |
+| `EVA_IMAGE_DESCRIBE_TIMEOUT_SECONDS` | `45` | Time allowed for that description |
+| `EVA_IMAGE_DESCRIBE_MAX_TOKENS` | `700` | Most tokens the description may use |
+| `EVA_IMAGE_DESCRIBE_MAX_CHARS` | `1500` | Longest description kept |
+| `DEEPSEEK_PEAK_MULTIPLIER` | `2.0` | DeepSeek's peak price as a multiple of its off-peak price (used for cost estimates) |
+| `DEEPSEEK_PEAK_HOURS_UTC` | `1-4,6-10` | The peak hours, UTC, Monday to Friday |
+| `DEEPSEEK_OFFPEAK_DATES` | *(empty)* | Comma-separated dates (`2026-12-31,2027-01-01`) that are off-peak all day, such as Chinese public holidays on a weekday. Empty means such a day is priced at the peak rate |
+| `MALFORMED_TOOL_CALL_MAX_CONSECUTIVE` | `1` | A tool call whose arguments can't be read is not run and the model may try again; this caps how many replies in a row may do that |
+| `MALFORMED_TOOL_CALL_MAX_TOTAL` | `5` | …and how many in all within one loop |
+| `PEV_MAX_CONSECUTIVE_STEP_ERRORS` | `2` | This many plan steps in a row whose model call fails end the plan |
+| `PEV_PLAN_VERIFIER_RESULT_CLIP_CHARS` | `200` | The plan's final goal check also sees this many characters of each successful tool result. `0` turns it off |
+
+---
+
 ## Authentication & security
 
 | Key | Default | Description |
@@ -521,13 +757,14 @@ Login uses a dual-key limiter — both your IP address and your account name are
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `EVA_LOG_DIR` | `<project_root>/logs/` | Directory for all server log files. In packaged deployments, set this to a known writable path (e.g. `%APPDATA%\EVA\logs`) before starting the backend. |
-| `EVA_LOG_SERVER_MAX_BYTES` | `52428800` (50 MB) | Per-file size cap for the main server log before a mid-day rotation is triggered. |
-| `EVA_LOG_OBS_MAX_BYTES` | `104857600` (100 MB) | Per-file size cap for the observability log. |
-| `EVA_LOG_ERROR_MAX_BYTES` | `10485760` (10 MB) | Per-file size cap for the error log. |
-| `EVA_LOG_SERVER_BACKUP_COUNT` | `30` | Number of rotated server log files to retain. |
-| `EVA_LOG_OBS_BACKUP_COUNT` | `60` | Number of rotated observability log files to retain. |
-| `EVA_LOG_ERROR_BACKUP_COUNT` | `90` | Number of rotated error log files to retain. |
+| `EVA_LOG_DIR` | `<project_root>/logs/` | Directory for all server log files. In packaged deployments, set this to a known writable path (e.g. `%USERPROFILE%\.eva\logs`) before starting the backend. |
+| `EVA_LOG_SERVER_MAX_BYTES` | `26214400` (25 MB) | Per-file size cap for the main server log before a mid-day rotation is triggered. |
+| `EVA_LOG_OBS_MAX_BYTES` | `26214400` (25 MB) | Per-file size cap for the observability log. |
+| `EVA_LOG_ERROR_MAX_BYTES` | `5242880` (5 MB) | Per-file size cap for the error log. |
+| `EVA_LOG_SERVER_BACKUP_COUNT` | `16` | Number of rotated server log files to retain. |
+| `EVA_LOG_OBS_BACKUP_COUNT` | `12` | Number of rotated observability log files to retain. |
+| `EVA_LOG_ERROR_BACKUP_COUNT` | `40` | Number of rotated error log files to retain. |
+| `EVA_LOG_MAX_AGE_DAYS` | `30` | Rolled-over log files older than this many days are removed at startup and at every rollover, in addition to the file-count cap. `0` disables the age limit. |
 | `EVA_LOG_OBS_PROPAGATE` | `false` | When `true`, observability events also appear in `server.log`. Useful for local debugging; keep `false` in production for a clean log split. |
 
 ---

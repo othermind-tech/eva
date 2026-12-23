@@ -81,9 +81,9 @@ EVA connects to MCP servers over three transports. The right choice depends on w
 
 An MCP server can be either **global** or **project-scoped**.
 
-**Global servers** (the default) are available across all conversations regardless of which project is active. They appear in the MCP Servers panel. Add globally the tools you use in most of your work — a filesystem server, a general-purpose web search server, a code execution environment.
+**Global servers** (the default) are available across all conversations regardless of which project is active. They appear in **Capabilities → MCP servers**. Add globally the tools you use in most of your work — a filesystem server, a general-purpose web search server, a code execution environment.
 
-**Project-scoped servers** are tied to a specific project. They are available only within that project's conversations and are automatically paused when the project is paused or archived. They do not appear in the global MCP Servers panel — they are managed from the project browser under the **MCP** tab. Use project scope for servers that are specific to one codebase, client, or environment — a database MCP for a particular app, an internal API server for a specific team's services.
+**Project-scoped servers** are tied to a specific project. They are available only within that project's conversations and are automatically paused when the project is paused or archived. They do not appear in the global **MCP servers** list — they are managed from the project's **MCP** section. Use project scope for servers that are specific to one codebase, client, or environment — a database MCP for a particular app, an internal API server for a specific team's services.
 
 If the project is paused, project-scoped servers become unavailable until the project is resumed. If the project is archived, they remain suspended permanently.
 
@@ -91,7 +91,7 @@ If the project is paused, project-scoped servers become unavailable until the pr
 
 ## Adding a server
 
-Open the **MCP Servers** panel from the sidebar. Click **Add Server**.
+Open **Capabilities → MCP servers** (account menu → Capabilities). Click **Add Server**.
 
 Fill in the form:
 
@@ -132,7 +132,7 @@ There is nothing extra to configure — paste or enter the server's settings as 
 
 EVA ships one ready-made MCP server: **Playwright**, which gives the agent a real web browser. With it, EVA can open a page it just built, click through it, read the browser console for errors, look at failed network requests and take screenshots — then fix what it finds and check again. It is what lets EVA build, run, look at and correct a web app on its own.
 
-**It starts switched off.** Every new account gets a Playwright entry in the MCP Servers panel, disabled. Turning it on adds around 25 browser tools to every conversation, which costs some context, so it is opt-in — toggle it on when you want EVA to work with a browser. Existing accounts that don't have the entry yet can click **Restore default MCPs** in the panel header. It only adds what is missing and never overwrites anything you have changed.
+**It starts switched off.** Every new account gets a Playwright entry in **Capabilities → MCP servers**, disabled. Turning it on adds around 25 browser tools to every conversation, which costs some context, so it is opt-in — toggle it on when you want EVA to work with a browser. Existing accounts that don't have the entry yet can click **Restore default MCPs** in the panel header. It only adds what is missing and never overwrites anything you have changed.
 
 **What to expect:**
 - **Requirements** — Node.js must be installed (EVA runs the server through `npx`). On Windows it uses Microsoft Edge, which is on every install; elsewhere it uses Chrome. If Node is missing, *Restore default MCPs* tells you.
@@ -154,7 +154,7 @@ EVA checks the health of all configured servers automatically every 30 seconds. 
 | Disabled | Server is toggled off. No connection attempted. |
 | Amber — project paused | The server's project is paused. Server is unavailable until the project is resumed. |
 
-Click the **Refresh** button in the panel header to trigger an immediate health check and reload the server list. This does not trigger a tool sync — it updates health status only.
+Click the **Refresh** button in the page header to trigger an immediate health check and reload the server list. This does not trigger a tool sync — it updates health status only.
 
 ---
 

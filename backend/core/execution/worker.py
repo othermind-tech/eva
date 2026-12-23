@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from logging import getLogger
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,16 +25,11 @@ from core.tools.dynamic_registry import DynamicToolRegistry
 from core.mcp.manager import MCPManager
 
 from prompts.soul import build_platform_preamble, build_tool_disclosure_note
-from core.memory.provider import DBMemoryProvider
-from core.memory.provider_hybrid import HybridMemoryProvider
 from core.memory.long_term import LongTermMemoryInjector
-from core.memory.engine import MemoryEngine
 from core.memory.policies import policy_for
-from core.memory.conversation_journal import ConversationJournal
 from core.types import StatusChunk
 
 from core.agent_engine import AgentEngine
-from core.logging.message_logger import MessageLogger
 
 from config.settings import (
     hydrate_user_session_from_db,
@@ -46,6 +41,7 @@ from config.settings import (
     WATCHDOG_APPROVAL_TIMEOUT_SECONDS,
     WATCHDOG_PLAN_APPROVAL_TIMEOUT_SECONDS,
     WATCHDOG_STEP_EXTENSION_TIMEOUT_SECONDS,
+    WATCHDOG_INPUT_TIMEOUT_SECONDS,
     WORKER_HEARTBEAT_INTERVAL_SECONDS,
     WORKER_HEARTBEAT_KEY_TTL_SECONDS,
     WORKER_LIVENESS_TTL,
@@ -69,6 +65,22 @@ TOOL_CATEGORIES_BY_MODE: dict = {
     "agent":        None,   # all categories
     "plan_execute": None,   # all categories
 }
+
+def _wants_project_tools(execution_mode: str, resolved_project_id, project_status) -> bool:
+    """
+    A-23 (2026-11-18): does this execution get the "project" tools (project_artifact_read / project_artifact_write) that its
+    mode's category list leaves out? Yes for a chat that belongs to an ACTIVE project: the same condition under which the
+    project's context is injected, since a paused project runs as a standalone chat and an archived one is refused. A chat
+    with no project is unchanged. A mode with no category list (plan_execute, agent) already has every tool.
+    """
+    categories = TOOL_CATEGORIES_BY_MODE.get(execution_mode)
+    return (
+        categories is not None
+        and "project" not in categories
+        and bool(resolved_project_id)
+        and project_status == "active"
+    )
+
 
 # Modes where progressive disclosure is active (manifest + describe_tool).
 # In these modes, only describe_tool + promoted tools are sent per turn.
@@ -124,6 +136,8 @@ class _AgentAndHistory:
     # that closure during the agent's ReAct loop, well after this bundle
     # is built. The caller's later rollback check reads this same list.
     first_tool_step_msg_id: list
+    # TR-07: the conversation's writer; the cancel rollback reads which model call started the tools from it
+    record: Any = None
 
 
 # Q-01 Phase 4: moved to worker_context.py (flat sibling, matches every
@@ -132,6 +146,7 @@ class _AgentAndHistory:
 # `patch("core.execution.worker._build_manifest", ...)` /
 # `from core.execution.worker import _build_manifest` reference keeps
 # resolving unchanged.
+from core.execution.prompt_blocks import guarded_block   # Q-07
 from core.execution.worker_context import (  # noqa: E402
     _build_manifest,
     _detect_shell,
@@ -425,6 +440,7 @@ class ExecutionWorker:
             # setting (not shared with the other two) so each gate can be
             # adjusted on its own later.
             ExecutionStatus.AWAITING_STEP_EXTENSION.value: WATCHDOG_STEP_EXTENSION_TIMEOUT_SECONDS,
+            ExecutionStatus.AWAITING_INPUT.value:          WATCHDOG_INPUT_TIMEOUT_SECONDS,        # UX-03
         }
 
         logger.info(
@@ -633,6 +649,25 @@ class ExecutionWorker:
         try:
             await self._process_execution(execution_id)
         except Exception as exc:
+            # An error after the run had already ended (cancelled by the user, aborted, finished) is not a failed run: do not
+            # report it as one. Marking it failed is refused by the broker anyway, but the "execution.failed" event below
+            # was still published, so a run the user cancelled showed up as "Execution failed" in the notification drawer
+            # and woke any daemon subscribed to execution.failed.
+            ended_as = None
+            try:
+                _c = await redis_execution_registry.connect()
+                _d = await _c.hgetall(f"execution:{execution_id}")
+                ended_as = (_d or {}).get("status")
+            except Exception:
+                pass
+            if ended_as in ("cancelled", "aborted", "completed", "failed"):
+                logger.warning(
+                    "Worker error after the execution had already ended (%s) — not reporting it as a failure",
+                    ended_as,
+                    exc_info=exc,
+                    extra={"execution_id": execution_id},
+                )
+                return
             logger.error(
                 "Worker failed while processing execution",
                 exc_info=exc,
@@ -934,6 +969,12 @@ class ExecutionWorker:
         # can enforce project-scoped agent access at invocation time.
         execution.parent_project_id = resolved_project_id
 
+        # A-23: a chat that belongs to an active project also gets the project tools (see _wants_project_tools).
+        if _wants_project_tools(execution_mode, resolved_project_id, project_status):
+            if user_tools.add_category("project"):
+                for _tool_name in _explicit_tools:      # tools the user listed in the session are active from turn 1
+                    user_tools.promote(_tool_name)
+
         async with AsyncSessionLocal() as mcp_db:
             try:
                 mcp_errors = await MCPManager(registry=dynamic_registry).register_tools_for_user(
@@ -993,6 +1034,7 @@ class ExecutionWorker:
         dynamic_registry: DynamicToolRegistry,
         initial_message: str = "",
         working_folder_kind: Optional[str] = None,
+        scratch_line: str = "",
     ) -> str:
         """
         Assemble the full system prompt for this execution -- Tier 1
@@ -1011,15 +1053,11 @@ class ExecutionWorker:
         # B-054: per-conversation system_prompt (replaces session-level)
         base_system_prompt = ""
         if conversation_id and not conversation_id.startswith("daemon:"):
-            try:
+            with guarded_block("conversation_system_prompt", execution_id):                        # Q-07
                 async with AsyncSessionLocal() as _sp_db:
                     _convo = await DBRepo.get_conversation(_sp_db, conversation_id)
                     if _convo:
                         base_system_prompt = getattr(_convo, "system_prompt", None) or ""
-            except Exception as _sp_exc:
-                logger.debug(
-                    "B-054: could not resolve conversation system_prompt: %s", _sp_exc
-                )
         # ── Soul Layer: Three-Tier System Prompt Assembly (V5.0 Sprint 1/2) ────────
         # Tier 1: EVA Platform Preamble — always present; defines EVA's identity,
         #         operating principles, and (in conversational mode) progressive tool
@@ -1047,6 +1085,8 @@ class ExecutionWorker:
             )
         else:
             augmented_system_prompt = _platform_preamble
+        _prompt_blocks: dict[str, str] = {"preamble": _platform_preamble, "conversation": base_system_prompt}   # P-07: hashed, never logged
+        _volatile_texts: list[str] = []      # P-07: parts that change every minute (the date and time): left out of the prompt's hash
 
         # ------------------------------------------------------------
         # Inject Project context block (B-057)
@@ -1056,7 +1096,7 @@ class ExecutionWorker:
         # Non-fatal: failures are logged, execution proceeds without it.
         # ------------------------------------------------------------
         if resolved_project_id and project_status == "active":
-            try:
+            with guarded_block("project", execution_id, project_id=resolved_project_id):          # Q-07
                 from core.project.manager import ProjectManager as _PM  # noqa: PLC0415
                 project_block = _PM.load_context(
                     user_id=user_id,
@@ -1066,6 +1106,7 @@ class ExecutionWorker:
                 if project_block:
                     sep = "\n\n" if augmented_system_prompt else ""
                     augmented_system_prompt = augmented_system_prompt + sep + project_block
+                    _prompt_blocks["project"] = project_block
                     logger.debug(
                         "Project context injected into system prompt",
                         extra={
@@ -1074,12 +1115,6 @@ class ExecutionWorker:
                             "context_chars": len(project_block),
                         },
                     )
-            except Exception as _proj_ctx_exc:
-                logger.warning(
-                    "Project context injection failed (non-fatal) — skipping",
-                    exc_info=_proj_ctx_exc,
-                    extra={"execution_id": execution_id, "project_id": resolved_project_id},
-                )
 
         # When memory_recall is in the explicitly configured tools, suppress
         # auto-injection of user facts into the system prompt.  Injecting facts
@@ -1088,7 +1123,7 @@ class ExecutionWorker:
         # receives a pointer hint and must call memory_recall to get the facts.
         _suppress_user_memory_inject = "memory_recall" in explicit_tools
 
-        try:
+        with guarded_block("memory", execution_id):                                                # Q-07
             async with AsyncSessionLocal() as mem_db:
                 injector = LongTermMemoryInjector(
                     db=mem_db,
@@ -1096,12 +1131,14 @@ class ExecutionWorker:
                     conversation_id=conversation_id,
                     session=session,
                     suppress_user_facts=_suppress_user_memory_inject,
-                    project_id=resolved_project_id,  # B-076: enables auto-scope
+                    project_id=resolved_project_id,  # the agent-memory scope (core/memory/scope.py)
+                    query=initial_message,           # picks the agent entries that match this message (core/memory/selection.py)
                 )
                 memory_block = await injector.build_memory_block()
             if memory_block:
                 sep = "\n\n" if augmented_system_prompt else ""
                 augmented_system_prompt = augmented_system_prompt + sep + memory_block
+                _prompt_blocks["memory"] = memory_block
                 logger.debug(
                     "Long-term memory injected into system prompt",
                     extra={
@@ -1110,12 +1147,19 @@ class ExecutionWorker:
                         "suppress_user_facts": _suppress_user_memory_inject,
                     },
                 )
-        except Exception as ltm_exc:
-            logger.warning(
-                "Long-term memory injection failed (non-fatal) — using base prompt",
-                exc_info=ltm_exc,
-                extra={"execution_id": execution_id},
-            )
+
+        # ------------------------------------------------------------
+        # TR-09: "Already done outside this conversation" -- actions that survive a rewind (an HTTP POST, a git commit, a
+        # protected file, changes kept on purpose). Placed before the environment block: it changes rarely, the date and
+        # time below it change every minute, so the cached prefix stays as long as possible. Non-fatal.
+        # ------------------------------------------------------------
+        with guarded_block("ledger", execution_id):                                                # Q-07
+            from core.record.backend import StreamRef as _LedgerRef  # noqa: PLC0415
+            from core.restore.ledger import ledger_section as _ledger_section  # noqa: PLC0415
+            _ledger = _ledger_section(_LedgerRef.conversation(user_id, conversation_id, resolved_project_id)) if conversation_id else ""
+            if _ledger:
+                sep = "\n\n" if augmented_system_prompt else ""
+                augmented_system_prompt = augmented_system_prompt + sep + _ledger
 
         # ------------------------------------------------------------
         # Inject Environment Context block (V5.5)
@@ -1123,23 +1167,18 @@ class ExecutionWorker:
         # auto-detected OS/shell, and any user-configured location/timezone.
         # Non-fatal: failures are logged and execution proceeds without it.
         # ------------------------------------------------------------
-        try:
+        with guarded_block("environment", execution_id):                                           # Q-07
             # working_folder_kind is computed by the caller (which owns the execution object): which
             # folder relative paths land in -- only the KIND, never a local path.
-            _env_block = _build_environment_context(session, working_folder_kind)
+            _env_block = _build_environment_context(session, working_folder_kind, scratch_line)
             if _env_block:
                 sep = "\n\n" if augmented_system_prompt else ""
                 augmented_system_prompt = augmented_system_prompt + sep + _env_block
+                _volatile_texts.append(_env_block)
                 logger.debug(
                     "Environment context injected into system prompt",
                     extra={"execution_id": execution_id},
                 )
-        except Exception as _env_exc:
-            logger.warning(
-                "Environment context injection failed (non-fatal) — skipping",
-                exc_info=_env_exc,
-                extra={"execution_id": execution_id},
-            )
 
         # ------------------------------------------------------------
         # Inject Available Skills block (V3.1)
@@ -1148,13 +1187,14 @@ class ExecutionWorker:
         # ------------------------------------------------------------
         skills_mode = session.get("skills_mode", "auto")
         if skills_mode in ("auto", "enabled"):
-            try:
+            with guarded_block("skills", execution_id):                                            # Q-07
                 from core.skills.registry import get_skill_registry  # noqa: PLC0415
                 skill_registry = get_skill_registry(user_id)
                 skills_block = skill_registry.build_available_skills_block(initial_message)
                 if skills_block:
                     sep = "\n\n" if augmented_system_prompt else ""
                     augmented_system_prompt = augmented_system_prompt + sep + skills_block
+                    _prompt_blocks["skills"] = skills_block
                     logger.debug(
                         "Skills block injected into system prompt",
                         extra={
@@ -1162,12 +1202,6 @@ class ExecutionWorker:
                             "skill_count": skill_registry.count,
                         },
                     )
-            except Exception as skills_exc:
-                logger.warning(
-                    "Skills injection failed (non-fatal) — skipping",
-                    exc_info=skills_exc,
-                    extra={"execution_id": execution_id},
-                )
 
         # ------------------------------------------------------------
         # Inject PII Redaction disclosure (S-03)
@@ -1184,7 +1218,7 @@ class ExecutionWorker:
         # Non-fatal: failures are logged and the current prompt is kept as-is.
         # ------------------------------------------------------------
         if session.get("pii_redaction_enabled"):
-            try:
+            with guarded_block("pii_notice", execution_id):                                        # Q-07
                 _pii_notice = (
                     "Some personally identifiable information in this conversation "
                     "has been automatically redacted for privacy and replaced with "
@@ -1195,12 +1229,6 @@ class ExecutionWorker:
                 )
                 sep = "\n\n" if augmented_system_prompt else ""
                 augmented_system_prompt = augmented_system_prompt + sep + _pii_notice
-            except Exception as pii_notice_exc:
-                logger.warning(
-                    "PII redaction disclosure injection failed (non-fatal) — skipping",
-                    exc_info=pii_notice_exc,
-                    extra={"execution_id": execution_id},
-                )
 
         # ------------------------------------------------------------
         # Inject Tool Manifest block (V5.0 Sprint 2 — Tier 3 addition)
@@ -1213,7 +1241,7 @@ class ExecutionWorker:
         # filtered out of the manifest listing below for exactly this reason.
         # ------------------------------------------------------------
         if preamble_is_progressive:
-            try:
+            with guarded_block("tool_manifest", execution_id):                                     # Q-07
                 _active_tool_names = set(user_tools.get_active_tool_classes().keys())
                 _manifest_tools = {
                     name: cls for name, cls in user_tools.all_tools().items()
@@ -1232,6 +1260,7 @@ class ExecutionWorker:
                 if _manifest_block:
                     sep = "\n\n" if augmented_system_prompt else ""
                     augmented_system_prompt = augmented_system_prompt + sep + _manifest_block
+                    _prompt_blocks["manifest"] = _manifest_block
                     logger.debug(
                         "Tool manifest injected into system prompt",
                         extra={
@@ -1240,12 +1269,11 @@ class ExecutionWorker:
                             "execution_mode": execution_mode,
                         },
                     )
-            except Exception as _manifest_exc:
-                logger.warning(
-                    "Tool manifest injection failed (non-fatal) — skipping",
-                    exc_info=_manifest_exc,
-                    extra={"execution_id": execution_id},
-                )
+
+        # P-07: the hashes of this prompt's blocks, kept for the run fingerprint (the string returned has no seams)
+        with guarded_block("prompt_hashes", execution_id):
+            from observability.run_fingerprint import remember_blocks  # noqa: PLC0415
+            remember_blocks(execution_id, _prompt_blocks, volatile=_volatile_texts)
 
         return augmented_system_prompt
 
@@ -1289,200 +1317,27 @@ class ExecutionWorker:
         exactly the kind of non-obvious coupling that made this the
         highest-risk remaining Step in the Q-01 plan.
         """
-        db_memory = DBMemoryProvider(
-            db=db,
-            conversation_id=conversation_id,
-            user_id=user_id,
-            model_name=session["model"],
-            provider=session["provider"],
-            api_key=session.get("api_key"),
-            system_prompt=augmented_system_prompt,
-            fallback_chain=session.get("fallback_chain"),
+        # TR-07: the record of this conversation IS the transcript. This writer is also set as the running writer, so the
+        # background model calls made during this execution (summary, title, memory, project update) land on it too.
+        from core.record import context as _record_context  # noqa: PLC0415
+        from core.record.backend import StreamRef  # noqa: PLC0415
+        from core.record.history import build_history  # noqa: PLC0415
+        from core.record.recorder import RecordWriter as _RecordWriter  # noqa: PLC0415
+        _record = _RecordWriter.for_conversation(
+            user_id, conversation_id,
+            project_id=getattr(execution, "parent_project_id", None), execution_id=execution_id,
         )
+        _record_context.set_current(_record)
 
-        memory_provider = HybridMemoryProvider(
-            db_provider=db_memory,
-            conversation_id=conversation_id,
-        )
-
-        message_logger = MessageLogger(db, conversation_id, user_id)
-
-        # Journal: execution boundary marker (sync, never raises)
-        ConversationJournal.log(user_id, conversation_id, {
-            "type": "execution_start",
-            "execution_id": execution_id,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "model": session.get("model"),
-            "provider": session.get("provider"),
-            "execution_mode": execution_mode,
-        })
-
-        # Tracks the first tool-step message written during this execution
-        # so it can be used as a rollback anchor if the execution is cancelled.
-        _first_tool_step_msg_id: list[str] = []  # use a list so the closure can mutate it
-
-        async def _save_tool_step(tool_calls, tool_results):
-            """
-            Persist one ReAct tool-call step:
-              - one assistant message with content=None and all tool_calls
-              - one tool-result message per tool call
-            Opens its own DB session so it's independent of the outer session lifecycle.
-            """
-            async with AsyncSessionLocal() as step_db:
-                # Save assistant message representing the tool-call turn
-                assistant_msg = await DBRepo.add_message(
-                    db=step_db,
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=None,
-                    mtype="tool_call",
-                    # Single-call case only: this column stores one set of
-                    # args per row, so a step with multiple simultaneous
-                    # tool calls can't be fully represented here without a
-                    # bigger schema change. Known limitation, not solved now.
-                    tool_args=tool_calls[0].arguments if len(tool_calls) == 1 else None,
-                    # V6.14.2: the paired tool_result row already carried
-                    # tool_name (below); this row never did, so any
-                    # reload-path view resolving a tool_call message on its
-                    # own (before its result exists, or when the call never
-                    # gets a matching result -- e.g. cancelled mid-call) had
-                    # nothing but "unknown" to show. Also silently affected
-                    # conversation export (api/conversation_management.py's
-                    # "Calling tool: {tool_name or 'unknown'}" line, which
-                    # already expected this to be populated).
-                    tool_name=tool_calls[0].tool_name if len(tool_calls) == 1 else None,
-                )
-                # Record the first tool-step message ID for cancel rollback.
-                if not _first_tool_step_msg_id:
-                    _first_tool_step_msg_id.append(assistant_msg.id)
-
-                # Save each tool call record linked to the assistant message
-                for tc in tool_calls:
-                    await DBRepo.add_tool_call(
-                        step_db,
-                        assistant_msg.id,
-                        tc.tool_name,
-                        tc.arguments,
-                    )
-                # Journal: tool calls (sync, never raises)
-                ConversationJournal.log(user_id, conversation_id, {
-                    "type": "tool_call",
-                    "execution_id": execution_id,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "calls": [
-                        {
-                            "call_id": tc.call_id,
-                            "tool_name": tc.tool_name,
-                            "args": tc.arguments,
-                        }
-                        for tc in tool_calls
-                    ],
-                })
-
-                # Save each tool result as a separate "tool" role message
-                for tc, result in tool_results:
-                    result_content = (
-                        json.dumps(result) if isinstance(result, dict) else str(result)
-                    )
-                    await DBRepo.add_message(
-                        db=step_db,
-                        conversation_id=conversation_id,
-                        role="tool",
-                        content=result_content,
-                        mtype="tool_result",
-                        tool_name=tc.tool_name,
-                        tool_result=result if isinstance(result, dict) else {"output": str(result)},
-                    )
-
-                # Journal: tool results (sync, never raises)
-                ConversationJournal.log(user_id, conversation_id, {
-                    "type": "tool_result",
-                    "execution_id": execution_id,
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                    "results": [
-                        {
-                            "call_id": tc.call_id,
-                            "tool_name": tc.tool_name,
-                            "result": (
-                                json.dumps(result) if isinstance(result, dict) else str(result)
-                            )[:1000],  # cap at 1000 chars — full result in DB
-                        }
-                        for tc, result in tool_results
-                    ],
-                })
 
         # ------------------------------------------------------------
-        # Build AgentEngine
-        # ------------------------------------------------------------
-        agent = AgentEngine(
-            provider=session["provider"],
-            api_key=session.get("api_key"),
-            model=session["model"],
-            system_prompt=augmented_system_prompt,
-            reasoning=session.get("reasoning", False),
-            tools=user_tools,
-            dispatcher=dispatcher,
-            session_id=session_id,
-            memory_provider=memory_provider,
-            dynamic_registry=dynamic_registry,
-            execution=execution,
-            fallback_chain=session.get("fallback_chain", []),
-            on_step_complete=_save_tool_step,
-            # Wire the shared CancellationToken so that AgentEngine's
-            # _check_cancelled() can react immediately when the runner,
-            # watchdog, or tool-approval gate sets cancelled=True — without
-            # waiting for the next broker poll in runner.py.
-            cancel_token=execution.cancel_token,
-            # V5.0 Sprint 2: progressive disclosure active in conversational mode.
-            progressive=execution_mode in _PROGRESSIVE_MODES,
-        )
-
-        # ----------------------------------------------------------
-        # Capture usage from finalizer for metrics flush
-        # ----------------------------------------------------------
-        # This dict is populated inside the finalizer closure and read
-        # after run_execution() returns.  It is safe because everything
-        # runs in the same coroutine (no concurrency here).
-        captured_context: dict = {}
-
-        async def finalizer(final: dict):
-            # Capture usage dict before saving, so metrics flush can
-            # use token counts without hitting the DB again.
-            # Metrics must reflect EVERY model call in this execution (each
-            # ReAct step), not just the last one -- "usage" is the last call
-            # only (it is what the final assistant message below records).
-            captured_context["usage"]        = final.get("usage_total") or final.get("usage") or {}
-            captured_context["finish_reason"] = final.get("finish_reason")
-
-            await message_logger.save_final_message(
-                role="assistant",
-                content=final.get("text", ""),
-                reasoning=final.get("reasoning"),
-                usage=final.get("usage"),
-                finish_reason=final.get("finish_reason"),
-                chunked=True,
-            )
-            # Note: save_final_message returns None when the response is empty
-            # (context overflow). No DB write occurs — intentional.
-
-        # ------------------------------------------------------------
-        # Reconstruct conversation history via MemoryEngine.
+        # Reconstruct the history from the record (core/record/history.py).
         #
-        # MemoryEngine handles both concerns in one pass:
-        #   1. Token-aware trimming: derives hard limits from the model's
-        #      actual context_window (fetched from the capability registry).
-        #      Falls back to DEFAULT_MEMORY_POLICY when unknown.
-        #   2. Summarisation: when history exceeds the trigger threshold,
-        #      old turns are compressed into a system-level summary block
-        #      and only the recent tail is kept verbatim.
-        #   3. Tool stub format (B-067): tool-call turns in the tail are
-        #      represented as compact ⚙ stubs; raw tool result messages
-        #      are dropped.  The active execution path (agent_engine.py)
-        #      is unchanged — full results still flow in the current turn.
+        # Live records only (a revert never reaches the model); whole tool rounds with their results; reasoning and the
+        # provider's own message come back through the replay record; a summary of the oldest whole turns, when the
+        # conversation outgrew the window, is returned for the SYSTEM PROMPT (never a mid-list system message); the
+        # current turn is never inside what is summarised.
         # ------------------------------------------------------------
-
-        # Look up the model's context window from the capability registry
-        # to build a proportional MemoryPolicy for this specific model.
         _context_window: int | None = None
         try:
             from core.providers.capability_registry import get_model as _get_model  # noqa: PLC0415
@@ -1502,47 +1357,96 @@ class ExecutionWorker:
 
         _mem_policy = policy_for(_context_window)
 
-        async with AsyncSessionLocal() as _hist_db:
-            _engine = MemoryEngine(db=_hist_db, policy=_mem_policy)
-            messages, _did_summarize = await _engine.build_context(
-                conversation_id=conversation_id,
-                system_prompt="",        # system prompt already in augmented_system_prompt
-                model_name=session["model"],
-                provider=session["provider"],
-                api_key=session.get("api_key"),
-                user_id=user_id,
+        def _tool_class_for(name: str):
+            """The tool class behind a name, to label its replayed result (S-16); None when it cannot be found."""
+            cls = None
+            try:
+                cls = (user_tools.all_tools() or {}).get(name)
+            except Exception:
+                cls = None
+            if cls is None and dynamic_registry is not None:
+                try:
+                    cls = dynamic_registry.get(name)
+                except Exception:
+                    cls = None
+            return cls
+
+        from core.memory.token_counter import TokenCounter as _TokenCounter  # noqa: PLC0415
+        _history = await build_history(
+            ref=StreamRef.conversation(user_id, conversation_id, getattr(execution, "parent_project_id", None)),
+            user_id=user_id, model_name=session["model"], provider=session["provider"],
+            api_key=session.get("api_key"), fallback_chain=session.get("fallback_chain"), policy=_mem_policy,
+            system_prompt_tokens=_TokenCounter.estimate(augmented_system_prompt or "", session["model"]),
+            tool_class_for=_tool_class_for, db=db, writer=_record,
+        )
+        messages = _history.messages
+        # If a summary was written for this turn, tell the frontend (a preamble StatusChunk shows "Summarising…").
+        _preamble = [StatusChunk(message="Summarising conversation…")] if _history.summarised else []
+
+        # ------------------------------------------------------------
+        # Build AgentEngine
+        # ------------------------------------------------------------
+        agent = AgentEngine(
+            provider=session["provider"],
+            api_key=session.get("api_key"),
+            model=session["model"],
+            system_prompt=(augmented_system_prompt or "") + _history.system_block(),
+            reasoning=session.get("reasoning", False),
+            tools=user_tools,
+            dispatcher=dispatcher,
+            session_id=session_id,
+            dynamic_registry=dynamic_registry,
+            execution=execution,
+            fallback_chain=session.get("fallback_chain", []),
+            record_sink=_record,
+            # Wire the shared CancellationToken so that AgentEngine's
+            # _check_cancelled() can react immediately when the runner,
+            # watchdog, or tool-approval gate sets cancelled=True — without
+            # waiting for the next broker poll in runner.py.
+            cancel_token=execution.cancel_token,
+            # V5.0 Sprint 2: progressive disclosure active in conversational mode.
+            progressive=execution_mode in _PROGRESSIVE_MODES,
+        )
+        agent.receives_messages = execution_mode in ("conversational", "plan_execute")          # P-30
+
+        # P-07: what this run is made of, for the execution.started log line (hashes and names only, never prompt text).
+        try:
+            from observability.run_fingerprint import build_fingerprint, take_blocks  # noqa: PLC0415
+            _kept_blocks, _kept_volatile = take_blocks(execution_id)
+            execution.run_fingerprint = build_fingerprint(
+                provider=session.get("provider"), model=session.get("model"), reasoning=session.get("reasoning"),
+                execution_mode=execution_mode, fallback_count=len(session.get("fallback_chain") or []),
+                system_prompt=(augmented_system_prompt or "") + _history.system_block(),
+                blocks=_kept_blocks, volatile=_kept_volatile,
+                tool_names=list((user_tools.all_tools() or {}).keys()),
             )
+        except Exception:  # noqa: BLE001 -- a log field never costs a run
+            logger.debug("Run fingerprint could not be built", exc_info=True)
 
-        # build_context prepends a system message when system_prompt is non-empty.
-        # We passed "" so the list contains only user/assistant messages — the
-        # system prompt is injected by AgentEngine from augmented_system_prompt.
-        # Strip any accidental leading system message just in case.
-        messages = [m for m in messages if m.get("role") != "system"]
+        # ----------------------------------------------------------
+        # Capture usage from finalizer for metrics flush
+        # ----------------------------------------------------------
+        # This dict is populated inside the finalizer closure and read
+        # after run_execution() returns.  It is safe because everything
+        # runs in the same coroutine (no concurrency here).
+        captured_context: dict = {}
 
-        # If the memory engine ran summarisation, notify the frontend via
-        # a preamble StatusChunk so it can show a "Summarising…" indicator
-        # before the first AI token arrives.
-        _preamble = (
-            [StatusChunk(message="Summarising conversation…")]
-            if _did_summarize else []
-        )
+        async def finalizer(final: dict):
+            # Capture usage dict so the metrics flush can use token counts without hitting the DB again.
+            # Metrics must reflect EVERY model call in this execution (each ReAct step), not just the last one.
+            captured_context["usage"]        = final.get("usage_total") or final.get("usage") or {}
+            captured_context["finish_reason"] = final.get("finish_reason")
+            # The answer itself is already on the record (the agent loop wrote each model call as it finished and
 
-        logger.debug(
-            "Conversation history reconstructed via MemoryEngine",
-            extra={
-                "execution_id": execution_id,
-                "message_count": len(messages),
-                "context_window": _context_window,
-                "max_context_tokens": _mem_policy.max_context_tokens,
-                "summary_trigger_tokens": _mem_policy.summary_trigger_tokens,
-            },
-        )
         logger.info(
             "Starting run_execution",
             extra={
                 "execution_id": execution_id,
                 "conversation_id": conversation_id,
                 "user_id": user_id,
+                "message_count": len(messages),
+                "context_window": _context_window,
+                "summarised": _history.summarised,
             },
         )
 
@@ -1552,7 +1456,8 @@ class ExecutionWorker:
             messages=messages,
             preamble=_preamble,
             captured_context=captured_context,
-            first_tool_step_msg_id=_first_tool_step_msg_id,
+            first_tool_step_msg_id=[],
+            record=_record,
         )
 
     # ------------------------------------------------------------
@@ -1642,6 +1547,8 @@ class ExecutionWorker:
                 "project" if getattr(execution, "project_workspace", None)
                 else ("conversation" if conversation_id else None)
             ),
+            # P-27: the run's scratch folder (made now), as a relative path; only for a run that can write files or run commands
+            scratch_line=_scratch_line_for(execution, user_tools) if conversation_id else "",
         )
 
         # ------------------------------------------------------------
@@ -1676,6 +1583,7 @@ class ExecutionWorker:
         # ------------------------------------------------------------
         captured_context: dict = {}
         _first_tool_step_msg_id: list = []
+        _record_writer = None
         try:
             async with AsyncSessionLocal() as db:
                 _ah = await self._build_agent_and_history(
@@ -1698,6 +1606,7 @@ class ExecutionWorker:
                 _preamble = _ah.preamble
                 captured_context = _ah.captured_context
                 _first_tool_step_msg_id = _ah.first_tool_step_msg_id
+                _record_writer = _ah.record
 
                 # ----------------------------------------------------------------
                 # PEV fork: route plan_execute executions to the PEV loop;
@@ -1737,6 +1646,9 @@ class ExecutionWorker:
                     except asyncio.CancelledError:
                         pass
         finally:
+            # TR-07: the model call that started this execution's tools is the rollback anchor if it is cancelled
+            if _record_writer is not None and _record_writer.first_tool_round_id and not _first_tool_step_msg_id:
+                _first_tool_step_msg_id.append(_record_writer.first_tool_round_id)
             await _finalize_execution(
                 execution_id=execution_id,
                 execution=execution,
@@ -1749,3 +1661,19 @@ class ExecutionWorker:
                 captured_context=captured_context,
                 first_tool_step_msg_id=_first_tool_step_msg_id,
             )
+
+# P-27 (2026-12-07): tools that write files or run things; a run with none of them is not told about scratch (it could not use it)
+_SCRATCH_TOOLS = frozenset({"write_file", "edit_file", "shell", "background_process", "http_request", "scratch_clear"})
+
+
+def _scratch_line_for(execution, user_tools) -> str:
+    """Make the run's scratch folder and return the prompt line for it, or "" (no such tools, or no folder). Never raises."""
+    try:
+        names = set(getattr(user_tools, "tools", {}) or {})
+        progressive = bool(getattr(user_tools, "_is_progressive", False))      # its tools arrive later: it may still get them
+        if names and not progressive and not names & _SCRATCH_TOOLS:
+            return ""
+        from core import scratch as _scratch  # noqa: PLC0415
+        return _scratch.prompt_line(_scratch.attach(execution))
+    except Exception:  # noqa: BLE001
+        return ""

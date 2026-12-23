@@ -66,13 +66,6 @@ class AgentEntryUpdateRequest(BaseModel):
 # fields are Optional so one shared model covers every real return shape
 # without over-declaring what a given endpoint promises.
 
-class ChatSummaryItem(BaseModel):
-    conversation_id: str
-    summary_text: str
-    token_estimate: int
-    updated_at: Optional[str] = None
-
-
 class UserFactItem(BaseModel):
     id: str
     fact: str
@@ -156,36 +149,6 @@ def _dt_str(dt: Optional[datetime]) -> Optional[str]:
     if dt is None:
         return None
     return dt.isoformat()
-
-
-# ── Scope 1: Chat summaries (read-only) ──────────────────────────────────────
-
-@router.get("/chats", response_model=List[ChatSummaryItem])
-async def list_chat_summaries(
-    limit: int = 10,
-    auth=Depends(get_current_auth),
-):
-    """
-    Return recent in-conversation compression summaries for the authenticated user.
-    These are produced by MemoryEngine when a single conversation grows too long
-    and older messages are compressed out of the context window. They are NOT
-    injected between conversations (cross-session chat memory was removed in V4.40).
-    """
-    user_id = auth["user_id"]
-    async with AsyncSessionLocal() as db:
-        summaries = await MemoryRepo.get_recent_chat_summaries(
-            db, user_id=user_id, limit=limit
-        )
-
-    return [
-        {
-            "conversation_id": s.conversation_id,
-            "summary_text":    s.summary_text,
-            "token_estimate":  s.token_estimate,
-            "updated_at":      _dt_str(s.updated_at),
-        }
-        for s in summaries
-    ]
 
 
 # ── Scope 2: User facts ───────────────────────────────────────────────────────

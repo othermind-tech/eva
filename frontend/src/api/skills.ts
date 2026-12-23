@@ -31,6 +31,8 @@ export const skillsApi = {
   },
 
   reload: () => post<void>('/skills/reload'),
+  /** ORG-01: copy a skill (one of EVA's defaults, or the user's own) under a new name, to change it */
+  copy:   (name: string, newName: string) => post<SkillInfo>(`/skills/${encodeURIComponent(name)}/copy`, { new_name: newName }),
   delete: (name: string) => del<void>(`/skills/${name}`),
 
   // ── File tree + editor (V5.6) ───────────────────────────────

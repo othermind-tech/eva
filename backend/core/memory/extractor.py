@@ -35,6 +35,7 @@ from core.db.session import AsyncSessionLocal
 from core.db.repository import DBRepo, MemoryRepo
 from core.tools.user_registry import UserToolRegistry
 from core.db.models import Conversation
+from core.memory.scope import agent_scope_for
 from core.memory.fact_summary import (
     SINGULAR_SLOTS,
     schedule_summary_rebuild,
@@ -111,10 +112,9 @@ class MemoryExtractor:
         execution_mode: str = "conversational",
     ) -> None:
         # 1. Load conversation messages + conversation metadata
+        from core.record.readers import messages_for_reader  # noqa: PLC0415  (TR-07: from the record)
+        messages = await messages_for_reader(user_id, conversation_id)
         async with AsyncSessionLocal() as db:
-            messages = await DBRepo.list_messages_for_conversation(
-                db, conversation_id
-            )
             conversation = await DBRepo.get_conversation(db, conversation_id)
 
         # Capture project_id for B-069 slot gating
@@ -141,11 +141,10 @@ class MemoryExtractor:
 
         provider  = session.get("provider", "")
         model     = session.get("model", "")
-        # B-076: auto-derive agent scope key from project when not explicitly set.
-        # Priority: explicit session.agent_scope_key → conversation.project_id → None
-        # This ensures project conversations automatically accumulate agent memory
-        # without requiring the user to manually configure a matching scope key.
-        scope_key = session.get("agent_scope_key") or conversation_project_id
+        # B-076 (simplified 2026-11-30): the agent-memory scope is the conversation's project (core/memory/scope.py): project conversations accumulate
+        # agent memory without any setup, and a conversation outside a project has none. The old session.agent_scope_key
+        # is ignored.
+        scope_key = agent_scope_for(conversation_project_id)
 
         if not provider or not model:
             logger.debug(
@@ -178,6 +177,7 @@ class MemoryExtractor:
                     session=session,
                     conversation_id=conversation_id,
                     allow_project_slot=bool(conversation_project_id),
+                    execution_id=execution_id,
                 )
                 if wrote_any:
                     # Trigger debounced .md rebuild (non-blocking)
@@ -224,6 +224,7 @@ class MemoryExtractor:
         session: Dict[str, Any],
         conversation_id: str,
         allow_project_slot: bool = False,
+        execution_id: Optional[str] = None,
     ) -> bool:
         """
         Full pipeline:
@@ -399,6 +400,8 @@ class MemoryExtractor:
                     slot_key=slot_key,
                     source="auto_extracted",
                     confidence=0.85,
+                    source_conversation_id=conversation_id,
+                    source_execution_id=execution_id,
                 )
             inserted += 1
             wrote_any = True
@@ -509,10 +512,11 @@ class MemoryExtractor:
         entries for the provider) -- a fixed constant matching the existing
         precedent is the right scope for now.
         """
+        from core.security import known_secrets  # noqa: PLC0415  (S-13: no managed credential reaches the extractor)
         return await resolve_and_call_once(
             session=session,
-            system_prompt=system_prompt,
-            messages=[{"role": "user", "content": conversation_text}],
+            system_prompt=known_secrets.mask_text(system_prompt),
+            messages=[{"role": "user", "content": known_secrets.mask_text(conversation_text)}],
             user_id=user_id,
             max_tokens=max_tokens,
             tools=UserToolRegistry(default_tools=False, enabled_tools=[]),

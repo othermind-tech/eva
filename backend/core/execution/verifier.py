@@ -162,6 +162,7 @@ class VerifierEngine:
         remaining_steps: Optional[List[Dict[str, Any]]] = None,
         max_tokens: int = 500,
         temperature: float = 0.0,
+        user_stops_block: str = "",
     ) -> VerificationResult:
         """
         Verify that *step* was completed based on *execution_output*.
@@ -254,6 +255,8 @@ class VerifierEngine:
                 execution_output=execution_output or "(no output)",
                 tool_activity=tool_activity or "(not recorded)",
             )
+            if user_stops_block:
+                user_content = f"{user_stops_block}\n\n{user_content}"
 
             logger.info(
                 "[VerifierEngine] Verifying step",

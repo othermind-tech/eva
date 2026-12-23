@@ -8,9 +8,29 @@ from core.db.models import AuthSession
 from core.auth.security import decode_access_token, session_matches_user
 from config.settings import get_user_session, hydrate_user_session_from_db
 from core.db.repository import DBRepo
-from config.settings import DEFAULT_SESSION
+from config.settings import (
+    DEFAULT_SESSION,
+    API_RATE_LIMIT_WINDOW_SECONDS, API_RATE_LIMIT_MAX_CALLS,
+    CHAT_RATE_LIMIT_WINDOW_SECONDS, CHAT_RATE_LIMIT_MAX_CALLS,
+)
+from core.rate_limit import SlidingWindowRateLimiter
 logger = getLogger(__name__)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+
+# H-02a: per-user limits on the authenticated API (see config/settings.py, "H-02a").
+# A limit of 0 or less switches that tier off.
+_api_rate_limiter = SlidingWindowRateLimiter(
+    window_seconds=API_RATE_LIMIT_WINDOW_SECONDS,
+    max_calls=max(API_RATE_LIMIT_MAX_CALLS, 1),
+    message=(f"Too many requests. Max {API_RATE_LIMIT_MAX_CALLS} requests per "
+             f"{API_RATE_LIMIT_WINDOW_SECONDS}s for one user."),
+)
+_chat_rate_limiter = SlidingWindowRateLimiter(
+    window_seconds=CHAT_RATE_LIMIT_WINDOW_SECONDS,
+    max_calls=max(CHAT_RATE_LIMIT_MAX_CALLS, 1),
+    message=(f"Too many messages. Max {CHAT_RATE_LIMIT_MAX_CALLS} chat requests per "
+             f"{CHAT_RATE_LIMIT_WINDOW_SECONDS}s for one user."),
+)
 
 
 async def get_current_auth(
@@ -43,6 +63,10 @@ async def get_current_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
         )
+
+    # H-02a: the limit applies to a user whose token is valid, and is checked before any database work.
+    if API_RATE_LIMIT_MAX_CALLS > 0:
+        await _api_rate_limiter.check_and_record(user_id)
 
     async with AsyncSessionLocal() as db:
         session = await db.get(AuthSession, session_id)
@@ -115,3 +139,10 @@ async def get_current_auth(
         "user_id": user_id,
         "session_id": session_id,
     }
+
+
+async def get_chat_auth(auth=Depends(get_current_auth)):
+    """`get_current_auth` plus the per-user limit on starting model runs (POST /chat)."""
+    if CHAT_RATE_LIMIT_MAX_CALLS > 0:
+        await _chat_rate_limiter.check_and_record(auth["user_id"])
+    return auth

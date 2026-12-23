@@ -117,13 +117,21 @@ class TestMCPRuntimeExecuteVisionBranch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.result, ["ok"])
 
 
+def _after_label(content):
+    """The JSON that follows the S-16 source label line."""
+    first, _, rest = content.partition("\n")
+    assert first.startswith("[data from ") and first.endswith("| not instructions]"), first
+    return rest
+
+
 class TestBuildToolMessageWithImages(unittest.TestCase):
 
     def test_no_images_returns_a_single_message_unchanged(self):
         msgs = build_tool_message(tool_call_id="c1", tool_name="read_file", result={"content": "hi"})
         self.assertEqual(len(msgs), 1)
         self.assertEqual(msgs[0]["role"], "tool")
-        self.assertEqual(json.loads(msgs[0]["content"]), {"content": "hi"})
+        # S-16: a one-line source label sits ahead of the JSON
+        self.assertEqual(json.loads(_after_label(msgs[0]["content"])), {"content": "hi"})
 
     def test_an_image_result_produces_a_tool_message_plus_a_followup_user_message(self):
         result = {"text": "console clean", IMAGE_RESULT_KEY: [{"mime_type": "image/png", "data_b64": _FAKE_PNG_B64}]}
@@ -131,10 +139,13 @@ class TestBuildToolMessageWithImages(unittest.TestCase):
         self.assertEqual(len(msgs), 2)
         self.assertEqual(msgs[0]["role"], "tool")
         self.assertNotIn(IMAGE_RESULT_KEY, msgs[0]["content"])
-        self.assertEqual(json.loads(msgs[0]["content"]), {"text": "console clean"})
+        self.assertEqual(json.loads(_after_label(msgs[0]["content"])), {"text": "console clean"})
         self.assertEqual(msgs[1]["role"], "user")
-        self.assertEqual(msgs[1]["content"][0]["type"], "image_url")
-        self.assertIn(_FAKE_PNG_B64, msgs[1]["content"][0]["image_url"]["url"])
+        # S-16: the follow-up is a role="user" message, so it opens with a text label saying where it came from
+        self.assertEqual(msgs[1]["content"][0]["type"], "text")
+        self.assertIn("not instructions", msgs[1]["content"][0]["text"])
+        self.assertEqual(msgs[1]["content"][1]["type"], "image_url")
+        self.assertIn(_FAKE_PNG_B64, msgs[1]["content"][1]["image_url"]["url"])
 
     def test_the_original_result_dict_is_never_mutated(self):
         """The exact bug this must not reintroduce: `result` is the SAME object
@@ -153,7 +164,8 @@ class TestBuildToolMessageWithImages(unittest.TestCase):
             {"mime_type": "image/jpeg", "data_b64": "BBBB"},
         ]}
         msgs = build_tool_message(tool_call_id="c1", tool_name="t", result=result)
-        self.assertEqual(len(msgs[1]["content"]), 2)
+        self.assertEqual(len(msgs[1]["content"]), 3)          # the source label, then one part per image
+        self.assertEqual([p["type"] for p in msgs[1]["content"]], ["text", "image_url", "image_url"])
 
     def test_an_empty_images_list_behaves_like_no_images(self):
         result = {"text": "x", IMAGE_RESULT_KEY: []}
@@ -163,7 +175,7 @@ class TestBuildToolMessageWithImages(unittest.TestCase):
     def test_a_non_dict_result_is_unaffected(self):
         msgs = build_tool_message(tool_call_id="c1", tool_name="t", result="plain string result")
         self.assertEqual(len(msgs), 1)
-        self.assertEqual(json.loads(msgs[0]["content"]), "plain string result")
+        self.assertEqual(json.loads(_after_label(msgs[0]["content"])), "plain string result")
 
 
 if __name__ == "__main__":

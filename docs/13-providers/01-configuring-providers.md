@@ -2,7 +2,7 @@
 
 EVA is provider-agnostic. It has no fixed AI model — you choose which provider and model it uses, and you can change it at any time without restarting anything. The same agent, the same memory, the same tools, but a different brain.
 
-EVA works with **18 providers** across two tiers — native and gateway. This includes Ollama for fully local inference and Ollama Cloud for hosted open-weight models. A provider appears in EVA's pickers only when EVA can chat with it *and* you have added its key (local Ollama needs no key), so everything you can select is something that will work.
+EVA works with **18 providers** across two tiers — native (7) and gateway (11). This includes Ollama for fully local inference and Ollama Cloud for hosted open-weight models. A provider appears in EVA's pickers only when EVA can chat with it *and* you have added its key (local Ollama needs no key), so everything you can select is something that will work.
 
 ---
 
@@ -14,7 +14,7 @@ EVA is designed to support the widest possible range of AI providers. For the mo
 
 ### Native providers
 
-Native providers have dedicated handlers built into EVA's core. EVA uses each provider's official SDK, supports their full feature set, and maintains a hand-curated capability database for their models. EVA's internal agent loop doesn't need to know which native provider is active — the handler abstracts the difference.
+Native providers have dedicated handlers built into EVA's core. EVA talks to each provider directly (through its official SDK, or over plain HTTP for DeepSeek and Kimi), supports their full feature set, and maintains a hand-curated capability database for their models. EVA's internal agent loop doesn't need to know which native provider is active — the handler abstracts the difference.
 
 | Provider | Notes |
 |----------|-------|
@@ -23,11 +23,14 @@ Native providers have dedicated handlers built into EVA's core. EVA uses each pr
 | **Anthropic** | Native. Claude family. |
 | **Ollama** | Native. Fully local — no API cost, no data ever leaves your machine. |
 | **Ollama Cloud** | Native. Ollama's hosted cloud service — open-weight models without local hardware requirements. |
+| **DeepSeek** | Native. DeepSeek's models, including adjustable reasoning levels. |
+| **Moonshot (Kimi)** | Native. Moonshot's Kimi models. |
 
 For native providers, EVA can:
 - Fetch a live model list directly from the provider's API
 - Validate your API key immediately on save
 - Show curated, high-accuracy capability data for each model
+- Send the model's own reasoning back to it on later turns where the provider needs that, so a multi-step task keeps its thread (Anthropic's signed thinking blocks; reasoning for Groq, Ollama Cloud, DeepSeek and Kimi)
 
 ### Gateway providers
 
@@ -35,11 +38,9 @@ Gateway providers are accessed through the LiteLLM SDK, which EVA uses as a comp
 
 | Provider | Notes |
 |----------|-------|
-| **DeepSeek** | DeepSeek's models. |
 | **Google Gemini** | Google's Gemini models. |
 | **Mistral AI** | Mistral and Mixtral models. |
 | **xAI (Grok)** | xAI's Grok models. |
-| **Moonshot (Kimi)** | Moonshot's Kimi models. |
 | **Z.AI (GLM)** | Z.AI's GLM models. |
 | **Alibaba DashScope (Qwen)** | Alibaba's Qwen models. |
 | **MiniMax** | MiniMax models. |
@@ -75,12 +76,12 @@ EVA uses **LiteLLM's public benchmark dataset** as its primary capability refere
 
 ### Feature flags
 
-In the **User Profile → Providers tab → Provider & Model section**, once you select a model, EVA fetches that model's full capability profile from its database and shows a row of capability badges directly below the model selector. Each badge shows ✓ (supported) or ✗ (not supported):
+In **Settings → Models and providers → Default provider and model**, once you select a model, EVA fetches that model's full capability profile from its database and shows a row of capability badges directly below the model selector. Each badge shows ✓ (supported) or ✗ (not supported):
 
 | Badge | What it means |
 |-------|--------------|
 | **Tool Calls** | The model can call tools (use EVA's built-in tools, MCP tools, etc.). If this is ✗, the model will respond in plain text only. |
-| **Reasoning** | The model supports reasoning / chain-of-thought. When ✓, EVA also reads which specific levels the model accepts and whether it can be turned off — this drives the Reasoning control in Output & Safety. |
+| **Reasoning** | The model supports reasoning / chain-of-thought. When ✓, EVA also reads which specific levels the model accepts and whether it can be turned off — this drives the Reasoning control in Settings → Behaviour. |
 | **Vision** | The model can process images in messages and attachments. EVA sends images to the model as real images only when this shows ✓. Models EVA has no vision data for — which includes many Ollama and Ollama Cloud models — are treated as not supporting it, so images are replaced by a text placeholder. |
 | **Streaming** | EVA can stream the response token-by-token as the model generates it. |
 | **JSON Schema** | The model reliably produces output matching a JSON schema. |
@@ -133,10 +134,10 @@ EVA tracks one additional field that isn't visible as a badge but influences age
 
 ### Cloud provider API keys
 
-Open the **User Profile** (bottom of the nav rail) → **Account** tab. The API Keys section lists every cloud provider EVA supports.
+Open **Settings → API keys**. The *Provider keys* section lists every cloud provider EVA supports.
 
-1. Select the provider from the dropdown.
-2. Paste your API key into the key field (it shows as a password by default; toggle the eye icon to reveal).
+1. Choose the provider from the dropdown (providers that already have a key are marked *key saved*).
+2. Paste your API key into the **API Key** field (it shows as a password by default; use the eye icon to reveal).
 3. Click **Save Key**.
 
 Keys take effect immediately — no restart is required. The key is written to **Windows Credential Manager** and activated in the running EVA process instantly.
@@ -153,7 +154,7 @@ Keys are **write-only**. There is no way to read a saved key back — not in the
 
 #### Removing a key
 
-To delete a stored key, open **User Profile → Account**, select the provider in the API Keys section and click **Remove key**. An inline confirmation explains what will happen:
+To delete a stored key, open **Settings → API keys**, choose the provider and click **Remove key**. An inline confirmation explains what will happen:
 
 - The key is deleted from this computer's credential store **for every EVA account on the machine**.
 - It is **not** revoked at the provider. If a key may have leaked, revoke it in the provider's own dashboard too.
@@ -165,7 +166,7 @@ Afterwards the provider is no longer offered in the pickers. EVA also tells you 
 A saved provider can go stale — a key is removed, or a model turns out not to be a chat model. EVA checks this at three points rather than letting a run fail halfway:
 
 - **When you save.** Choosing a provider for your session, a fallback, a subagent or a daemon is checked immediately. An unknown or unsupported provider is refused with a clear message; a provider with no key stored for it asks you to add one (with an *Add a key* shortcut). Choosing a provider for an agent or daemon also requires choosing a model, because otherwise it would be paired with your session's model from a different provider. A fallback entry whose key is missing is simply dropped with a warning, so removing a key later never blocks unrelated saves.
-- **When you send a message.** If your chosen provider or model can't be used and no fallback can, the message is refused immediately — nothing is queued — and the composer shows why, with a shortcut to the API Keys tab or the provider picker.
+- **When you send a message.** If your chosen provider or model can't be used and no fallback can, the message is refused immediately — nothing is queued — and the composer shows why, with a shortcut to **Settings → API keys** or the provider picker.
 - **While a task runs.** If your main provider has become unusable but a fallback is usable, the fallback answers and a quiet notice says so. Your saved settings are not changed. If nothing is usable, the task fails at once with the reason instead of hanging. A subagent or daemon in the same position uses its own fallback or reports the reason.
 
 EVA only blocks a model when it has positive evidence the model can't work (it isn't a chat model, or it can't call tools). A brand-new model EVA doesn't know yet is never blocked.
@@ -184,13 +185,13 @@ The practical constraint is hardware. Very large open-weight models — 70B+ par
 
 Ollama Local doesn't use an API key. Instead, EVA connects to the Ollama HTTP server process running on your machine.
 
-In the **Account** tab, scroll past the Provider Keys section to **Local Models — Ollama**.
+In **Settings → API keys**, scroll past the Provider keys section to **Local models — Ollama**.
 
 The current Ollama base URL is shown with a reachability indicator:
 - **Green dot** — Ollama server responded. EVA can reach it.
 - **Red dot** — Server not reachable. Check that Ollama is running (`ollama serve`).
 
-The default URL is `http://localhost:11434`. If you're running Ollama on a different port or on another machine on your local network, update it here and click **Save URL**. The URL is saved to EVA's environment config and takes effect immediately.
+The default URL is `http://localhost:11434`. If you're running Ollama on a different port or on another machine on your local network, update it here and click **Save URL**. The URL takes effect immediately.
 
 The Ollama base URL is not a secret — it's a host address, not a credential. It can be read back and is visible in the settings panel.
 
@@ -202,9 +203,9 @@ Ollama Cloud requires an API key from your Ollama account. Once you have it, it 
 
 ## Selecting a provider and model
 
-Once a provider is configured, open the **User Profile → Providers tab**. The **Provider & Model** section has two side-by-side dropdowns.
+Once a provider is configured, open **Settings → Models and providers**. The **Default provider and model** section has a **Provider** and a **Model** choice.
 
-**Provider** — lists the providers you can use right now: those EVA can chat with and that have a key stored (plus local Ollama). To add another, save its key in the Account tab. If your saved provider is no longer usable — for example you removed its key — it stays visible, flagged as unavailable, so you can see what changed.
+**Provider** — lists the providers you can use right now: those EVA can chat with and that have a key stored (plus local Ollama). To add another, save its key under **Settings → API keys**. If your saved provider is no longer usable — for example you removed its key — it stays visible, flagged as unavailable, so you can see what changed.
 
 **Model** — after selecting a provider, EVA fetches the live model list directly from the provider's API (or from LiteLLM's dataset for gateway providers). Models appear with their pricing shown inline. Select one.
 
@@ -212,13 +213,13 @@ Once a model is selected, the capability badges and token limits appear below th
 
 **Refresh button** — the small refresh icon next to each dropdown forces a fresh fetch from the source, bypassing EVA's 5-minute model list cache. Use this if you've just added a new model to your Ollama library or if a provider has released new models since EVA last checked.
 
-The selected provider and model become the defaults for all new conversations. You can also change the model mid-conversation without losing context.
+The selected provider and model become the defaults for all new conversations. You can also change the model for one conversation with the **model chip** beside the message box, or mid-conversation, without losing context.
 
 ---
 
 ## Fallback chain
 
-The **Providers tab** also has a **Fallback Chain** section.
+**Settings → Models and providers** also has a **Fallback chain** section.
 
 If the primary provider fails, EVA works through the fallback chain automatically. The response arrives from whatever provider succeeded — no interruption to the conversation.
 
@@ -255,7 +256,7 @@ When EVA falls back to a different provider mid-execution, two notices appear:
 
 ## The Configured Providers grid
 
-At the top of the **Providers tab**, a grid shows every supported provider at a glance. Each card shows:
+At the top of **Settings → Models and providers**, the *Configured providers* section shows every provider at a glance, with a count of how many are ready. Each entry shows:
 
 - **Provider name** with its canonical identifier (e.g., `together_ai`)
 - **Status**: green checkmark (configured and ready), key icon (needs API key), or `local` badge (Ollama — no key required)
@@ -265,15 +266,31 @@ Providers are sorted: configured and ready ones appear first.
 
 ---
 
+## Your account balance
+
+For a few providers EVA can show how much credit is left. A **balance chip** appears in the top bar, and the same figure is shown with the provider in **Models and providers**.
+
+| Provider | Balance |
+|----------|---------|
+| **DeepSeek** | Shown (one amount per currency, never added together) |
+| **Moonshot (Kimi)** | Shown |
+| **Ollama Cloud** | Shown (credits, or the usage windows of an older plan) |
+| **OpenAI, Anthropic** | **Not available** — neither offers a balance request. The page says where to look (the billing pages of their consoles) |
+| **Others** | Not available — EVA reads a balance only where a provider documents one |
+
+EVA asks the provider's own API with your saved key, caches the answer for about a minute, and shows the last good figure marked as out of date if the provider is busy or unreachable. If a provider reports that your balance is too low to make calls, an alert tells you.
+
+---
+
 ## Troubleshooting
 
-**Provider shows "⚠ key needed" after saving** — the key was saved but the `is_configured` status refresh hasn't propagated. Click the small Refresh button next to the Provider dropdown in the Providers tab to reload the provider list.
+**Provider shows "⚠ key needed" after saving** — the key was saved but the `is_configured` status refresh hasn't propagated. Click the **Refresh providers** button next to the Provider choice on **Models and providers** to reload the provider list.
 
 **"Key rejected" after saving** — the key was stored successfully but the provider returned an authentication error. Common causes: the key was copied with leading/trailing spaces (they're trimmed automatically, but check for invisible characters), the key has been revoked, or the key doesn't have the required scope (some providers issue read-only or restricted keys).
 
 **Ollama reachability shows red** — EVA can't reach the server at the configured URL. Confirm Ollama is running (`ollama serve`), then check the base URL matches exactly the host and port Ollama is listening on.
 
-**Model list won't load** — if you've selected a native provider and the model list fails with a key error, go to Account → API Keys and re-save the key. If it fails with a connectivity error, the provider's API may be temporarily unreachable — the refresh button will retry.
+**Model list won't load** — if you've selected a native provider and the model list fails with a key error, go to **Settings → API keys** and re-save the key. If it fails with a connectivity error, the provider's API may be temporarily unreachable — the refresh button will retry.
 
 **Capability badges all show "unknown"** — this model isn't in EVA's registry or LiteLLM's dataset. EVA will still use it — it just has no capability metadata. Tool calls and features work if the model supports them; EVA discovers this through normal use.
 

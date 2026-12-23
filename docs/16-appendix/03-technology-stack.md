@@ -44,6 +44,7 @@ The backend is bundled into the installer as a standalone program (built with Py
 | **Pydantic** | Validates everything that goes in and out, including tool arguments. |
 | **asyncio** | Runs many things at once — several conversations, background subagents, daemons — in one process. EVA's task queue is built in, not an external service. |
 | **httpx** | Calls AI providers and MCP servers. |
+| **jsonschema** | Checks a helper's answer against a requested answer format. |
 | **tiktoken** | Counts tokens, so EVA can manage context budgets. |
 
 ## Interface
@@ -61,17 +62,18 @@ The backend is bundled into the installer as a standalone program (built with Py
 
 | Technology | What it does for you |
 |------------|---------------------|
-| **SQLite** (via SQLAlchemy and Alembic) | Stores your conversations, memory, projects and settings in one local file. No database server to install. Alembic upgrades its structure safely between releases. |
+| **SQLite** (via SQLAlchemy and Alembic) | Stores your memory, agents, daemons, projects and settings in one local file. (Your conversations are kept as a separate on-disk record next to it, so rewind, fork and restore points can work on them.) No database server to install. Alembic upgrades its structure safely between releases. |
 | **PostgreSQL** *(optional)* | Supported for multi-user or server deployments in place of SQLite; not used on a normal desktop install. |
 | **ChromaDB** | The local vector database behind the [Knowledge Base](../07-rag/01-knowledge-base.md), embedded in EVA. |
 | **ONNX Runtime** with a small bundled embedding model (all-MiniLM-L6-v2) | Turns text into searchable form on your CPU. This is why the Knowledge Base works offline. |
 | **pypdf**, **docx2txt**, **pandas** | Read PDFs, Word documents and spreadsheets so they can be indexed. |
+| **cronsim**, **tzdata**, **tzlocal** | Work out the next run of a daemon's clock schedule in the right time zone, including clock changes. |
 
 ## AI providers and tools
 
 | Technology | What it does for you |
 |------------|---------------------|
-| **Anthropic, OpenAI, Groq and Ollama SDKs** | Talk to each provider natively. See [Providers & Models](../13-providers/01-configuring-providers.md). |
+| **Anthropic, OpenAI, Groq and Ollama SDKs, and direct HTTP** | Talk to each native provider. DeepSeek and Kimi are reached over plain HTTP. OpenAI uses its newer *Responses* interface by default. See [Providers & Models](../13-providers/01-configuring-providers.md). |
 | **LiteLLM** | Broadens provider coverage and supplies model capability and pricing data. Its version is pinned, so a provider's behaviour doesn't shift under you between EVA releases. |
 | **MCP SDK** | Connects [MCP servers](../12-mcp/01-what-are-mcp-servers.md) — local processes and remote services — to EVA's agents. |
 | **Node.js** *(only if you use it)* | Runs MCP servers distributed as npm packages, including the default Playwright browser server. Not needed otherwise. |
@@ -91,8 +93,8 @@ The backend is bundled into the installer as a standalone program (built with Py
 ## Where the parts run
 
 - **Your machine:** the interface, the engine, the database, the vector index, embeddings, PII detection, credential storage, and any local Ollama model.
-- **Only when you choose:** an AI provider (receives the messages you send through EVA), a remote MCP server you connect, web search and web fetch when EVA uses those tools.
-- **EVA's own background requests:** an update check against EVA's releases on GitHub, and a download of LiteLLM's public model price and capability file. Neither carries your data. See [Network activity](02-privacy-and-security.md#network-activity-what-eva-contacts-on-its-own).
+- **Only when you choose:** an AI provider (receives the messages you send through EVA), a remote MCP server you connect, web search and web fetch when EVA uses those tools, and — if you set it up — a second-opinion model or decision service for the risk guard.
+- **EVA's own background requests:** an update check against EVA's releases on GitHub, a download of LiteLLM's public model price and capability file, and — only if you saved a key for DeepSeek, Moonshot (Kimi) or Ollama Cloud — a request to that provider for your account balance. None of these carries your messages or files. See [Network activity](02-privacy-and-security.md#network-activity-what-eva-contacts-on-its-own).
 - **Nowhere:** EVA has no server of its own that receives your data, and no telemetry or analytics.
 
 ---

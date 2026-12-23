@@ -43,6 +43,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onPreviewUrlChanged:  (cb) => ipcRenderer.on('preview-url-changed', (_e, url) => cb(url)),
   offPreviewUrlChanged: (cb) => ipcRenderer.removeListener('preview-url-changed', cb),
 
+  // True in an MSIX package: its package manager alone updates it, so the page hides update prompts.
+  isStoreBuild:      !!ipcRenderer.sendSync('is-store-build'),
+
+  // Start EVA when the user signs in to Windows. Both resolve { supported, enabled }, read back from
+  // Windows after a change. supported is false off Windows and in an unpackaged run. Off by default; a sign-in
+  // launch starts hidden in the tray.
+  getLoginItem:      ()        => ipcRenderer.invoke('get-login-item'),
+  setLoginItem:      (enabled) => ipcRenderer.invoke('set-login-item', !!enabled),
+
   // ToolCallCard.tsx's screenshot thumbnails — see the 'read-image-file'
   // handler in main.js for why this narrow hole exists.
   readImageFile:     (filePath) => ipcRenderer.invoke('read-image-file', filePath),

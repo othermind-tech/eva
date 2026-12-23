@@ -2,23 +2,38 @@ import React, { useState, useCallback, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import rehypeHighlight from 'rehype-highlight'
-import { useChatStore, type ChatMessageUI, type ContentBlock } from '@/store/chatStore'
+import { isPeerMessage, useChatStore, type ChatMessageUI, type ContentBlock } from '@/store/chatStore'
 import ToolCallCard from './ToolCallCard'
 import CoordinatorPhaseCard from './CoordinatorPhaseCard'
 import ReasoningBlock from './ReasoningBlock'
 import SubagentActivityCard from './SubagentActivityCard'
 import SensitiveMemoryCard from './SensitiveMemoryCard'
 import PlanTraceCard from './PlanTraceCard'
+import QuestionCard from './QuestionCard'
+import { RemovalRecord } from './RemovalCard'
+import { PeerMessageCard } from './PeerMessageCard'
+import SuggestionCard from './SuggestionCard'
+import DelegationLines from './DelegationLines'
 import InlineDisclosure from './InlineDisclosure'
+import ActivityGroup from './ActivityGroup'
+import { groupBlocks } from '@/lib/activity'
+import MessageMenu from './MessageMenu'
+import UndoChangesChoice from './UndoChangesChoice'
 import { formatDate, formatTokens } from '@/lib/utils'
-import { useAuthStore } from '@/store/authStore'
 import { useSessionStore } from '@/store/sessionStore'
-import { Zap, Copy, Check, AlertTriangle, Pencil, RotateCcw } from 'lucide-react'
+import { Copy, Check, AlertTriangle, Info, Pencil, Plus, RotateCcw } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { mainList } from '@/lib/tasks'
+import { Badge, Button, IconButton, Textarea } from '@/ui'
 
 interface Props {
   message:      ChatMessageUI
-  onEditSend?:  (msgId: string, newText: string) => void
-  onRetry?:     (msgId: string) => void
+  turnUserId?:  string | null   // the user message of this message's turn (what Retry cuts at)
+  onEditSend?:  (msgId: string, newText: string, undoChanges?: boolean) => void
+  onRetry?:     (msgId: string, undoChanges?: boolean) => void
+  onRewind?:    (msgId: string) => void
+  onFork?:      (msgId: string) => void
+  onSummarize?: (msgId: string) => void
 }
 
 // ── Clipboard helper ──────────────────────────────────────────────────────────
@@ -73,9 +88,9 @@ function CodeBlock({ children, ...props }: React.HTMLAttributes<HTMLPreElement>)
         onClick={handleCopy}
         className="conv-actions absolute top-2.5 right-2.5 w-7 h-7 rounded-md flex items-center justify-center transition-all duration-150 opacity-0 group-hover/code:opacity-100"
         style={{
-          background: 'var(--bg-surface2)',
-          border: '1px solid var(--border-mid)',
-          color: copied ? 'var(--success)' : 'var(--text-muted)',
+          background: 'var(--surface-2)',
+          border: '1px solid var(--border)',
+          color: copied ? 'var(--ok)' : 'var(--text-3)',
         }}
         title={copied ? 'Copied!' : 'Copy code'}
       >
@@ -86,14 +101,15 @@ function CodeBlock({ children, ...props }: React.HTMLAttributes<HTMLPreElement>)
 }
 
 // ── Main component ────────────────────────────────────────────────────────────
-export default function MessageItem({ message, onEditSend, onRetry }: Props) {
-  const { role, blocks, usage, createdAt, id } = message
-  const isUser     = role === 'user'
+export default function MessageItem({ message, turnUserId, onEditSend, onRetry, onRewind, onFork, onSummarize }: Props) {
+  const { role, blocks, usage, createdAt, id, tasks } = message
+  const conversationId  = useChatStore(s => s.activeConversationId)
+  const [undoChanges, setUndoChanges] = useState(false)   // edit: also put back the changes of the removed turns
+  // P-30: a turn started by a message from the parent, a child or a helper is drawn on EVA's side, without the user's edit actions
+  const isUser     = role === 'user' && !isPeerMessage(message)
   const isStreaming = useChatStore(s => s.streamingMsgId === id && s.isStreaming)
   const globalStreaming = useChatStore(s => s.isStreaming)
   const toggleReasoning = useChatStore(s => s.toggleReasoning)
-  const toggleSubagent  = useChatStore(s => s.toggleSubagent)
-  const username        = useAuthStore(s => s.username)
   const sessionProvider = useSessionStore(s => s.config.provider)
 
   const [editing, setEditing]   = useState(false)
@@ -103,6 +119,7 @@ export default function MessageItem({ message, onEditSend, onRetry }: Props) {
 
   const startEdit = () => {
     setEditText(textContent)
+    setUndoChanges(false)
     setEditing(true)
     setTimeout(() => {
       if (editRef.current) {
@@ -117,176 +134,112 @@ export default function MessageItem({ message, onEditSend, onRetry }: Props) {
   const submitEdit = () => {
     const trimmed = editText.trim()
     if (!trimmed || !onEditSend) return
-    onEditSend(id, trimmed)
+    onEditSend(id, trimmed, undoChanges)
     setEditing(false)
   }
 
   const textContent  = getTextContent(blocks)
   const hasText      = textContent.length > 0
-  const showThinking = isStreaming && !hasText && !isUser
+  // the dots only until the first sign of work: a group of work brings its own live line
+  const hasWork      = blocks.some(b => b.kind === 'tool_call' || b.kind === 'reasoning' || b.kind === 'subagent_activity')
+  const showThinking = isStreaming && !hasText && !isUser && !hasWork
 
   // Pre-compute for CoordinatorPhaseCard pending view — live count of delegated subagents
   const subagentCount = blocks.filter(b => b.kind === 'subagent_activity').length
 
+  const hasChecklist = !!mainList(tasks)
+  const items = groupBlocks(blocks, { hasChecklist })
+  const renderBlock = (block: ContentBlock, idx: number) => (
+    <BlockRenderer
+      block={block}
+      subagentCount={subagentCount}
+      hasChecklist={hasChecklist}
+      hasLiveDelegations={blocks.some(b => b.kind === 'subagent_activity')}
+      hasPlanChecklist={mainList(tasks)?.source === 'plan'}
+      answerText={block.kind === 'plan_trace' ? blocks.map(b => (b.kind === 'text' ? b.content : '')).join('\n') : undefined}
+      onToggleReason={() => toggleReasoning(id, idx)}
+      onRetry={onRetry ? (undo) => onRetry(id, undo) : undefined}
+      retryTurnId={turnUserId ?? null}
+      conversationId={conversationId}
+    />
+  )
+
   return (
-    <div
-      className="msg animate-fade-up"
-      style={isStreaming && !isUser ? {
-        borderLeft: '2px solid rgba(0,201,255,0.35)',
-        boxShadow: 'inset 2px 0 12px rgba(0,201,255,0.06)',
-      } : isUser ? {
-        background: 'transparent',
-      } : undefined}
-    >
-      {/* Avatar */}
-      {isUser ? (
-        <div className="msg-avatar user">
-          {(username?.[0] ?? 'U').toUpperCase()}
-        </div>
-      ) : (
-        <div
-          className="msg-avatar eva"
-          style={isStreaming ? {
-            borderColor: 'rgba(0,201,255,0.5)',
-            boxShadow: '0 0 14px rgba(0,201,255,0.25)',
-          } : undefined}
-        >
-          <Zap
-            size={13}
-            style={{
-              color: 'var(--eva-primary)',
-              filter: isStreaming ? 'drop-shadow(0 0 4px rgba(0,201,255,0.6))' : 'none',
-            }}
-          />
+    <div className={cn('u-msg', isUser ? 'u-msg-user' : 'u-msg-asst', isStreaming && !isUser && 'u-streaming')}>
+      {/* Thinking dots: shown before the first token arrives */}
+      {showThinking && (
+        <div className="u-thinking" role="status" aria-label="EVA is thinking">
+          <span className="thinking-dot" style={{ '--delay': '0ms' } as React.CSSProperties} />
+          <span className="thinking-dot" style={{ '--delay': '180ms' } as React.CSSProperties} />
+          <span className="thinking-dot" style={{ '--delay': '360ms' } as React.CSSProperties} />
+          <span className="u-faint" style={{ fontSize: 'var(--fs-xs)' }}>generating</span>
         </div>
       )}
 
-      {/* Body */}
-      <div className="msg-body">
-        {/* Name + timestamp */}
-        <div className="msg-name">
-          <span style={{ color: isUser ? 'var(--text-secondary)' : 'var(--eva-primary)' }}>
-            {isUser ? (username ?? 'You') : 'EVA'}
-          </span>
-          <span className="time">{formatDate(createdAt.toISOString())}</span>
-          {isStreaming && (
-            <span style={{ fontSize: 11, color: 'rgba(0,201,255,0.6)', fontWeight: 400 }}>· generating</span>
-          )}
-        </div>
-
-        {/* Thinking dots — shown before first token arrives */}
-        {showThinking && (
-          <div className="thinking">
-            <span className="thinking-dot" style={{ '--delay': '0ms' } as React.CSSProperties} />
-            <span className="thinking-dot" style={{ '--delay': '180ms' } as React.CSSProperties} />
-            <span className="thinking-dot" style={{ '--delay': '360ms' } as React.CSSProperties} />
+      {/* Content blocks, or the inline edit form for a user message */}
+      {isUser && editing ? (
+        <div className="u-col" style={{ gap: 8 }}>
+          <Textarea
+            ref={editRef}
+            value={editText}
+            aria-label="Edit message"
+            onChange={e => setEditText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitEdit() }
+              if (e.key === 'Escape') cancelEdit()
+            }}
+            rows={Math.max(2, editText.split('\n').length)}
+          />
+          <UndoChangesChoice conversationId={conversationId} messageId={id} checked={undoChanges} onChange={setUndoChanges} />
+          <div className="u-row" style={{ justifyContent: 'flex-end' }}>
+            <Button onClick={cancelEdit}>Cancel</Button>
+            <Button variant="primary" onClick={submitEdit} disabled={!editText.trim()}>Send</Button>
           </div>
-        )}
-
-        {/* Content blocks — or inline edit form for user messages */}
-        <div className="msg-content">
-          {isUser && editing ? (
-            <div className="flex flex-col gap-2">
-              <textarea
-                ref={editRef}
-                value={editText}
-                onChange={e => setEditText(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitEdit() }
-                  if (e.key === 'Escape') cancelEdit()
-                }}
-                rows={Math.max(2, editText.split('\n').length)}
-                className="w-full resize-none text-sm leading-relaxed"
-                style={{
-                  background: 'var(--bg-surface2)',
-                  border: '1px solid var(--border-mid)',
-                  borderRadius: '12px',
-                  padding: '12px 16px',
-                  color: 'var(--text-primary)',
-                  outline: 'none',
-                  fontFamily: 'inherit',
-                }}
-              />
-              <div className="flex justify-end gap-2">
-                <button onClick={cancelEdit} className="btn ghost">Cancel</button>
-                <button
-                  onClick={submitEdit}
-                  disabled={!editText.trim()}
-                  className="btn primary"
-                >
-                  Send
-                </button>
-              </div>
-            </div>
+        </div>
+      ) : (
+        <div className="u-col" style={{ gap: 12 }}>
+          {items.map((item, at) => item.type === 'group' ? (
+            // consecutive work folds into one line; the last one is the live line while the turn streams
+            <ActivityGroup key={item.key} members={item.members} live={isStreaming && at === items.length - 1} render={renderBlock} />
           ) : (
-            <div className="flex flex-col gap-3">
-              {blocks.map((block, idx) => (
-                <BlockRenderer
-                  key={idx}
-                  block={block}
-                  subagentCount={subagentCount}
-                  onToggleReason={() => toggleReasoning(id, idx)}
-                  onToggleSubagent={(name) => toggleSubagent(id, name)}
-                  onRetry={onRetry ? () => onRetry(id) : undefined}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Streaming cursor */}
-          {isStreaming && hasText && <span className="streaming-cursor" />}
+            <React.Fragment key={item.idx}>{renderBlock(item.block, item.idx)}</React.Fragment>
+          ))}
         </div>
+      )}
+      {/* the blinking cursor belongs at the end of streaming text, not under the live line of a group of work */}
+      {isStreaming && hasText && items[items.length - 1]?.type !== 'group' && <span className="streaming-cursor" />}
 
-        {/* Token usage footer */}
-        {usage && !isUser && (
-          <div
-            className="flex items-center gap-3 mt-3 pt-2.5"
-            style={{ borderTop: '1px solid var(--border-dim)' }}
-          >
-            <span className="text-xs" style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-              ↑ {formatTokens(usage.prompt_tokens ?? 0)} · ↓ {formatTokens(usage.completion_tokens ?? 0)} · {formatTokens(usage.total_tokens ?? 0)} total
-            </span>
-            {/* Fallback indicator — only shown when a different provider actually answered */}
-            {usage.provider && usage.provider !== sessionProvider && (
-              <span
-                className="text-xs px-1.5 py-0.5 rounded flex-shrink-0"
-                style={{
-                  background: 'rgba(0,201,255,0.08)',
-                  border: '1px solid rgba(0,201,255,0.2)',
-                  color: 'var(--eva-primary)',
-                  fontFamily: 'var(--font-mono)',
-                }}
-                title={`Answered via ${usage.provider} / ${usage.model}`}
-              >
-                via {usage.model ?? usage.provider}
-              </span>
-            )}
-          </div>
-        )}
+      {/* Token usage footer */}
+      {usage && !isUser && (
+        <div className="u-usage">
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>↑ {formatTokens(usage.prompt_tokens ?? 0)} · ↓ {formatTokens(usage.completion_tokens ?? 0)} · {formatTokens(usage.total_tokens ?? 0)} total</span>
+          {/* Fallback indicator: only shown when a different provider actually answered */}
+          {usage.provider && usage.provider !== sessionProvider && (
+            <Badge tone="accent" className="u-mono" title={`Answered via ${usage.provider} / ${usage.model}`}>via {usage.model ?? usage.provider}</Badge>
+          )}
+        </div>
+      )}
 
-        {/* Hover action buttons */}
-        {!isStreaming && !editing && textContent && (
-          <div className="msg-actions">
-            {isUser && onEditSend && !globalStreaming && (
-              <button className="icon-btn" onClick={startEdit} title="Edit message">
-                <Pencil size={12} />
-              </button>
-            )}
-            <button
-              className="icon-btn"
-              onClick={() => copy(textContent, id)}
-              title={copiedKey === id ? 'Copied!' : 'Copy message'}
-              style={{ color: copiedKey === id ? 'var(--success)' : undefined }}
-            >
-              {copiedKey === id ? <Check size={12} /> : <Copy size={12} />}
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Hover actions */}
+      {!isStreaming && !editing && textContent && (
+        <div className="u-msg-actions">
+          <span className="u-faint u-ts">{formatDate(createdAt.toISOString())}</span>
+          {isUser && onEditSend && !globalStreaming && <IconButton label="Edit message" onClick={startEdit}><Pencil size={14} /></IconButton>}
+          {isUser && !globalStreaming && (
+            <MessageMenu
+              onRewind={onRewind ? () => onRewind(id) : undefined}
+              onFork={onFork ? () => onFork(id) : undefined}
+              onSummarize={onSummarize ? () => onSummarize(id) : undefined}
+            />
+          )}
+          <IconButton label={copiedKey === id ? 'Copied!' : 'Copy message'} onClick={() => copy(textContent, id)} style={{ color: copiedKey === id ? 'var(--ok)' : undefined }}>
+            {copiedKey === id ? <Check size={14} /> : <Copy size={14} />}
+          </IconButton>
+        </div>
+      )}
     </div>
   )
 }
-
 // ── Sensitive memory placeholder parser (B-033) ───────────────────────────────
 // Backend injects [SENSITIVE: entry_id=<id> scope_key=<key> — ...] into agent
 // response text when memory_recall hits a gated entry. We parse and replace it
@@ -320,12 +273,44 @@ function parseTextWithSensitive(content: string): TextWithSensitive {
 interface BlockProps {
   block:             ContentBlock
   subagentCount:     number
+  /** The run has a checklist (shown in the Run panel): the generic task_list card would repeat it. */
+  hasChecklist?:     boolean
+  /** This message has the stream's own delegation lines: do not draw them again from the record. */
+  hasLiveDelegations?: boolean
+  /** The checklist is the plan's own steps: the plan card does not list them again. */
+  hasPlanChecklist?: boolean
+  answerText?:       string
   onToggleReason:    () => void
-  onToggleSubagent:  (agentName: string) => void
-  onRetry?:          () => void
+  onRetry?:          (undoChanges?: boolean) => void
+  retryTurnId?:      string | null
+  conversationId?:   string | null
 }
 
-function BlockRenderer({ block, subagentCount, onToggleReason, onToggleSubagent, onRetry }: BlockProps) {
+// Retry, with the choice to also undo the changes EVA made in the turn being retried. The choice only appears when
+// the turn made changes that can be put back (default: keep them).
+function RetryControl({ onRetry, turnId, conversationId }: { onRetry: (undoChanges?: boolean) => void; turnId: string | null; conversationId: string | null }) {
+  const [undo, setUndo] = useState(false)
+  return (
+    <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+      {turnId && <UndoChangesChoice conversationId={conversationId} messageId={turnId} checked={undo} onChange={setUndo} />}
+      <button
+        onClick={() => onRetry(undo)}
+        className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors duration-150 flex-shrink-0"
+        style={{
+          background: 'color-mix(in srgb, var(--bad) 10%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--bad) 30%, transparent)',
+          color: 'var(--bad)',
+        }}
+        title="Retry last message"
+      >
+        <RotateCcw size={10} />
+        Retry
+      </button>
+    </div>
+  )
+}
+
+function BlockRenderer({ block, subagentCount, hasChecklist, hasLiveDelegations, hasPlanChecklist, answerText, onToggleReason, onRetry, retryTurnId, conversationId }: BlockProps) {
   if (block.kind === 'text') {
     const segments = parseTextWithSensitive(block.content)
     const hasSensitive = segments.some(s => s.type === 'sensitive')
@@ -386,7 +371,7 @@ function BlockRenderer({ block, subagentCount, onToggleReason, onToggleSubagent,
   }
 
   if (block.kind === 'plan_trace') {
-    return <PlanTraceCard block={block} />
+    return <PlanTraceCard block={block} hideStepList={hasPlanChecklist} answerText={answerText} />
   }
 
   if (block.kind === 'reasoning') {
@@ -399,25 +384,53 @@ function BlockRenderer({ block, subagentCount, onToggleReason, onToggleSubagent,
     )
   }
 
+  if (block.kind === 'question') return <QuestionCard block={block} />
+  if (block.kind === 'suggestion') return <SuggestionCard block={block} />
+  if (block.kind === 'removal') return <RemovalRecord block={block} />
+  if (block.kind === 'peer_message') return <PeerMessageCard block={block} />
+
   if (block.kind === 'tool_call') {
+    // UX-03: the model's question is shown as the question card (its own block), not as a tool call
+    if (block.tool_name === 'ask_user') return null
+    // P-29: the request to remove child chats is shown as its own record (the dialog while it waits), not as tool calls
+    if (block.tool_name === 'remove_children') return null
+    // a task offered as a card (and the model withdrawing one) is shown as the card, not as tool calls
+    if (block.tool_name === 'suggest_task' || block.tool_name === 'withdraw_task_suggestion') return null
+    // T-04: the checklist shows what the model's task_list calls say, so the generic card would repeat it
+    if (block.tool_name === 'task_list' && hasChecklist) return null
     if (block.tool_name === 'coordinate') {
       return <CoordinatorPhaseCard block={block} subagentCount={subagentCount} />
     }
-    return <ToolCallCard block={block} />
+    return (
+      <>
+        <ToolCallCard block={block} />
+        {!hasLiveDelegations && (block.tool_name === 'delegate_to_agent' || block.tool_name === 'parallel_delegate') && <DelegationLines callId={block.tool_call_id} />}
+      </>
+    )
+  }
+
+  if (block.kind === 'notice') {
+    return (
+      <div
+        className="flex items-start gap-1.5"
+        style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5, color: block.tone === 'warn' ? 'var(--warn)' : 'var(--text-3)', margin: '2px 0' }}
+      >
+        <Info size={11} style={{ flexShrink: 0, marginTop: 3 }} />
+        <span>{block.text}</span>
+      </div>
+    )
   }
 
   if (block.kind === 'subagent_activity') {
     return (
-      <SubagentActivityCard
-        block={block}
-        onToggle={() => onToggleSubagent(block.agentName)}
-      />
+      <SubagentActivityCard block={block} />
     )
   }
 
   if (block.kind === 'error') {
     const errorLabels: Record<string, string> = {
       tool_call_failed: 'Tool call failed',
+      invalid_tool_arguments: 'Tool call failed',
       provider_error:   'Provider error',
       timeout:          'Request timeout',
       unknown:          'Error',
@@ -426,40 +439,45 @@ function BlockRenderer({ block, subagentCount, onToggleReason, onToggleSubagent,
       // the server did respond to, just with something other than 403/424.
       network:      'Could not reach the server',
       send_failed:  'Message not sent',
+      // TR-07 — an old conversation can be read but not continued
+      legacy_conversation: 'This conversation can be read but not continued',
     }
+    const isLegacy = block.errorType === 'legacy_conversation'
     const label = errorLabels[block.errorType] ?? 'Error'
     const firstLine = block.message.split('\n')[0]
     const summary = (
       <span className="flex items-center gap-1.5">
-        <AlertTriangle size={11} style={{ color: 'var(--danger)', flexShrink: 0 }} />
-        <span style={{ color: 'var(--danger)' }}>{label}</span>
-        <span style={{ color: 'var(--text-dim)' }}>· {firstLine}</span>
-        {block.provider && <span style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>({block.provider})</span>}
+        <AlertTriangle size={11} style={{ color: 'var(--bad)', flexShrink: 0 }} />
+        <span style={{ color: 'var(--bad)' }}>{label}</span>
+        {!isLegacy && <span style={{ color: 'var(--text-3)' }}>· {firstLine}</span>}
+        {block.provider && <span style={{ color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>({block.provider})</span>}
       </span>
     )
     return (
       <div className="flex items-center gap-2">
         <div style={{ flex: 1, minWidth: 0 }}>
           <InlineDisclosure summary={summary} tone="danger">
-            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)', margin: 0 }}>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-2)', margin: 0 }}>
               {block.message}
             </p>
           </InlineDisclosure>
         </div>
-        {onRetry && (
+        {isLegacy && (
           <button
-            onClick={onRetry}
+            onClick={() => useChatStore.getState().startNewConversation()}
             className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors duration-150 flex-shrink-0"
             style={{
-              background: 'rgba(255,77,109,0.1)',
-              border: '1px solid rgba(255,77,109,0.3)',
-              color: 'var(--danger)',
+              background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+              border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+              color: 'var(--accent)',
             }}
-            title="Retry last message"
           >
-            <RotateCcw size={10} />
-            Retry
+            <Plus size={10} />
+            Start a new conversation
           </button>
+        )}
+        {onRetry && !isLegacy && !block.historic && (
+          <RetryControl onRetry={onRetry} turnId={retryTurnId ?? null} conversationId={conversationId ?? null} />
         )}
       </div>
     )

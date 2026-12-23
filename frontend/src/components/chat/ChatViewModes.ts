@@ -5,7 +5,7 @@ import type { ViewMode } from '@/store/chatStore'
 // whether the current viewMode is one of these panels.
 const PANEL_VIEW_MODES = new Set<ViewMode>([
   'memory', 'rag', 'projects', 'skills', 'agents', 'daemons',
-  'analytics', 'settings', 'mcp', 'hooks', 'docs', 'welcome',
+  'analytics', 'settings', 'mcp', 'hooks', 'docs', 'library', 'scripts', 'storage', 'welcome',
 ])
 
 export function isPanelViewMode(viewMode: ViewMode): boolean {

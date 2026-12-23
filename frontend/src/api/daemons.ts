@@ -6,6 +6,10 @@ import type {
   DaemonDeleteResponse,
   DaemonWebhook,
   DaemonExecutionSummary,
+  DaemonRunDetail,
+  DaemonRunOutcome,
+  SchedulePreview,
+  SchedulePreviewRequest,
 } from '@/types/api'
 
 export const daemonsApi = {
@@ -29,12 +33,20 @@ export const daemonsApi = {
   remove: (name: string) =>
     del<DaemonDeleteResponse>(`/daemons/${encodeURIComponent(name)}`),
 
-  /** Fire daemon immediately — optional context_message passed to the run */
-  trigger: (name: string, contextMessage?: string) =>
+  /** Fire daemon immediately — optional context_message passed to the run. While a run is going this answers 409
+   *  (`daemon_already_running`) unless queueIfRunning is set; use `useDaemonTrigger`, which asks the user. */
+  trigger: (name: string, contextMessage?: string, queueIfRunning?: boolean) =>
     post<DaemonTriggerResponse>(
       `/daemons/${encodeURIComponent(name)}/trigger`,
-      contextMessage ? { context_message: contextMessage } : {},
+      {
+        ...(contextMessage ? { context_message: contextMessage } : {}),
+        ...(queueIfRunning ? { queue_if_running: true } : {}),
+      },
     ),
+
+  /** A clock schedule in words, and its next times. Always 200: `valid: false` carries the reason. */
+  previewSchedule: (body: SchedulePreviewRequest) =>
+    post<SchedulePreview>('/daemons/schedule/preview', body),
 
   /** Pause a scheduled daemon (lifecycle) */
   pause: (name: string) =>
@@ -66,9 +78,13 @@ export const daemonsApi = {
       `/daemons/${encodeURIComponent(name)}/executions?limit=${limit}`,
     ),
 
+  /** One run in detail: the latest (`any`) or the latest that ended as completed / failed / cancelled, among the last 50 runs. 404 when there is none. */
+  lastRun: (name: string, outcome: DaemonRunOutcome = 'any') =>
+    get<DaemonRunDetail>(`/daemons/${encodeURIComponent(name)}/runs/last?outcome=${outcome}`),
+
   /** Cancel a currently-running daemon execution (B-063) */
   cancel: (name: string) =>
-    post<{ cancelled: boolean; execution_id: string }>(
+    post<{ cancelled: boolean; execution_id: string; queued_dropped?: number }>(
       `/daemons/${encodeURIComponent(name)}/cancel`,
       {},
     ),

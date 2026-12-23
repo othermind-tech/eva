@@ -170,5 +170,13 @@ class SubagentRegistry:
             return deleted
 
 
+def turned_off(cfg) -> Optional[str]:
+    """ORG-01: why an agent cannot be delegated to because the user turned it off, or None."""
+    if cfg is not None and getattr(cfg, "enabled", True) is False:
+        return (f"The agent '{cfg.name}' is turned off by the user, so it cannot be used. Carry on without it, or ask the user to "
+                "turn it on.")
+    return None
+
+
 # Module-level singleton — import and use directly.
 subagent_registry = SubagentRegistry()

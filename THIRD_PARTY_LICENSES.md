@@ -3,7 +3,7 @@
 EVA is licensed under the Apache License 2.0 (see [`LICENSE`](LICENSE)). It depends on, and the packaged
 desktop app redistributes, third-party software under their own licenses, listed below.
 
-This list is generated from the dependency lock files and was last generated on 2026-10-27.
+This list is generated from the dependency lock files and was last generated on 2026-12-23.
 Python versions are those pinned in `backend/requirements.lock`; npm versions are those in
 `frontend/package-lock.json` and `build/package-lock.json`. The full text of each license is included in the
 corresponding package's own distribution (for Python, in the package's `dist-info` directory; for npm, in
@@ -15,7 +15,7 @@ the Mozilla Public License 2.0 (MPL-2.0), a file-level license; EVA uses them un
 that are not shipped (for example PyInstaller, which is GPL-2.0-or-later with an exception that allows it to be
 used to build and distribute programs, and the `lightningcss` build tool) are not listed in the runtime tables.
 
-## 1. Python backend (169 packages)
+## 1. Python backend (171 packages)
 
 | Package | Version | License |
 |---|---|---|
@@ -46,6 +46,7 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | cloudpathlib | 0.26.0 | MIT License |
 | colorama | 0.4.6 | BSD License |
 | confection | 1.3.3 | MIT |
+| cronsim | 2.9 | BSD License |
 | cryptography | 48.0.1 | Apache-2.0 OR BSD-3-Clause |
 | cymem | 2.0.13 | MIT |
 | ddgs | 9.16.0 | MIT |
@@ -178,6 +179,7 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | typing-inspection | 0.4.4 | MIT |
 | typing_extensions | 4.16.0 | PSF-2.0 |
 | tzdata | 2026.5 | Apache-2.0 |
+| tzlocal | 5.4.5 | MIT |
 | urllib3 | 2.8.0 | MIT |
 | uvicorn | 0.54.0 | BSD-3-Clause |
 | wasabi | 1.1.3 | MIT |
@@ -189,7 +191,7 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | yarl | 1.25.1 | Apache-2.0 |
 | zipp | 4.1.1 | MIT |
 
-## 2. Frontend, bundled into the app (212 npm packages)
+## 2. Frontend, bundled into the app (197 npm packages)
 
 | Package | Version | License |
 |---|---|---|
@@ -202,12 +204,9 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | @radix-ui/number | 1.1.1 | MIT |
 | @radix-ui/primitive | 1.1.3 | MIT |
 | @radix-ui/react-arrow | 1.1.7 | MIT |
-| @radix-ui/react-avatar | 1.1.11 | MIT |
-| @radix-ui/react-checkbox | 1.3.3 | MIT |
 | @radix-ui/react-collection | 1.1.7 | MIT |
 | @radix-ui/react-compose-refs | 1.1.2 | MIT |
 | @radix-ui/react-context | 1.1.2 | MIT |
-| @radix-ui/react-context | 1.1.3 | MIT |
 | @radix-ui/react-dialog | 1.1.15 | MIT |
 | @radix-ui/react-direction | 1.1.1 | MIT |
 | @radix-ui/react-dismissable-layer | 1.1.11 | MIT |
@@ -215,30 +214,21 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | @radix-ui/react-focus-guards | 1.1.3 | MIT |
 | @radix-ui/react-focus-scope | 1.1.7 | MIT |
 | @radix-ui/react-id | 1.1.1 | MIT |
-| @radix-ui/react-label | 2.1.8 | MIT |
 | @radix-ui/react-menu | 2.1.16 | MIT |
 | @radix-ui/react-popover | 1.1.15 | MIT |
 | @radix-ui/react-popper | 1.2.8 | MIT |
 | @radix-ui/react-portal | 1.1.9 | MIT |
 | @radix-ui/react-presence | 1.1.5 | MIT |
 | @radix-ui/react-primitive | 2.1.3 | MIT |
-| @radix-ui/react-primitive | 2.1.4 | MIT |
-| @radix-ui/react-progress | 1.1.8 | MIT |
 | @radix-ui/react-roving-focus | 1.1.11 | MIT |
-| @radix-ui/react-scroll-area | 1.2.10 | MIT |
 | @radix-ui/react-select | 2.2.6 | MIT |
-| @radix-ui/react-separator | 1.1.8 | MIT |
 | @radix-ui/react-slot | 1.2.3 | MIT |
-| @radix-ui/react-slot | 1.2.4 | MIT |
 | @radix-ui/react-switch | 1.2.6 | MIT |
 | @radix-ui/react-tabs | 1.1.13 | MIT |
-| @radix-ui/react-toast | 1.2.15 | MIT |
-| @radix-ui/react-tooltip | 1.2.8 | MIT |
 | @radix-ui/react-use-callback-ref | 1.1.1 | MIT |
 | @radix-ui/react-use-controllable-state | 1.2.2 | MIT |
 | @radix-ui/react-use-effect-event | 0.0.2 | MIT |
 | @radix-ui/react-use-escape-keydown | 1.1.1 | MIT |
-| @radix-ui/react-use-is-hydrated | 0.1.0 | MIT |
 | @radix-ui/react-use-layout-effect | 1.1.1 | MIT |
 | @radix-ui/react-use-previous | 1.1.1 | MIT |
 | @radix-ui/react-use-rect | 1.1.1 | MIT |
@@ -258,9 +248,10 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | @types/unist | 3.0.3 | MIT |
 | @types/unist | 2.0.11 | MIT |
 | @ungap/structured-clone | 1.3.0 | ISC |
+| agent-base | 6.0.2 | MIT |
 | aria-hidden | 1.2.6 | MIT |
 | asynckit | 0.4.0 | MIT |
-| axios | 1.13.6 | MIT |
+| axios | 1.20.0 | MIT |
 | bail | 2.0.2 | MIT |
 | call-bind-apply-helpers | 1.0.2 | MIT |
 | ccount | 2.0.1 | MIT |
@@ -268,13 +259,11 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | character-entities-html4 | 2.1.0 | MIT |
 | character-entities-legacy | 3.0.0 | MIT |
 | character-reference-invalid | 2.0.1 | MIT |
-| class-variance-authority | 0.7.1 | Apache-2.0 |
 | clsx | 2.1.1 | MIT |
 | combined-stream | 1.0.8 | MIT |
 | comma-separated-tokens | 2.0.3 | MIT |
 | cookie | 1.1.1 | MIT |
 | csstype | 3.2.3 | MIT |
-| date-fns | 4.1.0 | MIT |
 | debug | 4.4.3 | MIT |
 | decode-named-character-reference | 1.3.0 | MIT |
 | delayed-stream | 1.0.0 | MIT |
@@ -284,14 +273,13 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | dunder-proto | 1.0.1 | MIT |
 | es-define-property | 1.0.1 | MIT |
 | es-errors | 1.3.0 | MIT |
-| es-object-atoms | 1.1.1 | MIT |
+| es-object-atoms | 1.1.2 | MIT |
 | es-set-tostringtag | 2.1.0 | MIT |
 | escape-string-regexp | 5.0.0 | MIT |
 | estree-util-is-identifier-name | 3.0.0 | MIT |
 | extend | 3.0.2 | MIT |
-| follow-redirects | 1.15.11 | MIT |
-| form-data | 4.0.5 | MIT |
-| framer-motion | 12.35.2 | MIT |
+| follow-redirects | 1.16.2 | MIT |
+| form-data | 4.0.6 | MIT |
 | function-bind | 1.1.2 | MIT |
 | get-intrinsic | 1.3.0 | MIT |
 | get-nonce | 1.0.1 | MIT |
@@ -299,13 +287,14 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | gopd | 1.2.0 | MIT |
 | has-symbols | 1.1.0 | MIT |
 | has-tostringtag | 1.0.2 | MIT |
-| hasown | 2.0.2 | MIT |
+| hasown | 2.0.4 | MIT |
 | hast-util-is-element | 3.0.0 | MIT |
 | hast-util-to-jsx-runtime | 2.3.6 | MIT |
 | hast-util-to-text | 4.0.2 | MIT |
 | hast-util-whitespace | 3.0.0 | MIT |
 | highlight.js | 11.11.1 | BSD-3-Clause |
 | html-url-attributes | 3.0.1 | MIT |
+| https-proxy-agent | 5.0.1 | MIT |
 | inline-style-parser | 0.2.7 | MIT |
 | is-alphabetical | 2.0.1 | MIT |
 | is-alphanumerical | 2.0.1 | MIT |
@@ -362,19 +351,17 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | micromark-util-types | 2.0.2 | MIT |
 | mime-db | 1.52.0 | MIT |
 | mime-types | 2.1.35 | MIT |
-| motion-dom | 12.35.2 | MIT |
-| motion-utils | 12.29.2 | MIT |
 | ms | 2.1.3 | MIT |
 | parse-entities | 4.0.2 | MIT |
 | property-information | 7.1.0 | MIT |
-| proxy-from-env | 1.1.0 | MIT |
+| proxy-from-env | 2.1.0 | MIT |
 | react | 19.2.4 | MIT |
 | react-dom | 19.2.4 | MIT |
 | react-markdown | 10.1.0 | MIT |
 | react-remove-scroll | 2.7.2 | MIT |
 | react-remove-scroll-bar | 2.3.8 | MIT |
-| react-router | 7.13.1 | MIT |
-| react-router-dom | 7.13.1 | MIT |
+| react-router | 7.18.4 | MIT |
+| react-router-dom | 7.18.4 | MIT |
 | react-style-singleton | 2.2.3 | MIT |
 | rehype-highlight | 7.0.2 | MIT |
 | remark-gfm | 4.0.1 | MIT |
@@ -382,7 +369,7 @@ used to build and distribute programs, and the `lightningcss` build tool) are no
 | remark-rehype | 11.1.2 | MIT |
 | remark-stringify | 11.0.0 | MIT |
 | scheduler | 0.27.0 | MIT |
-| set-cookie-parser | 2.7.2 | MIT |
+| set-cookie-parser | 2.7.3 | MIT |
 | space-separated-tokens | 2.0.2 | MIT |
 | stringify-entities | 4.0.4 | MIT |
 | style-to-js | 1.1.21 | MIT |
@@ -415,10 +402,10 @@ Runtime npm dependencies of the Electron shell (17 packages):
 | argparse | 2.0.1 | Python-2.0 |
 | builder-util-runtime | 9.7.0 | MIT |
 | debug | 4.4.3 | MIT |
-| electron-updater | 6.8.9 | MIT |
+| electron-updater | 6.8.11 | MIT |
 | fs-extra | 10.1.0 | MIT |
 | graceful-fs | 4.2.11 | ISC |
-| js-yaml | 4.2.0 | MIT |
+| js-yaml | 4.3.2 | MIT |
 | jsonfile | 6.2.1 | MIT |
 | lazy-val | 1.0.5 | MIT |
 | lodash.escaperegexp | 4.1.2 | MIT |
@@ -428,7 +415,7 @@ Runtime npm dependencies of the Electron shell (17 packages):
 | semver | 7.7.4 | ISC |
 | tiny-typed-emitter | 2.1.0 | MIT |
 | universalify | 2.0.1 | MIT |
-| ws | 8.21.3 | MIT |
+| ws | 8.23.2 | MIT |
 
 Additionally:
 

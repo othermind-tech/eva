@@ -205,6 +205,94 @@ class TestCompressHistoryIfNeeded(unittest.TestCase):
         # Most recent exchange preserved verbatim at the tail.
         self.assertEqual(messages[-1], self._long_history(n_pairs=10)[-1])
 
+    # -- a tool round is kept whole or collapsed whole (found live 2026-11-26: DeepSeek answered HTTP 400 "Messages with
+    #    role 'tool' must be a response to a preceding message with 'tool_calls'" after the tail was cut inside a round) --
+
+    @staticmethod
+    def _rounds(sizes, result_words=300):
+        """system, user, then one assistant message per entry of ``sizes`` with that many parallel calls and their results."""
+        messages = [{"role": "system", "content": "You are EVA."}, {"role": "user", "content": "Do the task."}]
+        n = 0
+        for size in sizes:
+            ids = [f"c{n + k}" for k in range(size)]
+            n += size
+            messages.append({"role": "assistant", "content": None, "tool_calls": [
+                {"id": i, "type": "function", "function": {"name": "web_search", "arguments": "{}"}} for i in ids]})
+            messages += [{"role": "tool", "tool_call_id": i, "content": "word " * result_words} for i in ids]
+        return messages
+
+    @staticmethod
+    def _orphans(messages):
+        """Tool messages whose call is not made by the assistant message right before their group."""
+        seen, orphans = set(), []
+        for m in messages:
+            if m.get("role") == "assistant":
+                seen = {tc["id"] for tc in (m.get("tool_calls") or [])}
+            elif m.get("role") == "tool" and m.get("tool_call_id") not in seen:
+                orphans.append(m["tool_call_id"])
+            elif m.get("role") == "user":
+                seen = set()
+        return orphans
+
+    def _compress(self, messages, max_tokens=500):
+        from core.providers.capability_registry import ModelCapability
+        cap = ModelCapability(provider="deepseek", model="deepseek-flash", max_context_tokens=max_tokens)
+        with patch("core.agent_engine.get_model_capability", return_value=cap):
+            self._fake_self("deepseek", "deepseek-flash")._compress_history_if_needed(messages)
+        return messages
+
+    def test_two_parallel_rounds_do_not_leave_an_orphaned_tool_message(self):
+        """The live failure: earlier history, then 2 parallel calls, then 2 more. The last 4 messages are tool, assistant, tool, tool."""
+        messages = self._compress(self._rounds([1, 2, 2]))
+        self.assertEqual(self._orphans(messages), [])
+        self.assertIn("context-budget watchdog", " ".join(str(m.get("content", "")) for m in messages))
+
+    def test_every_shape_of_rounds_compresses_without_an_orphan(self):
+        for sizes in ([1], [1, 1], [2, 2], [3, 1, 2], [4, 4, 4], [1, 5, 1], [2, 2, 2, 2, 2], [6], [1, 1, 1, 1, 1, 1]):
+            with self.subTest(sizes=sizes):
+                messages = self._compress(self._rounds(sizes))
+                self.assertEqual(self._orphans(messages), [])
+                self.assertEqual(messages[0]["role"], "system")
+                self.assertEqual(messages[1]["role"], "user")
+
+    def test_the_kept_tail_starts_with_the_assistant_message_that_made_the_calls(self):
+        messages = self._compress(self._rounds([1, 2, 2]))
+        note = next(i for i, m in enumerate(messages) if "context-budget watchdog" in str(m.get("content", "")))
+        tail = messages[note + 1:]
+        self.assertEqual([m["role"] for m in tail], ["assistant", "tool", "tool", "assistant", "tool", "tool"],
+                         "the round the cut would have split is kept whole, with the call that made it")
+        self.assertEqual({m["tool_call_id"] for m in tail[1:3]}, {tc["id"] for tc in tail[0]["tool_calls"]})
+
+    def test_a_round_bigger_than_the_kept_tail_is_kept_whole(self):
+        messages = self._compress(self._rounds([1, 1, 6]))
+        tail = messages[-7:]
+        self.assertEqual([m["role"] for m in tail], ["assistant"] + ["tool"] * 6)
+        self.assertEqual(self._orphans(messages), [])
+
+    def test_when_the_first_round_would_be_split_and_nothing_precedes_it_nothing_is_cut(self):
+        messages = self._rounds([2, 2])
+        original = list(messages)
+        self._compress(messages)
+        self.assertEqual(messages, original, "moving the cut back reaches the head: there is nothing to collapse")
+
+    def test_when_the_only_round_is_the_whole_history_nothing_is_cut_in_half(self):
+        messages = self._rounds([6])
+        original = list(messages)
+        self._compress(messages)
+        self.assertEqual(messages, original, "there is nothing before that round to collapse, so it is left alone")
+
+    def test_a_clean_tail_is_kept_as_before(self):
+        before = self._long_history(n_pairs=10)
+        messages = self._compress(self._long_history(n_pairs=10))
+        self.assertEqual(messages[-4:], before[-4:])
+
+    def test_a_whole_older_round_collapses_into_the_note_with_its_results(self):
+        messages = self._compress(self._rounds([2, 2, 2]))
+        self.assertEqual(self._orphans(messages), [])
+        note = next(m for m in messages if "context-budget watchdog" in str(m.get("content", "")))
+        self.assertIn("web_search", note["content"])
+        self.assertNotIn("c0", [m.get("tool_call_id") for m in messages], "the collapsed round's results are gone with its call")
+
     def test_noop_when_not_enough_history_to_compress(self):
         from core.providers.capability_registry import ModelCapability
         fake_self = self._fake_self()

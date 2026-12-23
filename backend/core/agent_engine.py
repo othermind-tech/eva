@@ -4,6 +4,7 @@ from typing import List, Dict, Optional, AsyncGenerator, Any, Tuple
 import logging
 from utils.handler_utils import create_provider_handler
 from utils.message_builder import build_tool_message
+from core.security.provenance import origin_for_tool
 from core.api import ApiHandler, ApiStream
 from core.factory import HandlerFactory
 from core.react.context import ReActContext
@@ -18,6 +19,7 @@ from core.types import (
     ReActPhase,
     ReActStep,
     ProviderFallbackChunk,
+    AssistantRecordChunk,
 )
 from core.error_handling import classify_error, get_error_policy_by_value
 from core.event_bus import event_bus
@@ -27,6 +29,7 @@ from core.tools.dynamic_registry import DynamicToolRegistry
 from core.tools.base import ToolAuthority
 from core.providers.capability_registry import get_model as get_model_capability
 from core.memory.token_counter import TokenCounter
+from providers.replay import REASONING_KEY, REPLAY_KEY, default_record
 from observability.null import NullObservabilityHook
 
 from config.settings import (
@@ -38,6 +41,8 @@ from config.settings import (
     DUPLICATE_TOOL_CALL_THRESHOLD_READ_ONLY,
     DUPLICATE_TOOL_CALL_THRESHOLD_MUTATING,
     DUPLICATE_TOOL_CALL_THRESHOLD_DESTRUCTIVE,
+    MALFORMED_TOOL_CALL_MAX_CONSECUTIVE,
+    MALFORMED_TOOL_CALL_MAX_TOTAL,
     get_user_session,
 )
 from core.hooks import HookRunner
@@ -156,6 +161,104 @@ def _next_eligible_candidate(
     return None
 
 
+def _history_text(messages: List[Dict]) -> str:
+    """
+    The text the context-budget estimators count. ``content`` as before, plus the ``reasoning`` that the
+    loop now keeps on assistant messages (TR-01): it is sent back to providers whose policy asks for it,
+    so it takes room in the window and has to be counted. ``_replay`` is not counted: it duplicates
+    content/reasoning/tool_calls in the provider's own shape.
+    """
+    parts: List[str] = []
+    for m in messages:
+        parts.append(str(m.get("content", "") or ""))
+        reasoning = m.get(REASONING_KEY)
+        if reasoning:
+            parts.append(str(reasoning))
+    return "\n".join(parts)
+
+
+def _unreadable_call_result(call: ToolCallChunk) -> Dict[str, Any]:
+    """
+    The result of a tool call whose arguments could not be read: a failure in the same shape a failed tool gives, so
+    the model reads it like any other and can send the call again. The tool is not run.
+    """
+    return {
+        "ok": False,
+        "error": {
+            "type": "invalid_arguments",
+            "message": (
+                f"The tool was not run: the arguments of your call to '{call.tool_name}' could not be read because "
+                f"{call.argument_error}. You sent: {call.raw_arguments or '(nothing)'}\n"
+                "Send the call again with the arguments as one valid JSON object."
+            ),
+            "retryable": True,
+        },
+    }
+
+
+def _build_tool_round_message(
+    tool_calls: List[ToolCallChunk],
+    text_parts: List[str],
+    reasoning_parts: List[str],
+    record: Optional[AssistantRecordChunk],
+    provider: str,
+    model: str,
+) -> Dict[str, Any]:
+    """
+    TR-01: the assistant message that precedes the tool results of one ReAct step.
+
+    Before this the message was ``{"role": "assistant", "content": None, "tool_calls": [...]}``: whatever the
+    model said before calling tools and everything it reasoned was dropped from the history it sees on
+    the next step. Now it keeps the narration as ``content``, the portable ``reasoning`` text, and a private
+    ``_replay`` entry (who made it and, when the handler supplied one, the exact provider message). See
+    providers/replay.py for how a handler turns that into a provider request.
+
+    Building the extras must never lose the tool calls: if anything about them fails, the plain message is
+    returned and the failure is logged (not swallowed silently).
+    """
+    msg: Dict[str, Any] = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": tc.call_id,
+                "type": "function",
+                "function": {
+                    "name": tc.tool_name,
+                    "arguments": json.dumps(tc.arguments)
+                    if isinstance(tc.arguments, dict)
+                    else (tc.arguments or "{}"),
+                },
+            }
+            for tc in tool_calls
+        ],
+    }
+    try:
+        canon = (record.canon if record is not None and isinstance(record.canon, dict) else {}) or {}
+        narration = canon.get("content")
+        if narration is None:
+            narration = "".join(text_parts)
+        reasoning = canon.get("reasoning")
+        if reasoning is None:
+            reasoning = "".join(reasoning_parts)
+        if isinstance(narration, str) and narration.strip():
+            msg["content"] = narration
+        if isinstance(reasoning, str) and reasoning.strip():
+            msg[REASONING_KEY] = reasoning
+        msg[REPLAY_KEY] = default_record(
+            (record.provider if record is not None and record.provider else provider),
+            (record.model if record is not None and record.model else model),
+            record.wire if record is not None else None,
+        )
+    except Exception:
+        logger.warning(
+            "Could not attach replay data to the assistant tool-round message -- sending the plain message",
+            exc_info=True,
+        )
+        msg = {k: v for k, v in msg.items() if k in ("role", "content", "tool_calls")}
+    return msg
+
+
 class AgentEngine:
     """
     Provider-agnostic agent engine supporting:
@@ -164,6 +267,9 @@ class AgentEngine:
     - Streaming + non-streaming
     - Provider fallback chain (transparent to the caller)
     """
+
+    # TR-07: where the conversation record is written; a class default so an engine built without __init__ (tests) works
+    record_sink = None
 
     def __init__(
         self,
@@ -183,9 +289,11 @@ class AgentEngine:
         on_step_complete=None,
         max_steps: Optional[int] = None,   # G-005: per-instance cap; overrides module MAX_REACT_STEPS
         progressive: bool = False,  # V5.0 Sprint 2: progressive tool disclosure
+        record_sink=None,           # TR-07: a core.record.recorder.RecordWriter (or anything with its two methods)
     ):
         self.provider = provider
         self.model = model
+        self._api_key = api_key        # kept for the image describer (M-07), which makes one extra call with this run's model
         self.system_prompt = system_prompt or ""
         self.reasoning = reasoning
         self.tools = tools
@@ -197,9 +305,14 @@ class AgentEngine:
         self.dynamic_registry = dynamic_registry
         self.execution = execution  # injected into tool instances at execution time
         self.on_step_complete = on_step_complete
+        self.record_sink = record_sink
         self._max_steps: Optional[int] = max_steps  # None → use module-level MAX_REACT_STEPS
+        # P-30: True only for the engine that IS the receiver of messages: a chat's (or plan's) own run, or a background helper's. A helper
+        # inside a run shares its execution and must never take the chat's messages, so the default is False.
+        self.receives_messages: bool = False
         self._progressive: bool = progressive  # V5.0 Sprint 2: progressive tool disclosure
         self._step_extensions_used: int = 0  # V6.12: ask-to-continue gate at the step limit
+        self._tool_calls_total: int = 0      # 2026-12-15: every tool call of this task (the "keep going" ceiling counts these)
 
         # Primary handler
         self.handler = create_provider_handler(
@@ -632,8 +745,92 @@ class AgentEngine:
         )
 
     # ------------------------------------------------------------------
+    # A tool call the provider refused
+    # ------------------------------------------------------------------
+    def _rejected_call_note(self, error: ErrorChunk) -> Dict[str, Any]:
+        """
+        What the model is told before it tries again. There is no tool call to answer (the provider never returned
+        one), so it is a marked note. A call to a tool that was not loaded yet loads it, which the next request
+        then includes; loading grants nothing (the dispatcher does the same for a tool called early).
+        """
+        details = error.details or {}
+        name = details.get("tool_not_loaded")
+        loaded = False
+        if name and getattr(self, "_progressive", False) and self.tools is not None:
+            try:
+                loaded = bool(self.tools.promote(name))
+            except Exception:
+                logger.warning("Could not load the tool the model called", exc_info=True, extra={"tool_name": name})
+        if loaded:
+            text = f"Your call to '{name}' did not run because the tool was not loaded yet. It is loaded now: call it again."
+        else:
+            text = (
+                f"The provider refused your last tool call, so nothing ran: {str(details.get('raw_error') or '')[:300]}\n"
+                "Send the call again, with a tool that is available and its arguments as one valid JSON object."
+            )
+        return {"role": "user", "content": f"(Automatic note, not from the user.) {text}"}
+
+    # ------------------------------------------------------------------
     # Cancellation helper
     # ------------------------------------------------------------------
+    async def _record_model_call(
+        self,
+        step_index: int,
+        text_parts: List[str],
+        reasoning_parts: List[str],
+        tool_calls: List[ToolCallChunk],
+        record: Optional[AssistantRecordChunk],
+        usage: Optional[UsageChunk],
+        purpose: Optional[str] = None,
+    ) -> None:
+        """
+        TR-07: put one model call of this loop on the conversation record (what it said, what it reasoned, its tool
+        calls, usage and the provider's own message). Shadow mode: a failure here is logged, never raised.
+        """
+        sink = self.record_sink
+        if sink is None:
+            return
+        canon = (record.canon if record is not None and isinstance(record.canon, dict) else {}) or {}
+        text = canon.get("content")
+        if text is None:
+            text = "".join(text_parts)
+        reasoning = canon.get("reasoning")
+        if reasoning is None:
+            reasoning = "".join(reasoning_parts)
+        usage_info = None
+        if usage is not None:
+            usage_info = {k: v for k, v in {
+                "prompt_tokens": usage.prompt_tokens, "completion_tokens": usage.completion_tokens,
+                "reasoning_tokens": usage.reasoning_tokens, "total_tokens": usage.total_tokens,
+                "cached_tokens": usage.cached_tokens,
+            }.items() if v is not None}
+        # The record is the transcript: a failure to write it is not swallowed, it ends the run with an error.
+        await sink.model_call({
+            "step": step_index,
+            "provider": (usage.provider if usage is not None and usage.provider else None)
+                        or (record.provider if record is not None and record.provider else None) or self.provider,
+            "model": (usage.model if usage is not None and usage.model else None)
+                     or (record.model if record is not None and record.model else None) or self.model,
+            "text": text, "reasoning": reasoning, "purpose": purpose,
+            "tool_calls": [{"id": tc.call_id, "name": tc.tool_name, "arguments": tc.arguments} for tc in tool_calls],
+            "wire": record.wire if record is not None else None,
+            "usage": usage_info,
+        })
+
+    def _tool_class_for(self, tool_name: str):
+        """The tool class behind a call, or None when it cannot be found (used to label its result, S-16)."""
+        tool_cls = None
+        try:
+            tool_cls = (self.handler.tool_classes or {}).get(tool_name)
+        except AttributeError:
+            pass                              # tool_classes isn't dict-like: treat as unresolvable
+        if tool_cls is None and getattr(self, "dynamic_registry", None):
+            try:
+                tool_cls = self.dynamic_registry.get(tool_name)
+            except Exception:
+                tool_cls = None
+        return tool_cls
+
     def _check_cancelled(self, *, emit_error: bool = False):
         """
         Cooperative cancellation check.
@@ -723,6 +920,31 @@ class AgentEngine:
     # ------------------------------------------------------------------
     # Context-budget watchdog (V6.11)
     # ------------------------------------------------------------------
+    async def _describe_tool_images(self, tool_name: str, payload: Any) -> Any:
+        """
+        M-07: a tool result that carries images gets a short description of each, written now, beside the images. A later turn
+        is given the description and a note instead of the images (core/record/history.py), so the model still knows what it
+        saw without the image's tokens being paid on every turn. One extra call per image with this run's own model; a failure
+        leaves the result as it was (the later turn then gets only the note) and is logged by the describer.
+        """
+        from core.mcp.runtime import attach_image_texts, split_images  # noqa: PLC0415
+        images, _rest = split_images(payload)
+        if not images:
+            return payload
+        from config.settings import IMAGE_DESCRIBE_ENABLED  # noqa: PLC0415
+        if not IMAGE_DESCRIBE_ENABLED:
+            return payload
+        from core.providers.image_describer import describe_images  # noqa: PLC0415
+        user_id = getattr(self.execution, "user_id", "") if self.execution else ""
+        session = {"provider": self.provider, "model": self.model, "api_key": self._api_key, "fallback_chain": []}
+        try:
+            texts = await describe_images(images, tool_name=tool_name, user_id=user_id or None, session=session)
+        except Exception as exc:       # the describer handles its own failures; this is for a bug in it, which must not end the run
+            logger.warning("Image description step failed -- the result is kept without one",
+                           extra={"tool_name": tool_name, "error": f"{type(exc).__name__}: {exc}"[:300]})
+            return payload
+        return attach_image_texts(payload, texts) if any(texts) else payload
+
     def _remaining_context_budget(self, messages: List[Dict]) -> Optional[int]:
         """
         Estimate how many tokens remain before `messages` would fill this
@@ -750,9 +972,25 @@ class AgentEngine:
             cap = None
         max_tokens = (cap.max_context_tokens if cap else None) or CONTEXT_WATCHDOG_FALLBACK_MAX_TOKENS
 
-        text = "\n".join(str(m.get("content", "") or "") for m in messages)
+        text = _history_text(messages)
         used = TokenCounter.estimate(text, self.model)
         return max(0, max_tokens - used)
+
+    def _keeps_going(self, user_id: str) -> bool:
+        """
+        2026-12-15: does this task pass the step limit without asking? Yes when the user chose "Keep going for this task" at the
+        question (a flag the gate puts on the run, never stored) or has the saved setting "When a task reaches its step limit:
+        Keep going". The safety ceiling (STEP_LIMIT_HARD_CEILING) is checked by the caller.
+        """
+        if getattr(self.execution, "step_limit_keep_going", False) is True:
+            return True
+        if not user_id:
+            return False
+        try:
+            from config.settings import normalise_step_limit_mode  # noqa: PLC0415
+            return normalise_step_limit_mode(get_user_session(user_id).get("step_limit_mode")) == "keep_going"
+        except Exception:
+            return False
 
     _COMPRESS_KEEP_RECENT = 4
 
@@ -794,7 +1032,7 @@ class AgentEngine:
             cap = None
         max_tokens = (cap.max_context_tokens if cap else None) or CONTEXT_WATCHDOG_FALLBACK_MAX_TOKENS
 
-        text = "\n".join(str(m.get("content", "") or "") for m in messages)
+        text = _history_text(messages)
         used = TokenCounter.estimate(text, self.model)
         if used < max_tokens * CONTEXT_WATCHDOG_TRIGGER_RATIO:
             return
@@ -815,8 +1053,15 @@ class AgentEngine:
             head.append(messages[idx])
             idx += 1
 
-        recent = messages[-keep_recent:]
-        middle = messages[idx: len(messages) - keep_recent]
+        # The kept tail must not start in the middle of a tool round: a `tool` message without the assistant message that
+        # made the call is rejected by strict providers (DeepSeek: "Messages with role 'tool' must be a response to a
+        # preceding message with 'tool_calls'", found live 2026-11-26). Move the cut back to the assistant message that
+        # owns the first tool result, so a round is kept whole or collapsed whole.
+        cut = len(messages) - keep_recent
+        while cut > idx and messages[cut].get("role") == "tool":
+            cut -= 1
+        recent = messages[cut:]
+        middle = messages[idx:cut]
         if not middle:
             return
 
@@ -886,6 +1131,11 @@ class AgentEngine:
         _prev_step_had_tool_calls: bool = False
         _recovery_attempted: bool = False
 
+        # Replies holding a tool call that could not be used (unreadable arguments, or rejected by the provider):
+        # the model is told and may try again, up to the MALFORMED_TOOL_CALL_MAX_* limits.
+        _unreadable_in_a_row: int = 0
+        _unreadable_total: int = 0
+
         # Duplicate tool-call guard (V6.20, threshold raised V6.25, tiered
         # consecutive-streak redesign V6.26): tracks how many times IN A ROW
         # each (tool_name, args_fingerprint) pair has just been seen. Any
@@ -903,7 +1153,7 @@ class AgentEngine:
         # Uses a frozenset of sorted items so argument ordering doesn't matter.
         _seen_tool_fingerprints: Dict[tuple, int] = {}
 
-        def _duplicate_call_threshold_for(_tool_name: str) -> int:
+        def _tool_class_for(_tool_name: str):
             _tool_cls = None
             try:
                 _tool_cls = (self.handler.tool_classes or {}).get(_tool_name)
@@ -911,6 +1161,10 @@ class AgentEngine:
                 pass  # tool_classes isn't dict-like -- treat as unresolvable
             if _tool_cls is None and self.dynamic_registry:
                 _tool_cls = self.dynamic_registry.get(_tool_name)
+            return _tool_cls
+
+        def _duplicate_call_threshold_for(_tool_name: str) -> int:
+            _tool_cls = _tool_class_for(_tool_name)
             _authority = getattr(_tool_cls, "authority", None)
             if _authority == ToolAuthority.READ_ONLY:
                 return DUPLICATE_TOOL_CALL_THRESHOLD_READ_ONLY
@@ -936,6 +1190,11 @@ class AgentEngine:
                         },
                     )
                     return
+                # P-30: messages from a parent or a child that wait for this run reach it here, before the model is called
+                if getattr(self, "receives_messages", False):   # an engine built without __init__ (tests) has none
+                    from core import chat_messages as _chat_messages  # noqa: PLC0415
+                    for _text in await _chat_messages.take(self.execution, record_sink=self.record_sink):
+                        messages.append({"role": "user", "content": _text})
         # Emit: agent.step_started
                 self.observability.emit(
                     "agent.step_started",
@@ -1015,6 +1274,12 @@ class AgentEngine:
 
                 tool_calls: List[ToolCallChunk] = []
                 _accumulated_text_len: int = 0  # tracks whether any text was streamed
+                # TR-01: what this model call said and thought, kept so the next call can see it
+                _step_text_parts: List[str] = []
+                _step_reasoning_parts: List[str] = []
+                _step_record: Optional[AssistantRecordChunk] = None
+                _step_usage: Optional[UsageChunk] = None      # TR-07: usage of this call, for the record
+                _rejected_call: Optional[ErrorChunk] = None   # the provider refused the model's tool call
 
                 async for chunk in gen:
                     # -------- Token-stream cancellation --------
@@ -1022,8 +1287,14 @@ class AgentEngine:
                     if cancel:
                         return
 
+                    # TR-01: the handler's replay record is for the history only -- never forwarded
+                    if isinstance(chunk, AssistantRecordChunk):
+                        _step_record = chunk
+                        continue
+
                     # ---------------- THINK ----------------
                     if isinstance(chunk, ReasoningChunk):
+                        _step_reasoning_parts.append(chunk.content or "")   # TR-01: kept whether or not it is shown
                         react.record(ReActStep(phase=ReActPhase.THINK))
                         # self.reasoning is a level string or None (V6.7) --
                         # "off" is also treated as disabled defensively,
@@ -1047,77 +1318,15 @@ class AgentEngine:
 
                         _step_limit = self._max_steps or MAX_REACT_STEPS
                         if react.tool_steps >= _step_limit:
-                            react.record(
-                                ReActStep(
-                                    phase=ReActPhase.ERROR,
-                                    error="Maximum tool steps exceeded",
-                                )
-                            )
-                            self.observability.emit(
-                                "agent.terminated_early",
-                                {
-                                    "session_id": self.session_id,
-                                    "ts": time.time(),
-                                    "step_index": step_index,
-                                    "reason": "max_steps",
-                                },
-                            )
-
-                            # Context-budget watchdog (V6.11): instead of
-                            # erroring immediately, attempt one forced
-                            # best-effort answer from whatever's been
-                            # gathered so far. Compress history first so
-                            # this attempt isn't doomed by the same
-                            # overflow, then explicitly instruct no more
-                            # tool calls. Any tool call the model tries
-                            # anyway during this attempt is simply never
-                            # executed (no budget left for it) -- only
-                            # text output is used. Falls back to the
-                            # original error below if this attempt
-                            # produces no usable text.
-                            self._compress_history_if_needed(messages)
-                            messages.append({
-                                "role": "user",
-                                "content": (
-                                    "You have reached the maximum number of tool "
-                                    "calls for this task. Do not call any more "
-                                    "tools. Summarise what you have found so far "
-                                    "and give the best answer you can with the "
-                                    "information already gathered."
-                                ),
-                            })
-                            _final_text_parts: List[str] = []
-                            try:
-                                _final_gen = self._gen_with_fallback(
-                                    messages=messages,
-                                    stream=stream,
-                                    execution_id=execution_id,
-                                )
-                                async for _fchunk in _final_gen:
-                                    if isinstance(_fchunk, TextChunk):
-                                        _final_text_parts.append(_fchunk.content or "")
-                                        yield _fchunk
-                                    elif isinstance(_fchunk, UsageChunk):
-                                        yield _fchunk
-                                    elif isinstance(_fchunk, ErrorChunk):
-                                        break  # forced attempt failed too
-                                    # ToolCallChunk / ReasoningChunk / anything
-                                    # else: consumed but never acted on -- no
-                                    # more tool budget for this execution.
-                            except Exception:
-                                pass  # fall through to the original error below
-
-                            _forced_answer_text = "".join(_final_text_parts).strip()
-
-                            # V6.12: ask-to-continue gate. Fires regardless of
-                            # whether the forced-best-effort attempt above
-                            # produced text -- either way the user gets a
-                            # chance to extend rather than the execution
-                            # ending unconditionally at this point. Only
-                            # offered while extensions remain; once exhausted,
-                            # falls through to the same terminal behavior as
-                            # before this feature existed (return on text,
-                            # ErrorChunk on none).
+                            # 2026-12-15: the user is asked FIRST, and a granted extension carries on with this very call.
+                            # Found in the installed app (conversation "Greeting"): the old order made a forced-answer call
+                            # (about 110,000 tokens, shown to the user as if final) before asking, and on "continue" it skipped
+                            # the call that hit the cap while the rest of the round went on. The handler's replay record still
+                            # listed the skipped call, so the next request had an assistant message with two tool calls and one
+                            # tool reply: DeepSeek, Moonshot and Anthropic (which send that record back verbatim) answered
+                            # HTTP 400, the step ended on the old summary and the approval bought nothing. Now a granted
+                            # extension restarts the budget and falls through to handle this call like any other, so the round
+                            # stays whole and nothing is said before the answer is known.
                             _user_id_for_ext = getattr(self.execution, "user_id", "") or ""
                             _max_extensions = 0
                             if _user_id_for_ext:
@@ -1128,7 +1337,35 @@ class AgentEngine:
                                 except Exception:
                                     _max_extensions = 0
 
-                            if self.execution is not None and self._step_extensions_used < _max_extensions:
+                            _extended = False
+                            from config import settings as _eva_settings  # noqa: PLC0415  (read at call time)
+                            # Each "Keep going" answered AT the ceiling buys one more ceiling's worth of calls (the user said yes
+                            # knowing the number), so the limit that applies now is base x (1 + renewals).
+                            _renewals = getattr(self.execution, "step_limit_ceiling_renewals", 0)
+                            _renewals = _renewals if isinstance(_renewals, int) and not isinstance(_renewals, bool) else 0
+                            _ceiling = _eva_settings.STEP_LIMIT_HARD_CEILING * (1 + max(0, _renewals))
+                            _total_calls = getattr(self, "_tool_calls_total", 0)
+                            _at_ceiling = False
+                            if (
+                                self.execution is not None
+                                and getattr(self.execution, "execution_mode", "conversational") != "daemon"
+                                and self._keeps_going(_user_id_for_ext)
+                            ):
+                                if _total_calls < _ceiling:
+                                    # "Keep going": no question. Does not use up the allowance of asked extensions.
+                                    react.tool_steps = 0
+                                    _extended = True
+                                    logger.info(
+                                        "Step limit passed without asking (keep going) — resuming ReAct loop",
+                                        extra={"execution_id": execution_id, "tool_calls_total": _total_calls, "ceiling": _ceiling},
+                                    )
+                                else:
+                                    _at_ceiling = True
+                                    logger.warning(
+                                        "Keep-going safety ceiling reached — asking as usual",
+                                        extra={"execution_id": execution_id, "tool_calls_total": _total_calls, "ceiling": _ceiling},
+                                    )
+                            if not _extended and self.execution is not None and self._step_extensions_used < _max_extensions:
                                 _wants_continue = False
 
                                 # Daemon runs are unattended -- there is
@@ -1164,6 +1401,9 @@ class AgentEngine:
                                             max_steps=_step_limit,
                                             extensions_used=self._step_extensions_used,
                                             extensions_max=_max_extensions,
+                                            at_ceiling=_at_ceiling,
+                                            tool_calls_total=_total_calls,
+                                            tool_call_ceiling=_ceiling,
                                         )
                                     except Exception as _ext_exc:
                                         logger.warning(
@@ -1171,6 +1411,9 @@ class AgentEngine:
                                             exc_info=_ext_exc,
                                             extra={"execution_id": execution_id},
                                         )
+
+                                if getattr(getattr(self.execution, "cancel_token", None), "cancelled", False) is True:
+                                    return          # stopped while it asked: nothing more is said, the runner ends it as cancelled
 
                                 if _wants_continue:
                                     from core.execution.models import ExecutionStatus as _ES  # noqa: PLC0415
@@ -1182,6 +1425,7 @@ class AgentEngine:
                                     self.execution.status = _ES.RUNNING
                                     self._step_extensions_used += 1
                                     react.tool_steps = 0
+                                    _extended = True
                                     logger.info(
                                         "Step-extension granted — resuming ReAct loop",
                                         extra={
@@ -1190,28 +1434,104 @@ class AgentEngine:
                                             "extensions_max": _max_extensions,
                                         },
                                     )
-                                    continue  # resume the outer while True loop
 
-                            if _forced_answer_text:
+                            if not _extended:
+                                react.record(
+                                    ReActStep(
+                                        phase=ReActPhase.ERROR,
+                                        error="Maximum tool steps exceeded",
+                                    )
+                                )
                                 self.observability.emit(
-                                    "agent.step_completed",
+                                    "agent.terminated_early",
                                     {
                                         "session_id": self.session_id,
                                         "ts": time.time(),
                                         "step_index": step_index,
+                                        "reason": "max_steps",
                                     },
                                 )
-                                return
 
-                            yield ErrorChunk(
-                                message="Maximum tool call steps exceeded.",
-                                provider=self.provider,
-                                error_type="tool-step_limit",
-                                details={"max_steps": _step_limit},
-                            )
-                            return
+                                # Context-budget watchdog (V6.11): instead of
+                                # erroring immediately, attempt one forced
+                                # best-effort answer from whatever's been
+                                # gathered so far. Compress history first so
+                                # this attempt isn't doomed by the same
+                                # overflow, then explicitly instruct no more
+                                # tool calls. Any tool call the model tries
+                                # anyway during this attempt is simply never
+                                # executed (no budget left for it) -- only
+                                # text output is used. Falls back to the
+                                # original error below if this attempt
+                                # produces no usable text.
+                                self._compress_history_if_needed(messages)
+                                messages.append({
+                                    "role": "user",
+                                    "content": (
+                                        "You have reached the maximum number of tool "
+                                        "calls for this task. Do not call any more "
+                                        "tools. Summarise what you have found so far "
+                                        "and give the best answer you can with the "
+                                        "information already gathered."
+                                    ),
+                                })
+                                _final_text_parts: List[str] = []
+                                _final_usage: Optional[UsageChunk] = None
+                                try:
+                                    _final_gen = self._gen_with_fallback(
+                                        messages=messages,
+                                        stream=stream,
+                                        execution_id=execution_id,
+                                    )
+                                    async for _fchunk in _final_gen:
+                                        if isinstance(_fchunk, TextChunk):
+                                            _final_text_parts.append(_fchunk.content or "")
+                                            yield _fchunk
+                                        elif isinstance(_fchunk, UsageChunk):
+                                            _final_usage = _fchunk
+                                            yield _fchunk
+                                        elif isinstance(_fchunk, ErrorChunk):
+                                            break  # forced attempt failed too
+                                        # ToolCallChunk / ReasoningChunk / anything
+                                        # else: consumed but never acted on -- no
+                                        # more tool budget for this execution.
+                                except Exception:
+                                    pass  # fall through to the original error below
+
+                                _forced_answer_text = "".join(_final_text_parts).strip()
+                                await self._record_model_call(              # TR-07
+                                    step_index, _final_text_parts, [], [], None, _final_usage, purpose="forced_answer",
+                                )
+
+                                if _forced_answer_text:
+                                    self.observability.emit(
+                                        "agent.step_completed",
+                                        {
+                                            "session_id": self.session_id,
+                                            "ts": time.time(),
+                                            "step_index": step_index,
+                                        },
+                                    )
+                                    return
+
+                                yield ErrorChunk(
+                                    message="Maximum tool call steps exceeded.",
+                                    provider=self.provider,
+                                    error_type="tool-step_limit",
+                                    details={"max_steps": _step_limit},
+                                )
+                                return
+                            # (an extension was granted: this call is handled like any other, below)
 
                         react.tool_steps += 1
+                        self._tool_calls_total = getattr(self, "_tool_calls_total", 0) + 1
+
+                        # A call whose arguments could not be read is never run, so it is left out of the
+                        # duplicate guard: its empty arguments would make any two of them look identical.
+                        if chunk.argument_error is not None:
+                            tool_calls.append(chunk)
+                            yield chunk
+                            continue
 
                         # ---- Duplicate tool-call detection ----
                         # Compute a stable fingerprint from tool name + arguments.
@@ -1221,6 +1541,11 @@ class AgentEngine:
                         # because they stringify the same.
                         try:
                             _args = chunk.arguments or {}
+                            # The model's own reason for the call (shell's `description`, 2026-12-07) is not part of what the call
+                            # does: reworded, it must not make the same command look new to this guard.
+                            _purpose_arg = getattr(_tool_class_for(chunk.tool_name), "purpose_arg", None)
+                            if _purpose_arg and isinstance(_args, dict) and _purpose_arg in _args:
+                                _args = {k: v for k, v in _args.items() if k != _purpose_arg}
                             _fp = (
                                 chunk.tool_name,
                                 frozenset(
@@ -1297,10 +1622,12 @@ class AgentEngine:
                     # ---------------- FINAL TEXT ----------------
                     if isinstance(chunk, TextChunk):
                         _accumulated_text_len += len(chunk.content or "")
+                        _step_text_parts.append(chunk.content or "")   # TR-01
                         react.record(ReActStep(phase=ReActPhase.FINAL))
                         yield chunk
 
                     elif isinstance(chunk, UsageChunk):
+                        _step_usage = chunk
                         yield chunk
 
                     elif isinstance(chunk, ProviderFallbackChunk):
@@ -1310,6 +1637,17 @@ class AgentEngine:
                         yield chunk
 
                     elif isinstance(chunk, ErrorChunk):
+                        # A tool call the provider itself refused is retried, within the same limits as
+                        # unreadable arguments; each retry also uses up a tool step, so it cannot loop.
+                        if (
+                            chunk.error_type == "tool_call_failed"
+                            and not tool_calls
+                            and _unreadable_in_a_row < MALFORMED_TOOL_CALL_MAX_CONSECUTIVE
+                            and _unreadable_total < MALFORMED_TOOL_CALL_MAX_TOTAL
+                            and react.tool_steps < (self._max_steps or MAX_REACT_STEPS)
+                        ):
+                            _rejected_call = chunk
+                            break
                         react.record(
                             ReActStep(
                                 phase=ReActPhase.ERROR,
@@ -1318,6 +1656,26 @@ class AgentEngine:
                         )
                         yield chunk
                         return
+
+                if _rejected_call is not None:
+                    await gen.aclose()
+                    _unreadable_in_a_row += 1
+                    _unreadable_total += 1
+                    react.tool_steps += 1
+                    logger.warning(
+                        "Provider rejected a tool call — telling the model and retrying",
+                        extra={
+                            "execution_id": execution_id, "provider": self.provider, "model": self.model,
+                            "tool_not_loaded": (_rejected_call.details or {}).get("tool_not_loaded"),
+                        },
+                    )
+                    messages.append(self._rejected_call_note(_rejected_call))
+                    continue
+
+                # TR-07: this model call is complete -- put it on the record before anything acts on it
+                await self._record_model_call(
+                    step_index, _step_text_parts, _step_reasoning_parts, tool_calls, _step_record, _step_usage,
+                )
 
                 # --------------------------------------------------
                 # No tool call → check for empty response, then DONE
@@ -1376,17 +1734,30 @@ class AgentEngine:
 
                     tool_results: List[tuple] = []
                     for tc in tool_calls:
-                        payload = await self._execute_tool_cancellable(
-                            dispatcher=self.dispatcher,
-                            call_id=tc.call_id,
-                            tool_name=tc.tool_name,
-                            arguments=tc.arguments,
-                            tool_classes=self.handler.tool_classes,
-                            execution=self.execution,
-                            dynamic_registry=self.dynamic_registry,
-                            max_result_tokens=_remaining_budget,
-                            model_name=self.model,
-                        )
+                        if tc.argument_error is not None:
+                            # The raw arguments are not logged: they can hold anything the model was working with.
+                            logger.warning(
+                                "Tool call with unreadable arguments — not run, the model is told",
+                                extra={
+                                    "execution_id": execution_id, "tool_name": tc.tool_name,
+                                    "provider": self.provider, "model": self.model,
+                                    "error": tc.argument_error[:200],
+                                },
+                            )
+                            payload = _unreadable_call_result(tc)
+                        else:
+                            payload = await self._execute_tool_cancellable(
+                                dispatcher=self.dispatcher,
+                                call_id=tc.call_id,
+                                tool_name=tc.tool_name,
+                                arguments=tc.arguments,
+                                tool_classes=self.handler.tool_classes,
+                                execution=self.execution,
+                                dynamic_registry=self.dynamic_registry,
+                                max_result_tokens=_remaining_budget,
+                                model_name=self.model,
+                            )
+                            payload = await self._describe_tool_images(tc.tool_name, payload)
                         tool_results.append((tc, payload))
 
                         yield ToolResultChunk(
@@ -1418,25 +1789,21 @@ class AgentEngine:
                     )
                     step_index += 1
 
+                    # TR-07: the results of this round go on the record (the transcript; a failure ends the run)
+                    if self.record_sink is not None:
+                        await self.record_sink.tool_results(tool_calls, tool_results)
+
                     # Single assistant message with ALL tool calls
-                    # (OpenAI/Groq require this before the tool results)
-                    messages.append({
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": tc.call_id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.tool_name,
-                                    "arguments": json.dumps(tc.arguments)
-                                    if isinstance(tc.arguments, dict)
-                                    else (tc.arguments or "{}"),
-                                },
-                            }
-                            for tc in tool_calls
-                        ],
-                    })
+                    # (OpenAI/Groq require this before the tool results).
+                    # TR-01: it now also carries the narration, the reasoning and the replay record.
+                    messages.append(_build_tool_round_message(
+                        tool_calls,
+                        _step_text_parts,
+                        _step_reasoning_parts,
+                        _step_record,
+                        self.provider,
+                        self.model,
+                    ))
 
                     # Individual tool result messages. M-07: build_tool_message() now returns a
                     # list (1 element normally, 2 when the result carries a real image for a
@@ -1448,6 +1815,8 @@ class AgentEngine:
                                 tool_call_id=tc.call_id,
                                 tool_name=tc.tool_name,
                                 result=payload,
+                                # S-16: say where the content came from (and that it is data)
+                                origin=origin_for_tool(tc.tool_name, self._tool_class_for(tc.tool_name)),
                             )
                         )
 
@@ -1495,6 +1864,40 @@ class AgentEngine:
                                 "ts": time.time(),
                                 "step_index": step_index,
                             },
+                        )
+                        return
+
+                    # A model that keeps sending unreadable arguments is stopped -- here, after this round's
+                    # results are on the record, so no tool call is left without one.
+                    _unreadable = [tc for tc in tool_calls if tc.argument_error is not None]
+                    if _unreadable:
+                        _unreadable_in_a_row += 1
+                        _unreadable_total += 1
+                    else:
+                        _unreadable_in_a_row = 0
+                    if (
+                        _unreadable_in_a_row > MALFORMED_TOOL_CALL_MAX_CONSECUTIVE
+                        or _unreadable_total > MALFORMED_TOOL_CALL_MAX_TOTAL
+                    ):
+                        _tool_name = _unreadable[-1].tool_name
+                        self.observability.emit(
+                            "agent.terminated_early",
+                            {
+                                "session_id": self.session_id,
+                                "ts": time.time(),
+                                "step_index": step_index,
+                                "reason": "invalid_tool_arguments",
+                                "tool_name": _tool_name,
+                            },
+                        )
+                        yield ErrorChunk(
+                            message=(
+                                f"The model kept sending tool arguments that are not valid JSON (last: "
+                                f"'{_tool_name}', {_unreadable_total} such replies). Stopping."
+                            ),
+                            provider=self.provider,
+                            error_type="invalid_tool_arguments",
+                            details={"tool_name": _tool_name, "count": _unreadable_total},
                         )
                         return
 

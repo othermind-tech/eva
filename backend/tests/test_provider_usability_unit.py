@@ -178,7 +178,7 @@ class ChatEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def _chat(self, session):
         from api.chat import chat_endpoint
         from api.schemas.requests import ChatRequest
-        with patch("api.chat.get_user_session", return_value=session):
+        with patch("core.chat.guards.get_user_session", return_value=session):
             return await chat_endpoint(ChatRequest(message="hi"), auth={"user_id": "u", "session_id": "s"}, db=AsyncMock())
 
     async def test_stale_primary_with_no_fallback_is_rejected_synchronously(self):

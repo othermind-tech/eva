@@ -28,8 +28,8 @@ export default function TitleBar() {
       style={{
         height: 32,
         flexShrink: 0,
-        background: 'var(--bg-base)',
-        borderBottom: '1px solid var(--border-dim)',
+        background: 'var(--bg)',
+        borderBottom: '1px solid var(--border)',
         display: 'flex',
         alignItems: 'center',
         ...DRAG,
@@ -40,11 +40,11 @@ export default function TitleBar() {
       <span
         style={{
           marginLeft: 12,
-          fontSize: 11,
+          fontSize: 'var(--fs-xs)',
           fontWeight: 600,
           letterSpacing: '0.12em',
-          color: 'var(--eva-primary)',
-          fontFamily: 'JetBrains Mono, monospace',
+          color: 'var(--accent)',
+          fontFamily: 'var(--font-mono)',
           opacity: 0.7,
         }}
       >
@@ -61,12 +61,12 @@ export default function TitleBar() {
         }}
       >
         {/* Minimize */}
-        <WinBtn onClick={minimize} hoverColor="rgba(255,255,255,0.08)">
+        <WinBtn onClick={minimize} hoverColor="color-mix(in srgb, var(--text) 8%, transparent)">
           <svg width="10" height="1" viewBox="0 0 10 1"><rect width="10" height="1" fill="currentColor"/></svg>
         </WinBtn>
 
         {/* Maximize / Restore */}
-        <WinBtn onClick={maximize} hoverColor="rgba(255,255,255,0.08)">
+        <WinBtn onClick={maximize} hoverColor="color-mix(in srgb, var(--text) 8%, transparent)">
           {isMaximized ? (
             /* Restore icon — two overlapping squares */
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
@@ -115,7 +115,7 @@ function WinBtn({
         justifyContent: 'center',
         background: 'transparent',
         border: 'none',
-        color: 'var(--text-muted)',
+        color: 'var(--text-3)',
         cursor: 'default',
         transition: 'background 0.1s, color 0.1s',
       }}
@@ -125,7 +125,7 @@ function WinBtn({
       }}
       onMouseLeave={e => {
         (e.currentTarget as HTMLButtonElement).style.background = 'transparent'
-        ;(e.currentTarget as HTMLButtonElement).style.color = 'var(--text-muted)'
+        ;(e.currentTarget as HTMLButtonElement).style.color = 'var(--text-3)'
       }}
     >
       {children}

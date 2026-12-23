@@ -15,32 +15,32 @@ export function DonutTip({ sections }: { sections: TipSection[] }) {
       left: '50%',
       transform: 'translateX(-50%)',
       background: '#06090f',
-      border: '1px solid var(--border-mid)',
-      borderRadius: 8,
+      border: '1px solid var(--border)',
+      borderRadius: 'var(--r-ctl)',
       padding: '7px 10px',
       zIndex: 60,
       pointerEvents: 'none',
       whiteSpace: 'nowrap',
-      boxShadow: '0 8px 28px rgba(0,0,0,0.75)',
+      boxShadow: 'var(--shadow-pop)',
       minWidth: 130,
     }}>
       {sections.map((sec, si) => (
         <div key={si}>
-          {si > 0 && <div style={{ height: 1, background: 'var(--border-dim)', margin: '5px 0' }} />}
+          {si > 0 && <div style={{ height: 1, background: 'var(--border)', margin: '5px 0' }} />}
           {sec.heading && (
-            <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: 4, fontFamily: 'var(--font-mono)' }}>
+            <div style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--text-3)', marginBottom: 4, fontFamily: 'var(--font-mono)' }}>
               {sec.heading}
             </div>
           )}
           {sec.lines.map((line, li) => (
             <div key={li} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '1.5px 0' }}>
               {line.color && (
-                <span style={{ width: 6, height: 6, borderRadius: 99, background: line.color, flexShrink: 0 }} />
+                <span style={{ width: 6, height: 6, borderRadius: '999px', background: line.color, flexShrink: 0 }} />
               )}
-              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
                 {line.label}
               </span>
-              <span style={{ fontSize: 10.5, color: 'var(--text-primary)', fontFamily: 'var(--font-mono)', marginLeft: 'auto', paddingLeft: 10 }}>
+              <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--text)', fontFamily: 'var(--font-mono)', marginLeft: 'auto', paddingLeft: 10 }}>
                 {line.value}
               </span>
             </div>
@@ -76,7 +76,7 @@ export function DonutChart({
       onMouseLeave={() => setShowTip(false)}
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--bg-surface3)" strokeWidth={thickness} />
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--surface-3)" strokeWidth={thickness} />
         {total > 0 && segments.map((seg, i) => {
           if (!seg.value) return null
           const pct  = seg.value / total
@@ -94,7 +94,7 @@ export function DonutChart({
         })}
         {center && (
           <text x={cx} y={cy} textAnchor="middle" dominantBaseline="central"
-            style={{ fontSize: size > 44 ? 11 : 9, fontWeight: 700, fill: 'var(--text-primary)', fontFamily: 'Inter, sans-serif', letterSpacing: '-0.02em' }}>
+            style={{ fontSize: size > 44 ? 11 : 9, fontWeight: 600, fill: 'var(--text)', fontFamily: 'var(--font-ui)', letterSpacing: '-0.02em' }}>
             {center}
           </text>
         )}
@@ -130,7 +130,7 @@ export function ConcentricDonut({
     let accumulated = 0
     return (
       <>
-        <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--bg-surface3)" strokeWidth={thickness} />
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="var(--surface-3)" strokeWidth={thickness} />
         {total > 0 && segs.map((seg, i) => {
           if (!seg.value) return null
           const pct  = seg.value / total

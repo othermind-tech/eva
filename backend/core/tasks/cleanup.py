@@ -7,8 +7,10 @@ Runs as an asyncio background task every 24 hours from server startup.
 Six independent passes on each cycle, each retried with exponential
 backoff (B2-4.1, 2026-08-18) on failure -- see _run_pass_with_retry below
 -- before giving up on that pass for this cycle:
-  1. Deletes conversation scratch directories that have not been accessed
-     in WORKSPACE_TTL_DAYS days (default 90).
+  1. Moves conversation working folders with no activity (no message, no
+     changed file) for WORKSPACE_TTL_DAYS days (default 90) to the trash;
+     a chat that belongs to a project is never expired
+     (core/storage/expiry.py).
   2. DB-01: purges dead auth_sessions rows and old auth_audit_logs rows
      (see _purge_auth_data below).
   3. P-19: purges resolved/cancelled scheduled_wakeups rows older than
@@ -28,9 +30,9 @@ backoff (B2-4.1, 2026-08-18) on failure -- see _run_pass_with_retry below
 Safety guarantees
 -----------------
 - Workspace pass only touches ~/eva_workspace/{user_id}/conversations/{conv_id}/
-  subdirs. NEVER deletes workspace/, projects/, rag/, memory/, skills/, or
-  hooks/. Uses ignore_errors=True during rmtree — a partial delete is
-  acceptable; the next daily pass will clean up whatever remains.
+  subdirs. NEVER touches workspace/, projects/, rag/, memory/, skills/, or
+  hooks/. Nothing with a file in it is removed for good: it goes to the trash,
+  or stays where it is when it cannot.
 - Auth pass only deletes AuthSession rows that are already dead (revoked or
   past refresh_expires_at) and AuthAuditLog rows older than
   AUTH_AUDIT_LOG_RETENTION_DAYS — never a live session.
@@ -56,6 +58,8 @@ Safety guarantees
 import asyncio
 import logging
 import pathlib
+from typing import Dict, Optional
+from datetime import datetime, timedelta, timezone
 
 from config.settings import (
     WORKSPACE_CLEANUP_INTERVAL_SECONDS,
@@ -71,54 +75,73 @@ from config.settings import (
 logger = logging.getLogger(__name__)
 
 
-def _cleanup_pass() -> dict:
+def _cleanup_pass(facts: Optional[Dict] = None) -> dict:
     """
     Synchronous cleanup pass — runs in a thread pool via asyncio.to_thread().
 
-    Walks all user directories under WORKSPACE_ROOT, finds stale conversation
-    scratch dirs for each user, and deletes them.
+    Walks all user directories under WORKSPACE_ROOT and expires the conversation working folders with no activity for
+    WORKSPACE_TTL_DAYS: they go to the trash. The rules are in core/storage/expiry.py; ``facts`` is what the database knows
+    about the chats and daemons (see _expire_workspaces).
 
-    Returns a summary dict: {users_scanned, dirs_deleted, bytes_freed}.
+    Returns a summary dict: {users_scanned, dirs_deleted, bytes_freed, dirs_kept}.
     """
     from config.settings import WORKSPACE_ROOT, WORKSPACE_TTL_DAYS
-    from utils.workspace import find_stale_conversation_dirs, delete_conversation_workspace
+    from core.storage import expiry
 
+    summary = {"users_scanned": 0, "dirs_deleted": 0, "bytes_freed": 0, "dirs_kept": 0}
     workspace_root = pathlib.Path(WORKSPACE_ROOT)
     if not workspace_root.exists():
-        return {"users_scanned": 0, "dirs_deleted": 0, "bytes_freed": 0}
-
-    users_scanned = 0
-    dirs_deleted  = 0
-    bytes_freed   = 0
+        return summary
 
     for user_dir in workspace_root.iterdir():
         if not user_dir.is_dir():
             continue
         user_id = user_dir.name
-        users_scanned += 1
+        summary["users_scanned"] += 1
         try:
-            stale = find_stale_conversation_dirs(user_id, WORKSPACE_TTL_DAYS)
-            for conv_id in stale:
-                freed = delete_conversation_workspace(user_id, conv_id)
-                bytes_freed += freed
-                dirs_deleted += 1
-                logger.info(
-                    "[CLEANUP] Deleted stale conversation workspace: "
-                    "user=%s conv=%s freed_bytes=%d",
-                    user_id, conv_id, freed,
-                )
+            for key, value in expiry.expire_user(user_id, WORKSPACE_TTL_DAYS, (facts or {}).get(user_id, {})).items():
+                summary[key] += value
         except Exception as exc:
             logger.warning(
                 "[CLEANUP] Error scanning user=%s (skipping): %s", user_id, exc
             )
 
-    summary = {
-        "users_scanned": users_scanned,
-        "dirs_deleted":  dirs_deleted,
-        "bytes_freed":   bytes_freed,
-    }
     logger.info("[CLEANUP] Workspace cleanup pass complete: %s", summary)
     return summary
+
+
+async def _expire_workspaces() -> dict:
+    """
+    The workspace pass: read what is known about every chat and daemon, then expire folders in a worker thread. If the database
+    cannot be read this raises and nothing is removed.
+    """
+    from core.storage import expiry
+    facts = await expiry.load_facts()
+    return await asyncio.to_thread(_cleanup_pass, facts)
+
+
+async def _expire_scratch() -> dict:
+    """
+    P-27: scratch folders. A chat's scratch nobody cleared goes to the trash SCRATCH_CHAT_DAYS after the chat's last message; a daemon
+    run's left behind (a failed or stopped run) is deleted after SCRATCH_FAILED_RUN_DAYS; scratch whose chat or daemon is gone is deleted.
+    If the database cannot be read this raises and nothing is touched (core/scratch.py).
+    """
+    from core import scratch
+    owners = await scratch.load_owners()
+
+    def _pass() -> dict:
+        totals = {"users": 0, "chats_trashed": 0, "runs_removed": 0, "orphans_removed": 0, "kept": 0}
+        for user_id, mine in owners.items():
+            totals["users"] += 1
+            try:
+                for key, value in scratch.expire_user(user_id, mine).items():
+                    totals[key] += value
+            except Exception as exc:  # noqa: BLE001 -- one user's trouble does not stop the others
+                logger.warning("[CLEANUP] Scratch pass failed for user=%s (skipping): %s", user_id, exc)
+        logger.info("[CLEANUP] Scratch pass complete: %s", totals)
+        return totals
+
+    return await asyncio.to_thread(_pass)
 
 
 async def _purge_auth_data() -> dict:
@@ -180,6 +203,50 @@ async def _purge_wakeup_data() -> dict:
 
     summary = {"wakeups_purged": wakeups_purged}
     logger.info("[CLEANUP] Wakeup retention pass complete: %s", summary)
+    return summary
+
+
+async def _purge_chat_messages() -> dict:
+    """P-30: delivered and undeliverable message rows older than CHAT_MESSAGES_KEEP_DAYS (both chats' records keep the message)."""
+    from core import chat_messages  # noqa: PLC0415
+    summary = {"chat_messages_purged": await chat_messages.purge_old()}
+    logger.info("[CLEANUP] Chat message retention pass complete: %s", summary)
+    return summary
+
+
+async def _purge_records() -> dict:
+    """TR-07 phase 3 / TR-09: purge superseded records and their restore points after the window, prune old daemon runs."""
+    from core.record.retention import run_retention  # noqa: PLC0415
+    return await asyncio.to_thread(run_retention)
+
+
+async def _fold_old_metrics() -> dict:
+    """
+    DB-03: fold finished runs older than EVA_METRICS_RETENTION_DAYS into the permanent expenditure ledger and delete their
+    detail. The ledger (tokens, cost and counts per day) is never deleted. 0 switches the age rule off.
+    """
+    from config.settings import METRICS_RETENTION_DAYS  # noqa: PLC0415
+    from core.db.expenditure import ExpenditureRepo  # noqa: PLC0415
+    from core.db.session import AsyncSessionLocal  # noqa: PLC0415
+    if METRICS_RETENTION_DAYS <= 0:
+        return {"folded": 0, "skipped": "EVA_METRICS_RETENTION_DAYS is 0"}
+    cutoff = datetime.now(timezone.utc) - timedelta(days=METRICS_RETENTION_DAYS)
+    async with AsyncSessionLocal() as db:
+        folded = await ExpenditureRepo.fold_older_than(db, cutoff)
+    logger.info("[CLEANUP] Metrics fold pass complete: %d run(s) folded into the expenditure ledger", folded)
+    return {"folded": folded}
+
+
+async def _purge_trash() -> dict:
+    """
+    P-21: remove what has been in the cleaner's trash longer than its time (7 days by default), for every user, and tell each user when it
+    starts and when it is done (events on the user's event stream). Nothing else is touched.
+    """
+    from core.storage.cleaner_run import purge_expired  # noqa: PLC0415
+    result = await purge_expired()
+    summary = {"users": len(result), "items": sum(r["items"] for r in result.values()), "bytes": sum(r["bytes"] for r in result.values()),
+               "failed": sum(r["failed"] for r in result.values())}
+    logger.info("[CLEANUP] Trash purge pass complete: %s", summary)
     return summary
 
 
@@ -339,14 +406,17 @@ async def workspace_cleanup_loop() -> None:
         WORKSPACE_CLEANUP_INTERVAL_SECONDS,
     )
     while True:
-        await _run_pass_with_retry(
-            "Workspace cleanup", lambda: asyncio.to_thread(_cleanup_pass)
-        )
+        await _run_pass_with_retry("Workspace cleanup", _expire_workspaces)
+        await _run_pass_with_retry("Scratch expiry", _expire_scratch)          # P-27
         await _run_pass_with_retry("Auth retention", _purge_auth_data)
         await _run_pass_with_retry("Wakeup retention", _purge_wakeup_data)
+        await _run_pass_with_retry("Chat message retention", _purge_chat_messages)       # P-30
         await _run_pass_with_retry("Background process", _purge_background_process_data)
         await _run_pass_with_retry("Rate limiter key purge", _purge_rate_limiter_keys)
         await _run_pass_with_retry("Memory expiry", _purge_expired_memory)
+        await _run_pass_with_retry("Record retention", _purge_records)
+        await _run_pass_with_retry("Metrics fold", _fold_old_metrics)
+        await _run_pass_with_retry("Trash purge", _purge_trash)
 
         try:
             await asyncio.sleep(WORKSPACE_CLEANUP_INTERVAL_SECONDS)

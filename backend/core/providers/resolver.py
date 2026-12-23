@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import time
 from dataclasses import dataclass
@@ -232,6 +233,14 @@ class ProviderResolver:
                 from providers.capability.ollama_cloud.provider_api import list_models as _lm
                 models = await _lm(api_key=api_key)
 
+            elif p == "moonshot":
+                from providers.capability.moonshot.provider_api import list_models as _lm
+                models = await _lm(api_key=api_key)
+
+            elif p == "deepseek":
+                from providers.capability.deepseek.provider_api import list_models as _lm
+                models = await _lm(api_key=api_key)
+
             elif p == "litellm":
                 models = []   # aggregator — no model list
 
@@ -336,6 +345,7 @@ class ProviderResolver:
         prompt_tokens: int,
         completion_tokens: int,
         cached_tokens: int = 0,
+        at: Optional[datetime.datetime] = None,
     ) -> Optional[float]:
         """
         Compute the USD cost of a completed inference call.
@@ -358,6 +368,14 @@ class ProviderResolver:
         if prompt_tokens == 0 and completion_tokens == 0:
             return None
 
+        if p == "deepseek":
+            # DeepSeek's prices depend on the time of day; LiteLLM holds one flat key per schedule. Its own published
+            # rates and schedule decide (providers/capability/deepseek/pricing.py); a model not in that table falls through.
+            from providers.capability.deepseek.pricing import price_call  # noqa: PLC0415
+            priced = price_call(model, prompt_tokens, completion_tokens, cached_tokens, at)
+            if priced is not None:
+                return priced
+
         try:
             import litellm
             key = self.litellm_key(p, model)
@@ -366,6 +384,12 @@ class ProviderResolver:
             kwargs = {}
             if cached_tokens:
                 kwargs["cache_read_input_tokens"] = min(cached_tokens, prompt_tokens)
+            # A key without a routing prefix ("deepseek-flash") does not say which provider it belongs to, and LiteLLM
+            # then refuses to price it ("LLM Provider NOT provided"): every DeepSeek call had no cost. Its own data
+            # names the provider, so pass that.
+            tag = (litellm.model_cost.get(key) or {}).get("litellm_provider")
+            if tag and "/" not in key:
+                kwargs["custom_llm_provider"] = tag
             result = litellm.cost_per_token(
                 model=key,
                 prompt_tokens=prompt_tokens,

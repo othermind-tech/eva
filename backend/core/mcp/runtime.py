@@ -34,6 +34,50 @@ from core.tools.base import ToolResult
 # every other reader of a tool result (RAG, memory, the trace API) sees exactly the same shape
 # it always has.
 IMAGE_RESULT_KEY = "_eva_images"
+# The short descriptions of those images (a list, one entry per image, None where one could not be written), written as the
+# images arrive (core/providers/image_describer.py) and kept with the result so a later turn can be given them instead of
+# the images themselves.
+IMAGE_TEXT_KEY = "_eva_image_text"
+
+
+def split_images(result: Any) -> Tuple[Optional[List[Dict[str, Any]]], Any]:
+    """
+    (images, result without them). Never mutates ``result``.
+
+    A tool's output reaches the message builders WRAPPED by core/tools/executor.py as
+    {"ok": True, "result": <output>, "metadata": ...} (live, and in the record that the history is rebuilt from), so the
+    images sit one level down under "result"; a bare output has them at the top. Both are handled. Looking only at the top
+    level, as the first version did, meant a real tool-result image was never found: its base64 went to the model as
+    plain text and no image was sent (found by the live check, 2026-11-29; the unit tests had passed a bare dict).
+    """
+    if not isinstance(result, dict):
+        return None, result
+    images = result.get(IMAGE_RESULT_KEY)
+    if images:
+        return images, {k: v for k, v in result.items() if k not in (IMAGE_RESULT_KEY, IMAGE_TEXT_KEY)}
+    inner = result.get("result")
+    if isinstance(inner, dict) and inner.get(IMAGE_RESULT_KEY):
+        return inner[IMAGE_RESULT_KEY], {**result, "result": {k: v for k, v in inner.items() if k not in (IMAGE_RESULT_KEY, IMAGE_TEXT_KEY)}}
+    return None, result
+
+
+def image_texts(result: Any) -> List[Optional[str]]:
+    """The descriptions kept with a result's images (see IMAGE_TEXT_KEY), at the top or under "result"; [] when there are none."""
+    if not isinstance(result, dict):
+        return []
+    texts = result.get(IMAGE_TEXT_KEY)
+    if texts is None and isinstance(result.get("result"), dict):
+        texts = result["result"].get(IMAGE_TEXT_KEY)
+    return [t if isinstance(t, str) and t.strip() else None for t in texts] if isinstance(texts, list) else []
+
+
+def attach_image_texts(result: Any, texts: List[Optional[str]]) -> Any:
+    """A copy of ``result`` with the descriptions stored beside its images (under "result" for the executor's wrapper)."""
+    if not isinstance(result, dict):
+        return result
+    if isinstance(result.get("result"), dict) and result["result"].get(IMAGE_RESULT_KEY):
+        return {**result, "result": {**result["result"], IMAGE_TEXT_KEY: list(texts)}}
+    return {**result, IMAGE_TEXT_KEY: list(texts)}
 
 
 def _content_block_to_text(block: Any) -> str:

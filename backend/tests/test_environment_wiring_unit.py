@@ -71,9 +71,12 @@ class TestEnvironmentBlockReachesThePrompt(unittest.IsolatedAsyncioTestCase):
             self.assertIn(expected, prompt)
 
     async def test_the_injection_did_not_fail(self):
-        _, records = await _assemble()
-        failures = [r for r in records if "Environment context injection failed" in r.getMessage()]
-        self.assertEqual(failures, [], failures and failures[0].exc_info)
+        from core.execution import prompt_blocks
+        prompt_blocks.reset_for_tests()
+        self.addCleanup(prompt_blocks.reset_for_tests)
+        await _assemble()
+        # Q-07: a failed block is counted by prompt_blocks (and logged at ERROR there), no longer a warning in the worker
+        self.assertNotIn("environment", prompt_blocks.failures(), prompt_blocks.failures())
 
     async def test_the_conversation_working_folder_line_is_present(self):
         prompt, _ = await _assemble(working_folder_kind="conversation")
@@ -89,7 +92,7 @@ class TestEnvironmentBlockReachesThePrompt(unittest.IsolatedAsyncioTestCase):
         prompt, records = await _assemble()
         self.assertIn("**Date:**", prompt)
         self.assertNotIn("Working folder", prompt)
-        self.assertEqual([r for r in records if "Environment context" in r.getMessage()], [])
+        self.assertEqual([r for r in records if "Environment context" in r.getMessage() or "Prompt block" in r.getMessage()], [])
 
 
 if __name__ == "__main__":

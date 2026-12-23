@@ -36,9 +36,7 @@ manual_datas = [
     ('tiktoken_cache',        'tiktoken_cache'),       # BPE tokenizer cache (staged by build script)
     ('alembic.ini',           '.'),                    # alembic finds this via os.chdir(_MEIPASS) in entrypoint.py
     ('alembic',               'alembic'),              # DB migration scripts
-    ('default_agents',        'default_agents'),       # 12 built-in subagent YAML definitions
-    ('default_mcps',          'default_mcps'),         # built-in MCP server definitions (seeded disabled; M-01/M-02)
-    ('skills',                'skills'),               # built-in skill SKILL.md files
+    ('defaults',              'defaults'),             # ORG-01: EVA's defaults pack (manifest, agents, skills, MCPs), one folder
     ('providers/capability',  'providers/capability'), # per-provider model capability cache JSON
 ]
 

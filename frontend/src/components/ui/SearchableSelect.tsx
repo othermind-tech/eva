@@ -64,9 +64,9 @@ export default function SearchableSelect({
         onClick={() => !disabled && !loading && setOpen(v => !v)}
         className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs transition-all duration-150"
         style={{
-          background: 'var(--bg-surface2)',
-          border: `1px solid ${open ? 'var(--border-bright)' : 'var(--border-dim)'}`,
-          color: selected ? 'var(--text-primary)' : 'var(--text-muted)',
+          background: 'var(--surface-2)',
+          border: `1px solid ${open ? 'var(--border-2)' : 'var(--border)'}`,
+          color: selected ? 'var(--text)' : 'var(--text-3)',
           opacity: (disabled || loading) ? 0.7 : 1,
           cursor: (disabled || loading) ? 'not-allowed' : 'pointer',
         }}
@@ -74,8 +74,8 @@ export default function SearchableSelect({
         <div className="flex items-center gap-2 min-w-0 flex-1">
           {loading ? (
             <>
-              <Loader2 size={11} className="animate-spin shrink-0" style={{ color: 'var(--text-muted)' }} />
-              <span style={{ color: 'var(--text-muted)' }}>Loading…</span>
+              <Loader2 size={11} className="u-spin shrink-0" style={{ color: 'var(--text-3)' }} />
+              <span style={{ color: 'var(--text-3)' }}>Loading…</span>
             </>
           ) : (
             <>
@@ -83,7 +83,7 @@ export default function SearchableSelect({
               {selected?.meta && (
                 <span
                   className="text-xs px-1.5 py-0.5 rounded shrink-0"
-                  style={{ background: 'var(--bg-surface3)', color: 'var(--text-muted)', fontSize: 9 }}
+                  style={{ background: 'var(--surface-3)', color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}
                 >
                   {selected.meta}
                 </span>
@@ -94,7 +94,7 @@ export default function SearchableSelect({
         <ChevronDown
           size={12}
           className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-          style={{ color: 'var(--text-muted)', marginLeft: 4 }}
+          style={{ color: 'var(--text-3)', marginLeft: 4 }}
         />
       </button>
 
@@ -103,14 +103,14 @@ export default function SearchableSelect({
         <div
           className="absolute top-full left-0 right-0 mt-1 z-50 rounded-xl overflow-hidden"
           style={{
-            background:  'var(--bg-surface2)',
-            border:      '1px solid var(--border-mid)',
-            boxShadow:   '0 8px 32px rgba(0,0,0,0.5)',
+            background:  'var(--surface-2)',
+            border:      '1px solid var(--border)',
+            boxShadow:   'var(--shadow-pop)',
           }}
         >
           {/* Search row */}
-          <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: '1px solid var(--border-dim)' }}>
-            <Search size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+          <div className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
+            <Search size={11} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
             <input
               ref={inputRef}
               type="text"
@@ -118,7 +118,7 @@ export default function SearchableSelect({
               onChange={e => setSearch(e.target.value)}
               placeholder="Search…"
               className="flex-1 text-xs outline-none bg-transparent"
-              style={{ color: 'var(--text-primary)' }}
+              style={{ color: 'var(--text)' }}
               onKeyDown={e => {
                 if (e.key === 'Escape') { setOpen(false); setSearch('') }
                 if (e.key === 'Enter' && filtered.length === 1) {
@@ -127,7 +127,7 @@ export default function SearchableSelect({
               }}
             />
             {search && (
-              <button onClick={() => setSearch('')} style={{ color: 'var(--text-muted)' }}>
+              <button onClick={() => setSearch('')} style={{ color: 'var(--text-3)' }}>
                 <X size={10} />
               </button>
             )}
@@ -136,7 +136,7 @@ export default function SearchableSelect({
           {/* Options list */}
           <div className="max-h-52 overflow-y-auto py-1">
             {filtered.length === 0 ? (
-              <div className="px-3 py-3 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
+              <div className="px-3 py-3 text-xs text-center" style={{ color: 'var(--text-3)' }}>
                 No matches
               </div>
             ) : (
@@ -146,11 +146,11 @@ export default function SearchableSelect({
                   onClick={() => { onChange(o.value); setOpen(false); setSearch('') }}
                   className="w-full text-left flex items-center justify-between px-3 py-2 text-xs transition-colors duration-100"
                   style={{
-                    background: value === o.value ? 'var(--eva-primary-dim)' : 'transparent',
-                    color:      value === o.value ? 'var(--eva-primary)' : 'var(--text-secondary)',
+                    background: value === o.value ? 'var(--accent-bg)' : 'transparent',
+                    color:      value === o.value ? 'var(--accent)' : 'var(--text-2)',
                   }}
                   onMouseEnter={e => {
-                    if (value !== o.value) e.currentTarget.style.background = 'var(--bg-surface3)'
+                    if (value !== o.value) e.currentTarget.style.background = 'var(--surface-3)'
                   }}
                   onMouseLeave={e => {
                     if (value !== o.value) e.currentTarget.style.background = 'transparent'
@@ -160,7 +160,7 @@ export default function SearchableSelect({
                   {o.meta && (
                     <span
                       className="text-xs px-1.5 py-0.5 rounded shrink-0 ml-2"
-                      style={{ background: 'var(--bg-surface3)', color: 'var(--text-muted)', fontSize: 9 }}
+                      style={{ background: 'var(--surface-3)', color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}
                     >
                       {o.meta}
                     </span>

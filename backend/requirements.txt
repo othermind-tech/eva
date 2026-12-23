@@ -110,3 +110,6 @@ PyYAML>=6.0                    # YAML parsing (hook scripts, config)
 python-dotenv>=1.0.0           # .env file loading (supplementary; EVA uses env_loader.py)
 keyring>=25.0.0                # Windows Credential Manager — stores provider API keys + SECRET_KEY
 psutil>=5.9.0                  # Cross-platform process management (background_process lifecycle: identity checks, tree-kill) — one implementation for Windows/Linux/macOS instead of hand-rolled per-OS branches
+cronsim>=2.9,<3                # Daemon clock schedules (P-17): next/previous run of a cron line, in a time zone; clock-change rules as Debian's cron (a time that happens twice runs once)
+tzdata>=2024.1                 # Time-zone data for zoneinfo on Windows (the clock schedules); was in the lock only through pandas
+tzlocal>=5.0,<6                # The computer's IANA time zone name (daemon clock schedules: the zone when the profile has none); Windows has no such API in Python

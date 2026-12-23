@@ -65,7 +65,7 @@ class TestOpenAIHandlerParams(unittest.IsolatedAsyncioTestCase):
     def _make_handler(self, model="gpt-4o", **extra_config):
         from providers.handlers.openai_handler import OpenAIHandler
         with patch("providers.handlers.openai_handler.AsyncOpenAI"):
-            handler = OpenAIHandler({"api_key": "fake", "model": model, **extra_config})
+            handler = OpenAIHandler({"api_key": "fake", "model": model, "openai_api": "chat", **extra_config})   # TR-03: the chat path
         return handler
 
     async def test_default_no_params_omits_both(self):

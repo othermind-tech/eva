@@ -2,13 +2,13 @@
 """
 ShellSafety — pre-execution command safety analysis for EVA.
 
-Equivalent to Claude Code's BashTool security stack, adapted for EVA:
+The checks, and where each one lives:
 
-  commandSemantics.ts          → CommandClassifier._classify()
-  destructiveCommandWarning.ts → _check_destructive_deny_list()
-  pathValidation.ts            → _check_path_traversal()
-  sedValidation.ts             → _check_sed_safety()
-  shouldUseSandbox.ts          → (skipped — requires container infrastructure)
+  Command classification       → CommandClassifier._classify()
+  Destructive deny-list        → _check_destructive_deny_list()
+  Path traversal               → _check_path_traversal()
+  sed safety                   → _check_sed_safety()
+  Sandboxing                   → (not done — requires container infrastructure)
   Read-only mode enforcement   → _check_readonly_mode()
   Interactive input detection  → _check_interactive_tty()
   Fork bomb detection          → _check_fork_bomb()
@@ -51,7 +51,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +241,16 @@ _INTERACTIVE_CMDS: frozenset[str] = frozenset({
     # Other TTY-dependent tools
     "screen", "tmux",
 })
+
+# Options that make one of the commands below do its job and exit instead of opening a prompt (2026-12-07: `python --version` was
+# refused as a bare `python`). Only options that never read from the terminal: a version or help line, code given inline, a command
+# or a file to run. `-v` is not here: for python it is "verbose", and `python -v` still opens the prompt.
+_EXITS_WITHOUT_A_PROMPT: frozenset[str] = frozenset({
+    "--version", "-V", "-VV", "--help", "-h", "-?",
+    "-c", "--command", "-e", "--eval", "-p", "--print", "-m", "-f", "--file", "--execute", "-version", "-l", "--list",
+})
+# The same for a few commands where `-v` is the version line
+_VERSION_WITH_V: frozenset[str] = frozenset({"node", "nodejs", "lua", "julia", "psql", "mongosh"})
 
 # These commands are only interactive when called with no positional arguments
 _INTERACTIVE_WHEN_NO_ARGS: frozenset[str] = frozenset({
@@ -458,7 +468,8 @@ class ShellSafety:
         # Commands interactive only when invoked with no positional arguments
         if binary in _INTERACTIVE_WHEN_NO_ARGS:
             positional = [a for a in args if not a.startswith("-")]
-            if not positional:
+            exits = any(a in _EXITS_WITHOUT_A_PROMPT or (a == "-v" and binary in _VERSION_WITH_V) for a in args)
+            if not positional and not exits:
                 return SafetyResult(
                     SafetyAction.BLOCK,
                     CommandClass.BLOCKED,
@@ -468,6 +479,32 @@ class ShellSafety:
                     ),
                 )
         return None
+
+    @classmethod
+    def check_for_user(cls, cmd: List[str], *, user_id: str, project_workspace: Optional[str] = None,
+                       approved: bool = False) -> SafetyResult:
+        """
+        ``check`` with the user's own settings (approval mode, read-only shell) and workspace, as the shell tools call it.
+        ``approved``: the user approved this very call (a risk prompt, or the tool approval), so the checks that only wait for an
+        approval are lifted, as they are under always_ask. What no approval allows (BLOCKED: the deny list, an interactive prompt,
+        a read-only shell) is refused whatever.
+        """
+        from config.settings import get_user_session  # noqa: PLC0415
+        from utils.workspace import get_user_workspace  # noqa: PLC0415
+        session = get_user_session(user_id)
+        mode = "always_ask" if approved else session.get("tool_approval_mode", "auto")
+        return cls.check(cmd=cmd, workspace_root=project_workspace or get_user_workspace(user_id),
+                         tool_approval_mode=mode, shell_readonly=bool(session.get("shell_readonly", False)))
+
+    @staticmethod
+    def refused_whatever(safety: "SafetyResult") -> bool:
+        """A refusal no approval can lift (the deny list, an interactive prompt, a read-only shell): refused before any prompt."""
+        return safety.action == SafetyAction.BLOCK and safety.classification == CommandClass.BLOCKED
+
+    @staticmethod
+    def blocked_result(safety: "SafetyResult", cmd: List[str]) -> Dict[str, Any]:
+        """What a shell tool answers for a refused command."""
+        return {"error": f"[EVA SHELL SAFETY] {safety.reason}", "classification": safety.classification.value, "blocked": True, "cmd": cmd}
 
     @staticmethod
     def _check_destructive_deny_list(cmd_str: str) -> Optional[SafetyResult]:

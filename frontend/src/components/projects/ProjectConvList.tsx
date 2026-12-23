@@ -3,6 +3,7 @@ import { Loader2, MessageSquare, Plus, Lock, Edit3, Trash2, Check, X } from 'luc
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { projectsApi } from '@/api/projects'
 import { conversationsApi } from '@/api/conversations'
+import { useDeleteConversation } from '@/components/chat/DeleteConversation'
 import { formatDate } from '@/lib/utils'
 import { useChatStore } from '@/store/chatStore'
 
@@ -24,9 +25,9 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
   const [renameId,  setRenameId]  = useState<string | null>(null)
   const [renameVal, setRenameVal] = useState('')
 
-  const deleteMut = useMutation({
-    mutationFn: (id: string) => conversationsApi.delete(id),
-    onSuccess: () => {
+  // DB-05: the dialog asks what to do with the library files only this conversation used (when there are any and the user has not chosen)
+  const { start: startDelete, busy: deleting, dialog: deleteDialog } = useDeleteConversation({
+    onDeleted: () => {
       qc.invalidateQueries({ queryKey: ['project-conversations', projectId] })
       qc.invalidateQueries({ queryKey: ['conversations'] })
       setConfirmId(null)
@@ -61,14 +62,14 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
   const isArchived = projectStatus === 'archived'
 
   if (isLoading) return (
-    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <Loader2 size={12} className="animate-spin" /> Loading…
+    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-3)' }}>
+      <Loader2 size={12} className="u-spin" /> Loading…
     </div>
   )
   if (convs.length === 0) return (
     <div className="flex flex-col items-center gap-3 py-10 text-center">
-      <MessageSquare size={24} style={{ color: 'var(--text-muted)' }} />
-      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>No conversations linked yet.</p>
+      <MessageSquare size={24} style={{ color: 'var(--text-3)' }} />
+      <p className="text-xs" style={{ color: 'var(--text-3)' }}>No conversations linked yet.</p>
       {!isPaused && !isArchived && (
         <button className="btn ghost" onClick={goToNewConv}>
           <Plus size={12} /> Start a conversation
@@ -79,6 +80,7 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
 
   return (
     <div>
+      {deleteDialog}
       {/* New conversation button — hidden when project is locked */}
       {!isPaused && !isArchived && (
         <div className="flex justify-end mb-3">
@@ -93,9 +95,9 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
         <div
           className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs mb-3"
           style={{
-            background: isPaused ? 'rgba(245,158,11,0.08)' : 'rgba(255,77,109,0.08)',
-            border:     `1px solid ${isPaused ? 'rgba(245,158,11,0.25)' : 'rgba(255,77,109,0.25)'}`,
-            color:      isPaused ? 'var(--amber)' : 'var(--danger)',
+            background: isPaused ? 'color-mix(in srgb, var(--warn) 8%, transparent)' : 'color-mix(in srgb, var(--bad) 8%, transparent)',
+            border:     `1px solid ${isPaused ? 'color-mix(in srgb, var(--warn) 25%, transparent)' : 'color-mix(in srgb, var(--bad) 25%, transparent)'}`,
+            color:      isPaused ? 'var(--warn)' : 'var(--bad)',
           }}
         >
           <Lock size={11} style={{ flexShrink: 0 }} />
@@ -116,7 +118,7 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
             key={c.id}
             className="kn-card"
             style={{
-              borderColor: isActive ? 'rgba(0,201,255,0.3)' : undefined,
+              borderColor: isActive ? 'color-mix(in srgb, var(--accent) 30%, transparent)' : undefined,
               opacity:     isArchived ? 0.65 : 1,
             }}
           >
@@ -131,12 +133,12 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
                 className="row-icon"
                 style={{
                   background: locked
-                    ? isPaused ? 'rgba(245,158,11,0.1)' : 'rgba(255,77,109,0.1)'
-                    : 'rgba(0,201,255,0.08)',
+                    ? isPaused ? 'color-mix(in srgb, var(--warn) 10%, transparent)' : 'color-mix(in srgb, var(--bad) 10%, transparent)'
+                    : 'color-mix(in srgb, var(--accent) 8%, transparent)',
                   color: locked
-                    ? isPaused ? 'var(--amber)' : 'var(--danger)'
-                    : 'var(--eva-primary)',
-                  width: 32, height: 32, borderRadius: 9, flexShrink: 0,
+                    ? isPaused ? 'var(--warn)' : 'var(--bad)'
+                    : 'var(--accent)',
+                  width: 32, height: 32, borderRadius: 'var(--r-ctl)', flexShrink: 0,
                 }}
               >
                 {locked ? <Lock size={14} /> : <MessageSquare size={14} />}
@@ -144,10 +146,10 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
 
               {/* Title + date */}
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 500, color: isActive ? 'var(--eva-primary)' : 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <div style={{ fontSize: 'var(--fs-md)', fontWeight: 500, color: isActive ? 'var(--accent)' : 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {c.title || 'Untitled conversation'}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
                   {formatDate(c.created_at)}
                 </div>
               </div>
@@ -157,15 +159,15 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
                 <div className="flex items-center" style={{ gap: 1 }} onClick={e => e.stopPropagation()}>
                   {isConfirm ? (
                     <>
-                      <span style={{ fontSize: 11, color: 'var(--danger)', marginRight: 4 }}>Delete?</span>
+                      <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--bad)', marginRight: 4 }}>Delete?</span>
                       <button
-                        onClick={() => deleteMut.mutate(c.id)}
-                        disabled={deleteMut.isPending}
+                        onClick={() => startDelete({ id: c.id, title: c.title })}
+                        disabled={deleting}
                         className="icon-btn"
-                        style={{ width: 26, height: 26, padding: 0, color: 'var(--danger)' }}
+                        style={{ width: 26, height: 26, padding: 0, color: 'var(--bad)' }}
                         title="Confirm"
                       >
-                        {deleteMut.isPending ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                        {deleting ? <Loader2 size={12} className="u-spin" /> : <Check size={12} />}
                       </button>
                       <button
                         onClick={() => setConfirmId(null)}
@@ -181,7 +183,7 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
                       <button
                         onClick={e => startRename(c, e)}
                         className="icon-btn"
-                        style={{ width: 26, height: 26, padding: 0, color: isRenaming ? 'var(--eva-primary)' : undefined }}
+                        style={{ width: 26, height: 26, padding: 0, color: isRenaming ? 'var(--accent)' : undefined }}
                         title="Rename"
                       >
                         <Edit3 size={13} />
@@ -212,16 +214,16 @@ export default function ProjectConvList({ projectId, projectStatus, onSelect }: 
                     if (e.key === 'Escape') setRenameId(null)
                   }}
                   className="flex-1 text-xs outline-none rounded-lg px-2.5 py-1.5"
-                  style={{ background: 'var(--bg-surface2)', border: '1px solid var(--border-mid)', color: 'var(--text-primary)' }}
+                  style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
                   autoFocus
                 />
                 <button
                   onClick={() => commitRename(c.id)}
                   disabled={renameMut.isPending}
                   className="icon-btn"
-                  style={{ width: 26, height: 26, padding: 0, color: 'var(--eva-primary)', flexShrink: 0 }}
+                  style={{ width: 26, height: 26, padding: 0, color: 'var(--accent)', flexShrink: 0 }}
                 >
-                  {renameMut.isPending ? <Loader2 size={11} className="animate-spin" /> : <Check size={11} />}
+                  {renameMut.isPending ? <Loader2 size={11} className="u-spin" /> : <Check size={11} />}
                 </button>
                 <button
                   onClick={() => setRenameId(null)}

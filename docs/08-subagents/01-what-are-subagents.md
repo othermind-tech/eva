@@ -12,7 +12,7 @@ The orchestrating agent — EVA in Plan mode — analyses the task and decides h
 
 Each subagent starts fresh: it has no memory of the current conversation and no awareness of what other subagents are doing in parallel. It knows only what the orchestrator explicitly passes to it. This isolation is intentional — it keeps each specialist focused and prevents context bleed between workstreams.
 
-Progress from all running subagents is streamed to your conversation in real time. You can see which agents are active, what tools they are calling, and when each one finishes — while the work is happening, not after.
+Each helper's work is visible while it happens, not after. The conversation shows one line per delegation — *"Delegated to scribe · deepseek-flash · done · 1.8s"* — and the **Run** tab has a **Subagents** card listing every helper with its model, duration and state; open one to read its thread. See [Watching and stopping helpers](#watching-and-stopping-helpers).
 
 **Single-agent delegation (`delegate_to_agent`) is available in both chat and Plan mode.** In chat mode, EVA can hand off a specific sub-task to a named subagent and incorporate its result without switching to Plan mode. Multi-agent orchestration — parallel delegation and coordinated workflows — requires Plan mode.
 
@@ -37,7 +37,7 @@ The orchestrator can dispatch multiple agents at the same time. All agents start
 > *"Analyse the codebase and research best practices simultaneously"*  
 > → file-system-analyst + deep-research running in parallel → both results collected → orchestrator continues
 
-Results from each agent are written to a shared workspace so the orchestrator can read all of them after the parallel step completes.
+Each helper has its **own scratch folder** (a temporary working folder). A helper that produces something long — a report, a dataset — writes it there as a file and hands back the path and format, instead of pasting it all, and the orchestrator reads the file. The orchestrator can also read the scratch folders of the helpers it started.
 
 ### Coordinated workflow — multi-phase, LLM-planned
 
@@ -79,11 +79,29 @@ All four run simultaneously. The orchestrator collects all four results, synthes
 
 There are two ways a subagent can come into existence.
 
-**Registered subagents** are configured in advance through the Subagents panel. They have a saved name, description, system prompt, tool whitelist, and step budget. When the orchestrator delegates to a registered agent, it looks up that configuration by name and uses it exactly as defined. These are the agents you create, tune, and reuse.
+**Registered subagents** are configured in advance through **Capabilities → Sub-agents**. They have a saved name, description, system prompt, tool whitelist, and step budget. When the orchestrator delegates to a registered agent, it looks up that configuration by name and uses it exactly as defined. These are the agents you create, tune, and reuse.
 
 **Dynamic subagents** are created on-the-fly by the orchestrator when a task calls for a specialisation that has no pre-configured agent. The orchestrator defines the agent's persona, tool list, and step budget inline, spawns it for that one task, and it disappears when done. You do not set these up — they emerge from the model's judgment about what the task requires.
 
 Dynamic subagents are useful when a PEV task is sufficiently unusual that no pre-built specialist fits. Registered subagents are preferable for routine tasks: they are consistent, documented, and tunable.
+
+---
+
+## Watching and stopping helpers
+
+While helpers work, open the **Run** tab (the **Run** button in the top bar). The **Subagents** card covers the whole chat:
+
+- **Active** — helpers running now, with elapsed time, the tool each is using, and a **Stop** button.
+- **This run** — what the latest run's helpers finished.
+- **Earlier** — older runs, collapsed, newest first (**Load more** for a long chat).
+
+Open any row to read that helper's thread: what it said, the tools it called, results (**failed** is written in words), errors and its own checklist. A helper that delegates further shows indented; nesting is limited to **three levels**.
+
+**Stopping one helper.** **Stop** ends just that helper — the run continues, and the orchestrator is told *"Stopped by the user before it finished"*, then carries on or re-plans. An optional **reason** (up to 500 characters) can be sent with the stop, and the model sees it. After you stop a helper, a call that would start another helper **asks first** (*Start a helper again?*) — answering **Don't allow** doesn't stop the run. A helper cut off by a restart or crash reads *interrupted*.
+
+**Background helpers** keep running after the run's reply ends and stay under **Active**. If one needs your approval, or has a question, an alert names it and has **Review**. When a background helper finishes, it reports its final answer back to the chat that started it.
+
+**Checked answers.** When EVA needs a helper's answer in a precise shape — a list of findings with fixed fields, say — it can give the helper an **answer format** (a JSON schema). EVA checks the answer against it; if it doesn't match, the helper is asked once more, with the errors listed. A background helper can't be given a format.
 
 ---
 
@@ -107,13 +125,16 @@ Each registered subagent has the following settings:
 
 ## Built-in agents
 
-EVA includes thirteen built-in agents covering the most common task types: research, coding, code review, testing, git operations, documentation, security review, data analysis, error diagnosis, filesystem exploration, deployment, self-improvement, and running skills. These are available immediately — no setup required.
+EVA includes fourteen built-in agents covering the most common task types: research, coding, code review, testing, git operations, documentation, security review, data analysis, error diagnosis, filesystem exploration, deployment, self-improvement, running skills, and adversarial review (the **critic**). These are available immediately — no setup required.
 
-Built-in agents are marked **default** in the Subagents panel. They have one difference from custom agents: their tool lists are fixed and cannot be edited directly. This ensures the built-in agents remain internally consistent with their purpose. You can, however:
+Built-in agents arrive as **EVA's defaults** and are marked **default** in the list. A default is **read-only** — you don't edit its prompt or tools — but you can:
 
-- **Edit the system prompt and step budget** of any built-in agent.
-- **Reset** a built-in agent to its original definition at any time, discarding any customisations.
-- **Clone** a built-in agent to create a fully editable copy. The clone is a custom agent — every field, including the tool list, is editable.
+- **Turn it on or off.** A turned-off default can't be delegated to.
+- **Change its model, provider and step limit.** **Restore EVA's version** clears those choices (and the on/off setting).
+- **Make a copy** of your own to change everything else. The copy is a custom agent — every field, including the tool list, is editable. A copy's name can't start with `eva-` or match a default's name.
+- **Delete it.** A deleted default **stays deleted** when EVA updates. Find it under **Deleted defaults** at the bottom of the list and press **Restore** to bring it back.
+
+If you had edited a built-in agent in an earlier version, that edited version is kept as your own copy (named `<name>-edited`) and EVA's original is put back as the default.
 
 See [Built-in Agents](02-built-in-agents.md) for a description of each one.
 
@@ -121,7 +142,7 @@ See [Built-in Agents](02-built-in-agents.md) for a description of each one.
 
 ## Project scoping
 
-Subagents can be scoped to a specific project. A project-scoped agent is only available in conversations within that project and does not appear in the global Subagents panel — it is visible and managed exclusively from the project browser under the Agents tab.
+Subagents can be scoped to a specific project. A project-scoped agent is only available in conversations within that project and does not appear in the global list — it is visible and managed from the project's **Agents** section.
 
 Built-in agents are always available regardless of project — they cannot be project-scoped. Custom agents are global by default; you can assign them to a project when you create or edit them.
 
@@ -131,7 +152,7 @@ If you try to assign a built-in agent to a project, EVA will offer to clone it f
 
 ## Managing subagents
 
-The **Subagents** panel, accessible from the workspace sidebar, lists your global agents in two sections: EVA Built-in Agents and My Custom Agents. Project-scoped custom agents are not shown here — they appear only in their project's Agents tab in the project browser.
+**Capabilities → Sub-agents** (account menu → Capabilities) lists your global agents in two sections: EVA's default agents and My custom agents. Project-scoped custom agents appear only in their project's **Agents** section.
 
 **Creating an agent** — click **New** to open the creation form. Fill in the name (permanent), system prompt, and any other fields you want to configure. Fields left empty inherit sensible defaults.
 
@@ -141,14 +162,14 @@ The **Subagents** panel, accessible from the workspace sidebar, lists your globa
 
 **Cloning** — available on any agent. Creates a new custom agent pre-populated with the source agent's configuration. Give it a new name and the clone is immediately editable and usable.
 
-**Resetting** — available on built-in agents only. Restores the agent to its original factory definition, discarding any customisations.
+**Restoring EVA's version** — available on default agents. Clears the model, provider, step limit and on/off choices you set on it.
 
-**Deleting** — available on custom agents only. Built-in agents cannot be deleted.
+**Deleting** — available on any agent. Custom agents are removed for good; a default is removed too but stays deleted through updates, and can be restored under **Deleted defaults**.
 
-**Syncing defaults** — the **Sync defaults** button re-seeds all built-in agents from their latest definitions. Use this after an EVA update to pick up any improvements to the built-in agent library.
+**Bringing defaults up to date** — the **Sync defaults** button checks EVA's built-in agents against the latest definitions. A default you deleted stays deleted.
 
 You can search agents by name or description.
 
 ---
 
-> **Next:** [Built-in Agents](02-built-in-agents.md) — the thirteen specialised agents included with EVA.
+> **Next:** [Built-in Agents](02-built-in-agents.md) — the fourteen specialised agents included with EVA.

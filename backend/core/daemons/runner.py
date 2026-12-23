@@ -28,7 +28,6 @@ from datetime import datetime, timezone
 
 from core.db.models import DaemonConfig
 from core.execution.models import ConversationExecution, CancellationToken, ExecutionStatus
-from core.memory.conversation_journal import ConversationJournal
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +48,7 @@ def _classify_error(exc: Exception) -> str:
         return "transient"
     return "permanent"
 
+_SCRIPT_TRIGGER = "Run the daemon's saved script (a scheduled or manual run)."
 _DEFAULT_TRIGGER = (
     "You have been activated. "
     "Check your inbox for messages from other agents (use read_agent_messages), "
@@ -95,27 +95,11 @@ async def run_daemon(
     # GET /executions/{id}/status works for daemon runs exactly as it
     # does for normal chat executions.
     # ------------------------------------------------------------------
-    # daemon.id is the stable UUID folder for this daemon's journal.
+    # daemon.id is the stable id of this daemon's run records and conversation.
     # It never changes even if the daemon is renamed, and has no colon
     # (which is illegal in Windows paths).
     daemon_conv_id = daemon.id
 
-    # ── Journal: write daemon meta (idempotent — same content each run) ───────
-    ConversationJournal.write_daemon_meta(user_id, daemon_conv_id, {
-        "daemon_id":    daemon.id,
-        "daemon_name":  daemon.name,
-        "description":  daemon.description,
-        "model":        daemon.model,
-        "provider":     daemon.provider,
-    })
-    # ── Journal: execution start ──────────────────────────────────────────────
-    ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-        "type":         "execution_start",
-        "execution_id": execution_id,
-        "daemon_name":  daemon.name,
-        "trigger":      override_trigger or daemon.trigger_message or _DEFAULT_TRIGGER,
-        "timestamp":    datetime.now(timezone.utc).isoformat(),
-    })
 
     # Registered through ExecutionRegistry (not the broker directly) so this
     # execution's ConversationExecution -- carrying the real cancel_token --
@@ -222,6 +206,10 @@ async def run_daemon(
     # through the same finalisation path as any other pre-flight error
     # below (agent_configured guard) rather than silently guessing one.
     # ------------------------------------------------------------------
+    # The user's saved settings (approval mode, protected paths, hooks, model) are loaded by a request or a chat run, not by this
+    # one: after a restart with nobody signed in the session is blank. Load them first.
+    from core.auth.hydration import ensure_user_session
+    await ensure_user_session(user_id)
     from config.settings import get_user_session
     session  = get_user_session(user_id)
     if daemon.provider:
@@ -234,6 +222,12 @@ async def run_daemon(
         model    = daemon.model or session.get("model")
     api_key  = session.get("api_key", "")
     agent_configured = bool(provider and model)
+
+    # P-05a: a script-mode daemon runs a saved script and makes no model call, so it needs no provider, key or usability check
+    # (it runs when no provider is configured, which is part of the point).
+    is_script = getattr(daemon, "execution_mode", "agent") == "script"
+    if is_script:
+        agent_configured = False
 
     # V6.59 Phase 5: run-time usability gate (core/providers/usability.py).
     # The saved choice may have gone stale -- key removed, model unusable. Use
@@ -270,10 +264,9 @@ async def run_daemon(
     #      about and what the rules are without requiring the user to hard-code
     #      that information in the daemon config
     #
-    # The daemon journal logs are deliberately NOT written to the project
-    # workspace — they are large JSON files that belong in the daemon's own
-    # scratch folder (daemon.id UUID dir).  Only the daemon's output feeds
-    # back into the project via the artifact updater (already implemented).
+    # A daemon's run records are deliberately NOT written to the project
+    # workspace; they live in the record store (core/record). Only the daemon's
+    # output feeds back into the project via the artifact updater (already implemented).
     #
     # Non-fatal: if the project fetch fails the daemon runs without context.
     # ------------------------------------------------------------------
@@ -323,12 +316,26 @@ async def run_daemon(
                             "context_chars": len(_ctx),
                         },
                     )
+
+                # 4. Where the project's agent memory is (A-24). A daemon gets no automatic memory (memory_provider=None, so a
+                # scheduled run does not pay for it every time); with this line it can find the project's memory itself with
+                # memory_recall, and what it stores with memory_store lands there by default.
+                from core.memory.scope import with_project_memory_hint
+                daemon_system_prompt = with_project_memory_hint(daemon_system_prompt, daemon.project_id, daemon.tools)
         except Exception as _dpe:
             logger.warning(
                 "Daemon: could not resolve project context — running without it: %s",
                 _dpe,
                 extra={"daemon": daemon.name, "project_id": daemon.project_id},
             )
+
+    # P-27: this run's scratch folder (in the project's folder for a project daemon, else in the daemon's own folder): made now, told
+    # to the model as a relative path, given to a script as EVA_SCRATCH; deleted when the run ends well (finish_daemon_run below).
+    from core import scratch as _scratch
+    _scratch_rel = await asyncio.to_thread(_scratch.attach, execution)
+    if _scratch_rel:
+        _sep = chr(10) * 2 if daemon_system_prompt else ""
+        daemon_system_prompt = daemon_system_prompt + _sep + _scratch.prompt_line(_scratch_rel, daemon_run=True)
 
     # ------------------------------------------------------------------
     # Sync MCP tools for this daemon's user. Daemons run standalone (no
@@ -341,11 +348,13 @@ async def run_daemon(
     from core.mcp.manager import MCPManager
     dynamic_registry = DynamicToolRegistry()
     try:
-        from core.db.session import AsyncSessionLocal as _MASL
-        async with _MASL() as _mcp_db:
-            await MCPManager(registry=dynamic_registry).register_tools_for_user(
-                _mcp_db, user_id, allowed_mcp_servers=allowed_mcp_servers
-            )
+        # a script-mode daemon has no tools to offer a model, so it starts no MCP servers
+        if not is_script:
+            from core.db.session import AsyncSessionLocal as _MASL
+            async with _MASL() as _mcp_db:
+                await MCPManager(registry=dynamic_registry).register_tools_for_user(
+                    _mcp_db, user_id, allowed_mcp_servers=allowed_mcp_servers
+                )
     except Exception as _mcp_exc:
         logger.warning(
             "Daemon: MCP tool registration failed (non-fatal): %s",
@@ -372,7 +381,8 @@ async def run_daemon(
     # ------------------------------------------------------------------
     # Run the daemon (skipped entirely if provider/model are unconfigured)
     # ------------------------------------------------------------------
-    trigger = override_trigger or daemon.trigger_message or _DEFAULT_TRIGGER
+    # a script daemon has no agent to "activate": its default trigger says what happens, not "check your inbox"
+    trigger = override_trigger or daemon.trigger_message or (_SCRIPT_TRIGGER if is_script else _DEFAULT_TRIGGER)
     messages = [{"role": "user", "content": trigger}]
 
     output_parts:     list[str] = []
@@ -387,7 +397,45 @@ async def run_daemon(
 
     _run_start = time.monotonic()  # Gap 5: capture start time for duration_ms
 
-    if not agent_configured:
+    if is_script:
+        # --------------------------------------------------------------
+        # P-05a: run the saved script; no model call, no tokens
+        # --------------------------------------------------------------
+        from core.record import context as _record_context  # noqa: PLC0415
+        from core.record.recorder import RecordWriter as _RecordWriter  # noqa: PLC0415
+        _run_record = _RecordWriter.for_daemon_run(user_id, daemon.id, execution_id, execution_id=execution_id)
+        _record_token = _record_context.set_current(_run_record)
+        # the same cancel bridge the agent branch uses: POST /cancel marks the broker, this flips the token the script waits on
+        from core.execution.worker import _watch_for_external_cancellation
+        _script_cancel_watcher = asyncio.create_task(
+            _watch_for_external_cancellation(execution), name=f"daemon-cancel-watcher-{execution_id}",
+        )
+        try:
+            await _run_record.user_message(trigger, subtype="daemon_trigger")
+            success, script_output, error_msg, error_type, failure_class = await _run_script_mode(
+                daemon, execution, execution_id, trigger, _run_record,
+            )
+            if script_output:
+                output_parts.append(script_output)
+        except asyncio.CancelledError:
+            success, error_msg, failure_class, error_type = False, "Daemon run was cancelled.", "transient", "CancelledError"
+            logger.warning("Daemon run cancelled: %s", daemon.name)
+        except Exception as exc:
+            success, error_msg, error_type = False, str(exc), type(exc).__name__
+            failure_class = _classify_error(exc)
+            logger.exception("Daemon script run raised an exception",
+                             extra={"daemon": daemon.name, "execution_id": execution_id})
+        finally:
+            _script_cancel_watcher.cancel()
+            try:
+                await _script_cancel_watcher
+            except asyncio.CancelledError:
+                pass
+            try:
+                _record_context.reset(_record_token)
+            except Exception:
+                pass
+    elif not agent_configured:
         success       = False
         error_msg     = _unusable_msg or (
             f"Daemon '{daemon.name}' has no provider/model configured "
@@ -399,11 +447,6 @@ async def run_daemon(
             "Daemon run skipped — no provider/model configured",
             extra={"daemon": daemon.name, "execution_id": execution_id},
         )
-        ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-            "type":      "error",
-            "message":   error_msg,
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        })
     else:
         # --------------------------------------------------------------
         # Build AgentEngine
@@ -412,7 +455,15 @@ async def run_daemon(
         from core.agent_engine import AgentEngine
 
         dispatcher = ToolDispatcher()
+        # TR-07 (shadow mode): this run's record, in a folder of its own; background calls made during the run
+        # land on it too.
+        from core.record import context as _record_context  # noqa: PLC0415
+        from core.record.recorder import RecordWriter as _RecordWriter  # noqa: PLC0415
+        _run_record = _RecordWriter.for_daemon_run(user_id, daemon.id, execution_id, execution_id=execution_id)
+        _record_token = _record_context.set_current(_run_record)
+        await _run_record.user_message(trigger, subtype="daemon_trigger")
         agent = AgentEngine(
+            record_sink=_run_record,
             provider=provider,
             api_key=api_key,
             model=model,
@@ -448,19 +499,8 @@ async def run_daemon(
                 if chunk_type == "text":
                     content = getattr(chunk, "content", "")
                     output_parts.append(content)
-                    ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-                        "type":      "assistant_text",
-                        "content":   content,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    })
                 elif chunk_type == "tool_call":
-                    ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-                        "type":      "tool_call",
-                        "tool_name": getattr(chunk, "tool_name", ""),
-                        "call_id":   getattr(chunk, "call_id", ""),
-                        "arguments": getattr(chunk, "arguments", {}),
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    })
+                    pass
                 elif chunk_type == "usage":
                     # Gap 7: accumulate token counts from UsageChunk
                     prompt_tokens     += getattr(chunk, "prompt_tokens",     0) or 0
@@ -472,11 +512,6 @@ async def run_daemon(
                     success       = False
                     failure_class = "permanent"   # agent-level errors are not retried
                     error_type    = "AgentError"
-                    ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-                        "type":      "error",
-                        "message":   error_msg,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    })
                     break
         except asyncio.CancelledError:
             success       = False
@@ -499,17 +534,53 @@ async def run_daemon(
                 await _cancel_watcher
             except asyncio.CancelledError:
                 pass
+            try:
+                _record_context.reset(_record_token)
+            except Exception:
+                pass
 
     _duration_ms = int((time.monotonic() - _run_start) * 1000)  # Gap 5
 
     output = "".join(output_parts)
 
     # ------------------------------------------------------------------
+    # A run that was cancelled is recorded as cancelled, with the reason.
+    #
+    # The engine stops quietly when its cancel token is set (no error, no exception), so without this the run looked like a
+    # clean finish: "completed", no error, the daemon's failure count reset. That is what a rejected or timed-out approval
+    # and a user cancel both produced. A cancel is neither a success nor a failure: it is not counted as one (a rejected
+    # tool call three times must not disable the daemon) and it is not retried.
+    # ------------------------------------------------------------------
+    cancelled = False
+    cancel_reason = ""
+    if (
+        (agent_configured or is_script)
+        and getattr(getattr(execution, "cancel_token", None), "cancelled", False) is True
+        and error_type not in ("CancelledError", "ConfigurationError")
+    ):
+        cancelled = True
+        cancel_reason, error_msg = await _cancel_outcome(execution, execution_id, daemon.name)
+        success       = False
+        failure_class = "cancelled"
+        error_type    = {
+            "approval_timeout":   "ApprovalTimeout",
+            "user_rejected_tool": "ApprovalRejected",
+        }.get(cancel_reason, "Cancelled")
+
+    # The run is over: say so in the registry too. GET /executions/running reads the in-memory status, and nothing set it at the
+    # end of a daemon run, so a daemon run that had finished kept being listed as "running" until the server restarted.
+    _settle_in_memory(execution, cancelled=cancelled, success=success)
+    # P-27: a run that ended well leaves no scratch behind; a failed or stopped run's is kept a few days for debugging
+    await asyncio.to_thread(_scratch.finish_daemon_run, execution, bool(success and not cancelled))
+
+    # ------------------------------------------------------------------
     # Update broker execution status to match the outcome
     # ------------------------------------------------------------------
     try:
         from core.execution.redis_registry import redis_execution_registry
-        if success:
+        if cancelled:
+            pass   # already "cancelled" in the broker, with its reason: whoever cancelled it wrote that
+        elif success:
             await redis_execution_registry.mark_execution_finished(execution_id)
         else:
             await redis_execution_registry.mark_execution_failed(execution_id, error_msg)
@@ -522,6 +593,7 @@ async def run_daemon(
             "daemon":        daemon.name,
             "execution_id":  execution_id,
             "success":       success,
+            "cancelled":     cancelled,
             "output_chars":  len(output),
         },
     )
@@ -531,14 +603,17 @@ async def run_daemon(
         from core.events_publisher import publish_user_event
         await publish_user_event(
             user_id=user_id,
-            event="daemon.completed" if success else "daemon.failed",
+            event="daemon.cancelled" if cancelled else ("daemon.completed" if success else "daemon.failed"),
             execution_id=execution_id,
             daemon_name=daemon.name,
             summary=(
-                f"Daemon '{daemon.name}' completed successfully."
+                f"Daemon '{daemon.name}' was cancelled: {error_msg[:120]}"
+                if cancelled
+                else f"Daemon '{daemon.name}' completed successfully."
                 if success
                 else f"Daemon '{daemon.name}' failed: {error_msg[:120]}"
             ),
+            extra={"cancel_reason": cancel_reason} if cancelled else None,
         )
     except Exception:
         pass
@@ -546,7 +621,7 @@ async def run_daemon(
     # B-094 (was dead as B-056): fire project artifact updater if this daemon
     # is linked to a project. Uses daemon.project_id directly — no DB fetch
     # needed, it's on the model. daemon_conv_id (= daemon.id) is the stable
-    # journal folder UUID -- kept here only for the updater's own logging,
+    # id of the daemon's runs -- kept here only for the updater's own logging,
     # not for a DB lookup (see conversation_text below).
     #
     # Excluded: "system"-kind daemons (currently just the project's own
@@ -565,6 +640,7 @@ async def run_daemon(
     # _ensure_sync_daemon()), just no longer name-coupled.
     if (
         success
+        and not is_script           # a script run has no model output to extract project knowledge from
         and getattr(daemon, "project_id", None)
         and getattr(daemon, "kind", "standard") != "system"
     ):
@@ -597,7 +673,7 @@ async def run_daemon(
     try:
         from core.db.session import AsyncSessionLocal as _ASL2
         from core.db.repository import ExecutionMetricsRepo as _EMRepo2
-        final_status = "completed" if success else "failed"
+        final_status = "cancelled" if cancelled else ("completed" if success else "failed")
         _now = datetime.now(timezone.utc)
         async with _ASL2() as _end_db:
             await _EMRepo2.upsert(_end_db, {
@@ -611,8 +687,9 @@ async def run_daemon(
                 "termination_reason": error_type if not success else "success",  # Gap 4: exception class name, consistent with worker path
                 "error_message":      error_msg if not success else None,
                 "duration_ms":        _duration_ms,                          # Gap 5
-                "model_used":         model,                                  # Gap 6
-                "provider_used":      provider,                               # Gap 6
+                # a script run asks no model: the session's model it would have inherited is not what ran
+                "model_used":         None if is_script else model,           # Gap 6
+                "provider_used":      None if is_script else provider,        # Gap 6
                 "prompt_tokens":      prompt_tokens,                          # Gap 7
                 "completion_tokens":  completion_tokens,                      # Gap 7
                 "reasoning_tokens":   reasoning_tokens,                       # Gap 7
@@ -622,18 +699,14 @@ async def run_daemon(
     except Exception as _exc:
         logger.warning("Daemon: could not write phase-2 metrics: %s", _exc)
 
-    # ── Journal: execution end ────────────────────────────────────────────────
-    ConversationJournal.log_daemon_exec(user_id, daemon_conv_id, execution_id, {
-        "type":          "execution_end",
-        "execution_id":  execution_id,
-        "daemon_name":   daemon.name,
-        "success":       success,
-        "output":        output,
-        "output_chars":  len(output),
-        "error":         error_msg,
-        "failure_class": failure_class,
-        "timestamp":     datetime.now(timezone.utc).isoformat(),
-    })
+    # Keep the newest runs' records only, now (a daemon that runs every minute would otherwise pile up a day of run folders
+    # before the daily retention pass trims them). Never fails the run.
+    try:
+        from core.record.retention import prune_one_daemon
+        await asyncio.to_thread(prune_one_daemon, user_id, daemon.id)
+    except Exception as _exc:  # noqa: BLE001
+        logger.debug("Daemon: could not trim old run records: %s", _exc)
+
 
     return {
         "success":       success,
@@ -641,4 +714,101 @@ async def run_daemon(
         "error":         error_msg,
         "execution_id":  execution_id,
         "failure_class": failure_class,
+        # True when the run was cancelled (a rejected or timed-out approval, or a user cancel): not a success and not a
+        # failure, so the caller records neither (daemon_registry.record_cancelled).
+        "cancelled":     cancelled,
+        "cancel_reason": cancel_reason,
     }
+
+
+def _settle_in_memory(execution, *, cancelled: bool, success: bool) -> None:
+    """Set the run's in-memory status to how it ended (completed, failed or cancelled), unless it is already a final one."""
+    final = (ExecutionStatus.COMPLETED, ExecutionStatus.FAILED, ExecutionStatus.CANCELLED, ExecutionStatus.ABORTED)
+    if getattr(execution, "status", None) in final:
+        return                                  # e.g. the approval gate has already marked a cancelled run
+    execution.status = (
+        ExecutionStatus.CANCELLED if cancelled else ExecutionStatus.COMPLETED if success else ExecutionStatus.FAILED
+    )
+    try:
+        execution.completed_at = time.time()
+    except Exception:  # noqa: BLE001 -- a stand-in object without the field
+        pass
+
+
+async def _run_script_mode(daemon, execution, execution_id: str, trigger: str, record) -> tuple:
+    """
+    One run of a script-mode daemon (P-05a): (success, output, error_message, error_type, failure_class).
+
+    The script must be saved and unchanged since it was saved (core/daemons/scripts.py); then it is run as its own process
+    (core/daemons/script_runner.py). What happened is written to the run's record: the script's name, exit code, and what it
+    printed. A cancel is returned as a cancelled outcome and `run_daemon` records it as a cancelled run.
+    """
+    from core.daemons import script_runner
+    from core.daemons.scripts import script_registry
+
+    user_id = daemon.user_id
+    name = (getattr(daemon, "script_name", None) or "").strip()
+    if not name:
+        return False, "", f"Daemon '{daemon.name}' is in script mode but names no script.", "ConfigurationError", "permanent"
+    verified = await script_registry.verify(user_id, name)
+    if not verified.ok:
+        await record.note(f"Script '{name}' was not run: {verified.reason}")
+        return False, "", verified.reason, "ScriptNotApproved", "permanent"
+
+    from utils.workspace import get_conversation_dir
+    cwd = getattr(execution, "project_workspace", None) or str(await asyncio.to_thread(get_conversation_dir, user_id, daemon.id))
+    payload = {
+        "daemon": daemon.name, "run_id": execution_id, "trigger": trigger, "workspace": cwd,
+        "project_id": getattr(daemon, "project_id", None), "script": name,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+    from core import scratch as _scratch
+    env_extra = {"EVA_DAEMON_NAME": daemon.name, "EVA_RUN_ID": execution_id, "EVA_WORKSPACE": cwd,
+                 "EVA_PROJECT_ID": getattr(daemon, "project_id", None) or "",
+                 **await asyncio.to_thread(_scratch.env_for, execution)}          # P-27: EVA_SCRATCH, this run's scratch folder
+    payload["scratch"] = env_extra.get(_scratch.ENV_NAME)
+    result = await script_runner.run_script(
+        verified.path, cwd=cwd, payload=payload, env_extra=env_extra, cancel_token=getattr(execution, "cancel_token", None),
+    )
+    classified = script_runner.classify(result)
+    lines = [f"Script '{name}' {'finished' if result.outcome == 'exited' else result.outcome} "
+             f"(exit code {result.exit_code}, {result.duration_ms} ms)."]
+    if result.stdout:
+        lines.append("stdout:" + chr(10) + result.stdout)
+    if result.stderr:
+        lines.append("stderr:" + chr(10) + result.stderr)
+    if result.truncated:
+        lines.append(f"(output was cut at {script_runner.SCRIPT_MAX_OUTPUT_BYTES // 1024} KB per stream)")
+    await record.note(chr(10).join(lines))
+    return classified.success, result.stdout, classified.message, classified.error_type, classified.failure_class
+
+
+async def _cancel_outcome(execution, execution_id: str, daemon_name: str) -> tuple[str, str]:
+    """
+    (reason, message) for a daemon run that was cancelled.
+
+    The reason is what the cancel site recorded: the approval gate puts "approval_timeout" or "user_rejected_tool" on the
+    execution (with the tool's name), POST /cancel writes "user" into the broker's record of the run. The message is what the
+    run record and the daemon's notification show.
+    """
+    reason = getattr(execution, "cancel_reason", "") or ""
+    tool = getattr(execution, "cancel_detail", "") or "a tool call"
+    if not reason:
+        try:
+            from core.execution.redis_registry import redis_execution_registry
+            client = await redis_execution_registry.connect()
+            reason = (await client.hget(f"execution:{execution_id}", "cancel_reason")) or ""
+        except Exception:  # noqa: BLE001 -- the reason is for the message only
+            reason = ""
+    if reason == "approval_timeout":
+        from config.settings import TOOL_APPROVAL_TIMEOUT_SECONDS
+        waited = (
+            f"{TOOL_APPROVAL_TIMEOUT_SECONDS} seconds" if TOOL_APPROVAL_TIMEOUT_SECONDS < 120
+            else f"{round(TOOL_APPROVAL_TIMEOUT_SECONDS / 60)} minutes"
+        )
+        return reason, f"Cancelled: '{tool}' needed your approval and none came within {waited}."
+    if reason == "user_rejected_tool":
+        return reason, f"Cancelled: you rejected '{tool}'."
+    if reason == "user":
+        return reason, "Cancelled by the user."
+    return reason or "cancelled", "Cancelled before it finished."

@@ -19,6 +19,13 @@ class MemoryPolicy:
     # Whether tool results are allowed in memory
     include_tool_results: bool = True
 
+    # TR-07 (phase 2): whole turns the history builder keeps verbatim after a summary
+    min_recent_turns: int = 3
+    max_recent_turns: int = 10
+
+    # Tool results of EARLIER turns are replayed in full up to this many characters (the current turn's are never cut)
+    old_tool_result_max_chars: int = 4000
+
 
 # Fallback used when context_window is unknown (e.g. Ollama, unregistered models).
 # Conservative: 120k max, trigger at 84k (~70%).

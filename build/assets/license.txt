@@ -1,0 +1,33 @@
+EVA - License, privacy and terms of use
+
+Please read this summary before you install EVA. The full privacy
+policy is in the EVA documentation (docs/PRIVACY.md), and at the
+public project address:
+
+    https://github.com/othermind-tech/eva
+
+In short:
+
+- Your conversations, files, memory and settings stay on your
+  computer. We do not collect them. EVA has no analytics, no
+  advertising and no crash reporting.
+
+- EVA sends information out only to services you choose to use, such
+  as the AI provider you connect. Those services have their own terms
+  and privacy policies, which apply to what they receive. Read them
+  before you send anything private or confidential.
+
+- The installed app checks GitHub for a newer version and downloads a
+  public list of AI model prices. It installs an update only when you
+  choose.
+
+- EVA can act on your computer through AI models. You use it at your
+  own risk: see "Using EVA at your own risk" in the privacy policy.
+
+License and terms of use: see the LICENSE file and the privacy policy
+at the address above.
+
+Questions: eva-support@othermind.tech
+
+By clicking "I Agree" you confirm that you have read this and accept
+it. If you do not accept, click "Cancel": EVA will not be installed.

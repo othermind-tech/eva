@@ -60,8 +60,8 @@ function DocsSidebar({ sections, isLoading, currentId, onNavigate }: {
     <aside style={{
       width: 252,
       flexShrink: 0,
-      background: 'var(--bg-surface1)',
-      borderRight: '1px solid var(--border-dim)',
+      background: 'var(--surface-1)',
+      borderRight: '1px solid var(--border)',
       overflowY: 'auto',
       display: 'flex',
       flexDirection: 'column',
@@ -69,14 +69,14 @@ function DocsSidebar({ sections, isLoading, currentId, onNavigate }: {
       {/* Brand header */}
       <div style={{
         padding: '18px 16px 14px',
-        borderBottom: '1px solid var(--border-dim)',
+        borderBottom: '1px solid var(--border)',
         display: 'flex',
         alignItems: 'center',
         gap: 8,
         flexShrink: 0,
       }}>
-        <Library size={14} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
-        <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: '0.01em' }}>
+        <Library size={14} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+        <span style={{ fontSize: 'var(--fs-sm)', fontWeight: 600, color: 'var(--text)', letterSpacing: '0.01em' }}>
           EVA Documentation
         </span>
       </div>
@@ -86,7 +86,7 @@ function DocsSidebar({ sections, isLoading, currentId, onNavigate }: {
         {isLoading && (
           <div aria-hidden="true" style={{ padding: '8px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
             {[70, 90, 60, 80, 65].map((w, i) => (
-              <div key={i} style={{ height: 10, width: `${w}%`, borderRadius: 4, background: 'var(--bg-surface2)' }} />
+              <div key={i} style={{ height: 10, width: `${w}%`, borderRadius: 4, background: 'var(--surface-2)' }} />
             ))}
           </div>
         )}
@@ -103,14 +103,14 @@ function DocsSidebar({ sections, isLoading, currentId, onNavigate }: {
                 }}
               >
                 <span style={{
-                  fontSize: 10.5, fontWeight: 700, letterSpacing: '0.09em',
-                  textTransform: 'uppercase', color: 'var(--text-muted)',
+                  fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.09em',
+                  textTransform: 'uppercase', color: 'var(--text-3)',
                 }}>
                   {section.title}
                 </span>
                 {isOpen
-                  ? <ChevronDown size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                  : <ChevronRight size={11} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                  ? <ChevronDown size={11} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
+                  : <ChevronRight size={11} style={{ color: 'var(--text-3)', flexShrink: 0 }} />
                 }
               </button>
 
@@ -125,25 +125,25 @@ function DocsSidebar({ sections, isLoading, currentId, onNavigate }: {
                           style={{
                             display: 'block', width: '100%', textAlign: 'left',
                             padding: '5px 14px 5px 24px',
-                            background: isActive ? 'rgba(0,201,255,0.07)' : 'transparent',
+                            background: isActive ? 'color-mix(in srgb, var(--accent) 7%, transparent)' : 'transparent',
                             border: 'none',
                             borderLeft: isActive
-                              ? '2px solid var(--eva-primary)'
+                              ? '2px solid var(--accent)'
                               : '2px solid transparent',
                             cursor: 'pointer',
-                            fontSize: 13,
-                            color: isActive ? 'var(--eva-primary)' : 'var(--text-secondary)',
+                            fontSize: 'var(--fs-sm)',
+                            color: isActive ? 'var(--accent)' : 'var(--text-2)',
                             transition: 'color 80ms, background 80ms',
                           }}
                           onMouseEnter={e => {
                             if (!isActive) {
-                              (e.currentTarget as HTMLElement).style.color = 'var(--text-primary)'
-                              ;(e.currentTarget as HTMLElement).style.background = 'rgba(255,255,255,0.03)'
+                              (e.currentTarget as HTMLElement).style.color = 'var(--text)'
+                              ;(e.currentTarget as HTMLElement).style.background = 'color-mix(in srgb, var(--text) 3%, transparent)'
                             }
                           }}
                           onMouseLeave={e => {
                             if (!isActive) {
-                              (e.currentTarget as HTMLElement).style.color = 'var(--text-secondary)'
+                              (e.currentTarget as HTMLElement).style.color = 'var(--text-2)'
                               ;(e.currentTarget as HTMLElement).style.background = 'transparent'
                             }
                           }}
@@ -199,8 +199,8 @@ function DocsTOC({ items, scrollContainerRef }: { items: TOCItem[]; scrollContai
       top: 0,
     }}>
       <p style={{
-        fontSize: 10.5, fontWeight: 700, letterSpacing: '0.09em',
-        textTransform: 'uppercase', color: 'var(--text-muted)',
+        fontSize: 'var(--fs-xs)', fontWeight: 600, letterSpacing: '0.09em',
+        textTransform: 'uppercase', color: 'var(--text-3)',
         margin: '0 0 10px',
       }}>
         On this page
@@ -217,20 +217,20 @@ function DocsTOC({ items, scrollContainerRef }: { items: TOCItem[]; scrollContai
           style={{
             display: 'block',
             padding: item.level === 3 ? '3px 0 3px 10px' : '3px 0',
-            fontSize: 12,
+            fontSize: 'var(--fs-xs)',
             lineHeight: 1.55,
-            color: activeId === item.id ? 'var(--eva-primary)' : 'var(--text-muted)',
-            borderLeft: item.level === 3 ? '1px solid var(--border-dim)' : 'none',
+            color: activeId === item.id ? 'var(--accent)' : 'var(--text-3)',
+            borderLeft: item.level === 3 ? '1px solid var(--border)' : 'none',
             textDecoration: 'none',
             transition: 'color 80ms',
           }}
           onMouseEnter={e => {
             if (activeId !== item.id)
-              (e.currentTarget as HTMLElement).style.color = 'var(--text-secondary)'
+              (e.currentTarget as HTMLElement).style.color = 'var(--text-2)'
           }}
           onMouseLeave={e => {
             if (activeId !== item.id)
-              (e.currentTarget as HTMLElement).style.color = 'var(--text-muted)'
+              (e.currentTarget as HTMLElement).style.color = 'var(--text-3)'
           }}
         >
           {item.text}
@@ -255,11 +255,11 @@ function CopyBtn({ code }: { code: string }) {
         position: 'absolute', top: 10, right: 10,
         display: 'flex', alignItems: 'center', gap: 4,
         padding: '3px 8px', borderRadius: 5,
-        border: '1px solid var(--border-dim)',
-        background: 'var(--bg-surface3)',
+        border: '1px solid var(--border)',
+        background: 'var(--surface-3)',
         cursor: 'pointer',
-        color: 'var(--text-muted)',
-        fontSize: 11,
+        color: 'var(--text-3)',
+        fontSize: 'var(--fs-xs)',
         transition: 'color 80ms',
       }}
     >
@@ -274,10 +274,10 @@ function CopyBtn({ code }: { code: string }) {
 const H = (level: 1 | 2 | 3 | 4) => ({ children }: { children?: ReactNode }) => {
   const id = slugify(String(children))
   const styles: Record<number, React.CSSProperties> = {
-    1: { fontSize: 28, fontWeight: 800, color: 'var(--text-primary)', margin: '0 0 24px', lineHeight: 1.2 },
-    2: { fontSize: 20, fontWeight: 700, color: 'var(--text-primary)', margin: '40px 0 12px', paddingBottom: 8, borderBottom: '1px solid var(--border-dim)', lineHeight: 1.3 },
-    3: { fontSize: 16, fontWeight: 600, color: 'var(--text-primary)', margin: '28px 0 8px', lineHeight: 1.4 },
-    4: { fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)', margin: '20px 0 6px' },
+    1: { fontSize: 'var(--fs-display)', fontWeight: 600, color: 'var(--text)', margin: '0 0 24px', lineHeight: 1.2 },
+    2: { fontSize: 'var(--fs-xl)', fontWeight: 600, color: 'var(--text)', margin: '40px 0 12px', paddingBottom: 8, borderBottom: '1px solid var(--border)', lineHeight: 1.3 },
+    3: { fontSize: 'var(--fs-lg)', fontWeight: 600, color: 'var(--text)', margin: '28px 0 8px', lineHeight: 1.4 },
+    4: { fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text-2)', margin: '20px 0 6px' },
   }
   const Tag = `h${level}` as 'h1' | 'h2' | 'h3' | 'h4'
   return <Tag id={id} style={styles[level]}>{children}</Tag>
@@ -289,17 +289,17 @@ const mdComponents = {
   h3: H(3),
   h4: H(4),
   p: ({ children }: { children?: ReactNode }) => (
-    <p style={{ fontSize: 14.5, color: 'var(--text-secondary)', margin: '0 0 16px', lineHeight: 1.8 }}>
+    <p style={{ fontSize: 'var(--fs-md)', color: 'var(--text-2)', margin: '0 0 16px', lineHeight: 1.8 }}>
       {children}
     </p>
   ),
   ul: ({ children }: { children?: ReactNode }) => (
-    <ul style={{ margin: '0 0 16px', paddingLeft: 22, color: 'var(--text-secondary)', fontSize: 14.5, lineHeight: 1.8 }}>
+    <ul style={{ margin: '0 0 16px', paddingLeft: 22, color: 'var(--text-2)', fontSize: 'var(--fs-md)', lineHeight: 1.8 }}>
       {children}
     </ul>
   ),
   ol: ({ children }: { children?: ReactNode }) => (
-    <ol style={{ margin: '0 0 16px', paddingLeft: 22, color: 'var(--text-secondary)', fontSize: 14.5, lineHeight: 1.8 }}>
+    <ol style={{ margin: '0 0 16px', paddingLeft: 22, color: 'var(--text-2)', fontSize: 'var(--fs-md)', lineHeight: 1.8 }}>
       {children}
     </ol>
   ),
@@ -310,11 +310,11 @@ const mdComponents = {
     <blockquote style={{
       margin: '20px 0',
       padding: '12px 18px',
-      borderLeft: '3px solid var(--eva-primary)',
-      background: 'rgba(0,201,255,0.05)',
+      borderLeft: '3px solid var(--accent)',
+      background: 'color-mix(in srgb, var(--accent) 5%, transparent)',
       borderRadius: '0 8px 8px 0',
-      color: 'var(--text-secondary)',
-      fontSize: 14,
+      color: 'var(--text-2)',
+      fontSize: 'var(--fs-md)',
       lineHeight: 1.75,
     }}>
       {children}
@@ -327,15 +327,15 @@ const mdComponents = {
       return (
         <div style={{ position: 'relative', margin: '16px 0' }}>
           <pre style={{
-            background: 'var(--bg-surface2)',
-            border: '1px solid var(--border-dim)',
-            borderRadius: 8,
+            background: 'var(--surface-2)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--r-ctl)',
             padding: '14px 14px 14px',
             paddingRight: 72,
             overflowX: 'auto',
-            fontSize: 13,
+            fontSize: 'var(--fs-sm)',
             lineHeight: 1.65,
-            fontFamily: "'JetBrains Mono', monospace",
+            fontFamily: 'var(--font-mono)',
             margin: 0,
           }}>
             <code className={className} style={{ fontFamily: 'inherit' }}>{children}</code>
@@ -346,13 +346,13 @@ const mdComponents = {
     }
     return (
       <code style={{
-        fontFamily: "'JetBrains Mono', monospace",
-        fontSize: 12.5,
-        background: 'var(--bg-surface3)',
-        color: 'var(--eva-primary)',
+        fontFamily: 'var(--font-mono)',
+        fontSize: 'var(--fs-sm)',
+        background: 'var(--surface-3)',
+        color: 'var(--accent)',
         padding: '1px 5px',
         borderRadius: 4,
-        border: '1px solid rgba(0,201,255,0.12)',
+        border: '1px solid color-mix(in srgb, var(--accent) 12%, transparent)',
       }}>
         {children}
       </code>
@@ -360,30 +360,30 @@ const mdComponents = {
   },
   table: ({ children }: { children?: ReactNode }) => (
     <div style={{ overflowX: 'auto', margin: '16px 0' }}>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 'var(--fs-md)' }}>
         {children}
       </table>
     </div>
   ),
   thead: ({ children }: { children?: ReactNode }) => (
-    <thead style={{ borderBottom: '2px solid var(--border-mid)', background: 'rgba(255,255,255,0.02)' }}>
+    <thead style={{ borderBottom: '2px solid var(--border)', background: 'color-mix(in srgb, var(--text) 2%, transparent)' }}>
       {children}
     </thead>
   ),
   th: ({ children }: { children?: ReactNode }) => (
-    <th style={{ padding: '9px 14px', textAlign: 'left', color: 'var(--text-primary)', fontWeight: 600, fontSize: 12.5, letterSpacing: '0.01em' }}>
+    <th style={{ padding: '9px 14px', textAlign: 'left', color: 'var(--text)', fontWeight: 600, fontSize: 'var(--fs-sm)', letterSpacing: '0.01em' }}>
       {children}
     </th>
   ),
   td: ({ children }: { children?: ReactNode }) => (
-    <td style={{ padding: '9px 14px', color: 'var(--text-secondary)', borderBottom: '1px solid var(--border-dim)', verticalAlign: 'top' }}>
+    <td style={{ padding: '9px 14px', color: 'var(--text-2)', borderBottom: '1px solid var(--border)', verticalAlign: 'top' }}>
       {children}
     </td>
   ),
   tr: ({ children }: { children?: ReactNode }) => (
     <tr
       style={{ transition: 'background 80ms' }}
-      onMouseEnter={e => { (e.currentTarget as HTMLTableRowElement).style.background = 'rgba(255,255,255,0.025)' }}
+      onMouseEnter={e => { (e.currentTarget as HTMLTableRowElement).style.background = 'color-mix(in srgb, var(--text) 2.5%, transparent)' }}
       onMouseLeave={e => { (e.currentTarget as HTMLTableRowElement).style.background = 'transparent' }}
     >
       {children}
@@ -394,7 +394,7 @@ const mdComponents = {
       href={href}
       target={href?.startsWith('http') ? '_blank' : undefined}
       rel={href?.startsWith('http') ? 'noopener noreferrer' : undefined}
-      style={{ color: 'var(--eva-primary)', textDecoration: 'none' }}
+      style={{ color: 'var(--accent)', textDecoration: 'none' }}
       onMouseEnter={e => { (e.currentTarget as HTMLElement).style.textDecoration = 'underline' }}
       onMouseLeave={e => { (e.currentTarget as HTMLElement).style.textDecoration = 'none' }}
     >
@@ -402,13 +402,13 @@ const mdComponents = {
     </a>
   ),
   hr: () => (
-    <hr style={{ border: 'none', borderTop: '1px solid var(--border-dim)', margin: '32px 0' }} />
+    <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '32px 0' }} />
   ),
   strong: ({ children }: { children?: ReactNode }) => (
-    <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{children}</strong>
+    <strong style={{ color: 'var(--text)', fontWeight: 600 }}>{children}</strong>
   ),
   em: ({ children }: { children?: ReactNode }) => (
-    <em style={{ color: 'var(--text-secondary)', fontStyle: 'italic' }}>{children}</em>
+    <em style={{ color: 'var(--text-2)', fontStyle: 'italic' }}>{children}</em>
   ),
 }
 
@@ -458,7 +458,7 @@ export default function DocsPanel() {
   }, [currentPage?.id])
 
   return (
-    <div style={{ display: 'flex', height: '100%', overflow: 'hidden', background: 'var(--bg-base)' }}>
+    <div style={{ display: 'flex', height: '100%', overflow: 'hidden', background: 'var(--bg)' }}>
 
       <DocsSidebar sections={sections} isLoading={indexLoading} currentId={currentPage?.id ?? ''} onNavigate={navigate} />
 
@@ -473,21 +473,21 @@ export default function DocsPanel() {
           <article style={{ flex: 1, maxWidth: 780, padding: '36px 40px 80px', minWidth: 0 }}>
 
             {/* Breadcrumb */}
-            <nav style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 28, fontSize: 12, color: 'var(--text-muted)' }}>
+            <nav style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 28, fontSize: 'var(--fs-xs)', color: 'var(--text-3)' }}>
               <span>Docs</span>
               <ChevronRight size={10} />
               <span>{currentSection?.title}</span>
               <ChevronRight size={10} />
-              <span style={{ color: 'var(--text-secondary)' }}>{currentPage?.title}</span>
+              <span style={{ color: 'var(--text-2)' }}>{currentPage?.title}</span>
             </nav>
 
             {/* Loading (manifest first, then the page itself) */}
             {(indexLoading || loading) && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-muted)', marginTop: 32 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-3)', marginTop: 32 }}>
                 <div style={{
                   width: 16, height: 16, borderRadius: '50%',
-                  border: '2px solid var(--border-mid)',
-                  borderTopColor: 'var(--eva-primary)',
+                  border: '2px solid var(--border)',
+                  borderTopColor: 'var(--accent)',
                   animation: 'spin 0.8s linear infinite',
                 }} />
                 Loading…
@@ -496,10 +496,10 @@ export default function DocsPanel() {
 
             {/* Error */}
             {error && (
-              <p style={{ color: 'var(--danger)', fontSize: 14 }}>{error}</p>
+              <p style={{ color: 'var(--bad)', fontSize: 'var(--fs-md)' }}>{error}</p>
             )}
             {!indexLoading && (indexError || !currentPage) && (
-              <p style={{ color: 'var(--danger)', fontSize: 14 }}>Could not load the documentation index.</p>
+              <p style={{ color: 'var(--bad)', fontSize: 'var(--fs-md)' }}>Could not load the documentation index.</p>
             )}
 
             {/* Markdown content */}
@@ -515,24 +515,24 @@ export default function DocsPanel() {
 
             {/* Prev / Next footer */}
             {!indexLoading && !loading && !error && currentPage && (
-              <div style={{ display: 'flex', gap: 12, marginTop: 52, paddingTop: 24, borderTop: '1px solid var(--border-dim)' }}>
+              <div style={{ display: 'flex', gap: 12, marginTop: 52, paddingTop: 24, borderTop: '1px solid var(--border)' }}>
                 {prevPage ? (
                   <button
                     onClick={() => navigate(prevPage.id)}
                     style={{
-                      flex: 1, padding: '14px 18px', borderRadius: 10,
-                      border: '1px solid var(--border-dim)',
-                      background: 'var(--bg-surface2)',
+                      flex: 1, padding: '14px 18px', borderRadius: 'var(--r-ctl)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-2)',
                       cursor: 'pointer', textAlign: 'left',
                       transition: 'border-color 80ms',
                     }}
-                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-mid)' }}
-                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-dim)' }}
+                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)' }}
+                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)' }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginBottom: 4 }}>
                       <ArrowLeft size={11} /> Previous
                     </div>
-                    <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    <div style={{ fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>
                       {prevPage.title}
                     </div>
                   </button>
@@ -542,19 +542,19 @@ export default function DocsPanel() {
                   <button
                     onClick={() => navigate(nextPage.id)}
                     style={{
-                      flex: 1, padding: '14px 18px', borderRadius: 10,
-                      border: '1px solid var(--border-dim)',
-                      background: 'var(--bg-surface2)',
+                      flex: 1, padding: '14px 18px', borderRadius: 'var(--r-ctl)',
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface-2)',
                       cursor: 'pointer', textAlign: 'right',
                       transition: 'border-color 80ms',
                     }}
-                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-mid)' }}
-                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border-dim)' }}
+                    onMouseEnter={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)' }}
+                    onMouseLeave={e => { (e.currentTarget as HTMLElement).style.borderColor = 'var(--border)' }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, fontSize: 11, color: 'var(--text-muted)', marginBottom: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginBottom: 4 }}>
                       Next <ArrowRight size={11} />
                     </div>
-                    <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    <div style={{ fontSize: 'var(--fs-md)', fontWeight: 600, color: 'var(--text)' }}>
                       {nextPage.title}
                     </div>
                   </button>

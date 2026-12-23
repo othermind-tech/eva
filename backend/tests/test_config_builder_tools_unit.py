@@ -322,7 +322,7 @@ class TestEditSubagentConfig(unittest.IsolatedAsyncioTestCase):
             result = await tool.run({"name": "researcher", "tools": ["shell"]})
 
         self.assertIn("error", result.result)
-        self.assertIn("default agent", result.result["error"])
+        self.assertIn("read-only", result.result["error"])
         mock_registry.upsert.assert_not_awaited()
 
     async def test_default_agent_tools_unchanged_is_allowed(self):
@@ -362,6 +362,7 @@ class TestDeleteSubagentConfig(unittest.IsolatedAsyncioTestCase):
     async def test_success(self):
         tool = _get_tool("delete_subagent_config")
         mock_registry = MagicMock()
+        mock_registry.get = AsyncMock(return_value=None)   # ORG-01: the tool looks the agent up first (a default is refused)
         mock_registry.delete = AsyncMock(return_value=True)
 
         with patch("core.agents.registry.subagent_registry", mock_registry):
@@ -372,12 +373,25 @@ class TestDeleteSubagentConfig(unittest.IsolatedAsyncioTestCase):
     async def test_not_found(self):
         tool = _get_tool("delete_subagent_config")
         mock_registry = MagicMock()
+        mock_registry.get = AsyncMock(return_value=None)   # ORG-01: the tool looks the agent up first (a default is refused)
         mock_registry.delete = AsyncMock(return_value=False)
 
         with patch("core.agents.registry.subagent_registry", mock_registry):
             result = await tool.run({"name": "nonexistent"})
 
         self.assertIn("error", result.result)
+
+    async def test_a_default_agent_is_refused(self):
+        tool = _get_tool("delete_subagent_config")
+        mock_registry = MagicMock()
+        mock_registry.get = AsyncMock(return_value=MagicMock(is_default=True))
+        mock_registry.delete = AsyncMock(return_value=True)
+
+        with patch("core.agents.registry.subagent_registry", mock_registry):
+            result = await tool.run({"name": "researcher"})
+
+        self.assertIn("Only the user can delete it", result.result["error"])
+        mock_registry.delete.assert_not_awaited()
 
     async def test_empty_name_returns_error(self):
         tool = _get_tool("delete_subagent_config")
@@ -415,7 +429,8 @@ class TestCreateDaemonConfig(unittest.IsolatedAsyncioTestCase):
         mock_registry.get = AsyncMock(return_value=None)
         mock_row = _row("x", id="id-1", description=None, system_prompt=None,
                          trigger_message=None, model=None, provider=None, tools=[],
-                         max_steps=5, run_interval_seconds=None, enabled=True)
+                         max_steps=5, run_interval_seconds=None, enabled=True,
+                         schedule_cron=None, schedule_timezone=None, next_run_at=None)
         mock_registry.upsert = AsyncMock(return_value=mock_row)
 
         with patch("core.daemons.registry.daemon_registry", mock_registry):

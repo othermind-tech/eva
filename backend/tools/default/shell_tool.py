@@ -33,8 +33,8 @@ Extra actions (action arg):
   "reset_session"  — clear all session state and return confirmation
 """
 
-from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
 from core.tools.registry import default_tool
@@ -51,6 +51,22 @@ class ShellArgs(BaseModel):
     # unbounded timeout -- see SHELL_MAX_TIMEOUT_SECONDS in config/settings.py).
     timeout: Optional[int] = Field(default=30, le=SHELL_MAX_TIMEOUT_SECONDS)
     action: Optional[Literal["run", "session", "reset_session"]] = "run"
+    # 2026-12-07: what the command is for, in a few words: shown on the approval prompt
+    description: Optional[str] = Field(default=None, description=(
+        "What this command is for, in 5 to 10 words, e.g. 'Run the unit tests' or 'Install the project's dependencies'. "
+        "Shown to the user when the command needs their approval. Say plainly what it does."))
+
+    @field_validator("cmd", mode="before")
+    @classmethod
+    def _cmd_as_string(cls, value):
+        """A command written as one string is split into its arguments (core/shell/command_args.py)."""
+        from core.shell.command_args import split_command  # noqa: PLC0415
+        return split_command(value)
+
+
+def _scratch_env(execution) -> dict:
+    from core import scratch  # noqa: PLC0415
+    return scratch.env_for(execution)
 
 
 @default_tool(
@@ -71,7 +87,8 @@ class ShellArgs(BaseModel):
         "`docker compose up`: use background_process (action='start') for those, "
         "which returns immediately and keeps the process running. "
         "action='session' returns current cwd/env without running anything. "
-        "action='reset_session' clears all session state."
+        "action='reset_session' clears all session state. "
+        "Give `description`: what the command is for, in a few words (the user sees it if the command needs approval)."
     ),
     args_schema=ShellArgs,
     authority=ToolAuthority.MUTATING,
@@ -80,6 +97,22 @@ class ShellArgs(BaseModel):
 )
 class ShellTool(ToolBase):
 
+    effects = ("shell",)
+    effect_line = "Ran the shell command {cmd}"
+    purpose_arg = "description"
+
+    @classmethod
+    def refusal(cls, args: Dict[str, Any], execution: Any) -> Optional[Dict[str, Any]]:
+        """A command the safety check refuses is refused before the approval prompt (the same check as in run)."""
+        if (args.get("action") or "run") != "run":
+            return None
+        cmd = args.get("cmd")
+        user_id = getattr(execution, "user_id", None)
+        if not cmd or not isinstance(cmd, list) or not user_id:
+            return None
+        safety = ShellSafety.check_for_user(cmd, user_id=user_id, project_workspace=getattr(execution, "project_workspace", None))
+        # only what no approval can lift; an approval-level hold (auto mode: outside the workspace, a download) is the prompt's to decide
+        return ShellSafety.blocked_result(safety, cmd) if ShellSafety.refused_whatever(safety) else None
     async def run(self, args: dict) -> ToolResult:
         action  = args.get("action") or "run"
         cmd     = args.get("cmd")
@@ -109,27 +142,12 @@ class ShellTool(ToolBase):
         project_workspace = getattr(self.execution, "project_workspace", None)
 
         # ── Safety check (B-052) ─────────────────────────────────────────
-        from config.settings import get_user_session
-        from utils.workspace import get_user_workspace
-        session          = get_user_session(user_id)
-        tool_approval    = session.get("tool_approval_mode", "auto")
-        shell_readonly   = bool(session.get("shell_readonly", False))
-        workspace_root   = project_workspace or get_user_workspace(user_id)
-
-        safety = ShellSafety.check(
-            cmd=cmd,
-            workspace_root=workspace_root,
-            tool_approval_mode=tool_approval,
-            shell_readonly=shell_readonly,
-        )
-
+        # (the dispatcher already ran the same check before any approval prompt: refusal(); this one stays as the guard of the run)
+        from core.tools.dispatcher import user_approved  # noqa: PLC0415
+        safety = ShellSafety.check_for_user(cmd, user_id=user_id, project_workspace=project_workspace,
+                                            approved=user_approved(self.execution, getattr(self, "call_id", None)))
         if safety.action == SafetyAction.BLOCK:
-            return ToolResult(result={
-                "error":          f"[EVA SHELL SAFETY] {safety.reason}",
-                "classification": safety.classification.value,
-                "blocked":        True,
-                "cmd":            cmd,
-            })
+            return ToolResult(result=ShellSafety.blocked_result(safety, cmd))
 
         result = await ShellExecutor.run(
             cmd=cmd,
@@ -141,6 +159,7 @@ class ShellTool(ToolBase):
             # V6.15 (S-09): lets ShellExecutor actually terminate this
             # command if the user cancels while it's running.
             cancel_token=getattr(self.execution, "cancel_token", None),
+            extra_env=_scratch_env(self.execution),          # P-27: EVA_SCRATCH, the scratch folder of whoever runs it
         )
 
         # Prepend safety warning to stdout when action == WARN

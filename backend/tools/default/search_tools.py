@@ -63,10 +63,20 @@ class _Scan:
     skip_dirs: frozenset
     stop: threading.Event                 # set by the awaiting coroutine on cancel
     cancel_token: object = None           # the execution's CancellationToken (may be None)
+    user_patterns: tuple = ()             # S-13: the user's own protected-path patterns
+    skipped_protected: int = 0            # S-13: files left out of the results because they are protected
     visited: int = 0
     hit_result_cap: bool = False
     stopped_reason: Optional[str] = None  # "time" | "files" | "cancelled"
     budget_seconds: float = 0.0
+
+    def is_protected(self, full_path: str) -> bool:
+        """S-13: a protected file never appears in search results (its content or even its name); counted, not listed."""
+        from core.security import protected_paths  # noqa: PLC0415
+        if protected_paths.check(full_path, self.user_patterns, resolve=False) is None:
+            return False
+        self.skipped_protected += 1
+        return True
 
     def should_stop(self) -> bool:
         """True (and records why) once the scan must end early."""
@@ -80,11 +90,18 @@ class _Scan:
         return self.stopped_reason is not None
 
 
+def _is_scratch_root(parent: str, name: str) -> bool:
+    from core.scratch import is_scratch_dir  # noqa: PLC0415
+    return is_scratch_dir(parent, name)
+
+
 def _walk(path: str, scan: _Scan) -> Iterator[Tuple[str, str]]:
     """(root, filename) for every file under `path`, honouring the scan's limits."""
     for root, dirs, files in os.walk(path):
         # Prune in place so os.walk never enters them.
-        dirs[:] = [d for d in dirs if d not in scan.skip_dirs]
+        # P-27: scratch (.eva/scratch) is never searched from outside it: every chat's downloads would show up (noise, tokens), and a
+        # run may read only its own scratch and its children's. Searching INSIDE your own scratch (its path given) still works.
+        dirs[:] = [d for d in dirs if d not in scan.skip_dirs and not _is_scratch_root(root, d)]
         for name in files:
             if scan.should_stop():
                 return
@@ -103,6 +120,8 @@ def _scan_content(path: str, regex, normalized_exts, scan: _Scan) -> List[dict]:
             if "." not in name or name.rsplit(".", 1)[-1].lower() not in normalized_exts:
                 continue
         full_path = os.path.join(root, name)
+        if scan.is_protected(full_path):
+            continue
         try:
             if os.path.getsize(full_path) > scan.max_file_bytes:
                 continue
@@ -129,11 +148,25 @@ def _scan_names(path: str, pattern: str, scan: _Scan) -> List[str]:
     found: List[str] = []
     for root, name in _walk(path, scan):
         if fnmatch.fnmatch(name, pattern):
+            if scan.is_protected(os.path.join(root, name)):
+                continue
             found.append(os.path.join(root, name))
             if len(found) >= scan.max_results:
                 scan.hit_result_cap = True
                 break
     return found
+
+
+def _user_protected_patterns(execution) -> tuple:
+    """The user's own protected-path patterns (a per-user setting), or () when there is no user."""
+    user_id = getattr(execution, "user_id", None)
+    if not user_id:
+        return ()
+    try:
+        from config.settings import get_user_session  # noqa: PLC0415
+        return tuple((get_user_session(user_id) or {}).get("protected_paths") or ())
+    except Exception:
+        return ()
 
 
 def _new_scan(execution, stop: threading.Event) -> _Scan:
@@ -148,6 +181,7 @@ def _new_scan(execution, stop: threading.Event) -> _Scan:
         skip_dirs=frozenset(SEARCH_TOOL_SKIP_DIRS),
         stop=stop,
         cancel_token=getattr(execution, "cancel_token", None),
+        user_patterns=_user_protected_patterns(execution),
         budget_seconds=budget,
     )
 
@@ -207,6 +241,7 @@ class SearchFilesArgs(BaseModel):
     summary="Recursively search file contents for a regex pattern.",
 )
 class SearchFilesTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args.get("path", "."), getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -236,6 +271,8 @@ class SearchFilesTool(ToolBase):
             return ToolResult(result={"error": str(e)})
 
         result = {"path": path, "pattern": pattern, "matches": matches, "match_count": len(matches)}
+        if scan.skipped_protected:
+            result["skipped_protected"] = scan.skipped_protected      # S-13: left out, never shown
         if scan.hit_result_cap:
             result["truncated"] = True
             result["message"] = f"Results truncated at {scan.max_results} matches -- narrow the pattern or path."
@@ -276,6 +313,7 @@ class FindFilesArgs(BaseModel):
     summary="Recursively find files matching a glob pattern.",
 )
 class FindFilesTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args.get("path", "."), getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -293,6 +331,8 @@ class FindFilesTool(ToolBase):
             return ToolResult(result={"error": str(e)})
 
         result = {"path": path, "pattern": pattern, "files": found, "file_count": len(found)}
+        if scan.skipped_protected:
+            result["skipped_protected"] = scan.skipped_protected      # S-13: left out, never shown
         if scan.hit_result_cap:
             result["truncated"] = True
             result["message"] = f"Results truncated at {scan.max_results} files -- narrow the pattern or path."

@@ -56,8 +56,10 @@ logger = logging.getLogger(__name__)
 GATE_KIND_APPROVAL = "approval"
 GATE_KIND_PLAN_APPROVAL = "plan_approval"
 GATE_KIND_STEP_EXTENSION = "step_extension"
+GATE_KIND_QUESTION = "question"             # UX-03: the model asked the user a question (ask_user)
+GATE_KIND_REMOVAL = "removal"               # P-29: the model asked to remove children whose work is done (remove_children)
 
-_VALID_GATE_KINDS = {GATE_KIND_APPROVAL, GATE_KIND_PLAN_APPROVAL, GATE_KIND_STEP_EXTENSION}
+_VALID_GATE_KINDS = {GATE_KIND_APPROVAL, GATE_KIND_PLAN_APPROVAL, GATE_KIND_STEP_EXTENSION, GATE_KIND_QUESTION, GATE_KIND_REMOVAL}
 
 
 def _runtime_dir() -> Path:

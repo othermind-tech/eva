@@ -1,21 +1,27 @@
 import { useRef, type KeyboardEvent, type FormEvent, useEffect, useState, useCallback } from 'react'
-import { Send, Square, Zap, Brain, Bot, ChevronDown, Play, Loader2, Paperclip, FileText, ImageIcon, MessageSquare, X as XIcon } from 'lucide-react'
+import { Send, Square, Zap, Brain, Bot, Check, Play, Loader2, Paperclip, FileText, ImageIcon, MessageSquare, X as XIcon } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { chatApi } from '@/api/chat'
 import { sessionApi } from '@/api/session'
 import { conversationsApi } from '@/api/conversations'
 import { daemonsApi } from '@/api/daemons'
+import { triggerSentence, useDaemonTrigger } from '@/hooks/useDaemonTrigger'
+import RunStrip from '@/components/run/RunStrip'
 import { attachmentsApi } from '@/api/attachments'
 import { executionsApi } from '@/api/executions'
 import { providersApi } from '@/api/tools'
 import { useChatStore } from '@/store/chatStore'
 import { useSessionStore } from '@/store/sessionStore'
 import { useUiStore } from '@/store/uiStore'
+import { useSettings } from '@/settings/settingsStore'
 import { cn } from '@/lib/utils'
-import { extractErrorDetail, friendlyUploadError, isUnreachableError, parseProviderError, REASON_NOT_CONFIGURED, type ProviderProblem } from '@/lib/errors'
+import { extractErrorDetail, friendlyUploadError, isLegacyConversationError, isUnreachableError, parseProviderError, REASON_NOT_CONFIGURED, type ProviderProblem } from '@/lib/errors'
 import { MAX_INPUT_ROWS, TEXTAREA_ROW_HEIGHT_PX } from '@/lib/constants'
 import type { ConversationAttachmentResponse, ReasoningLevel } from '@/types/api'
 import { REASONING_LEVELS } from '@/types/api'
+import { Button, Chip, Dialog, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, Textarea } from '@/ui'
+import ModelChip from './ModelChip'
+import { ModesButton } from './ModesButton'
 
 interface Props {
   value:    string
@@ -25,13 +31,13 @@ interface Props {
 export default function MessageInput({ value, onChange }: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const queryClient = useQueryClient()
-  const [focused, setFocused] = useState(false)
 
   const isStreaming           = useChatStore(s => s.isStreaming)
   const stopRequested         = useChatStore(s => s.stopRequested)
   const setStopRequested      = useChatStore(s => s.setStopRequested)
   const activeConversationId  = useChatStore(s => s.activeConversationId)
   const addUserMessage        = useChatStore(s => s.addUserMessage)
+  const setMessageId          = useChatStore(s => s.setMessageId)
   const truncateMessagesFrom  = useChatStore(s => s.truncateMessagesFrom)
   const addStreamError        = useChatStore(s => s.addStreamError)
   const setWorkerDown         = useChatStore(s => s.setWorkerDown)
@@ -48,15 +54,18 @@ export default function MessageInput({ value, onChange }: Props) {
   const config                = useSessionStore(s => s.config)
   const setConfig             = useSessionStore(s => s.setConfig)
   const markClean             = useSessionStore(s => s.markClean)
+  const addNotices            = useSessionStore(s => s.addNotices)
   const activeProjectId       = useSessionStore(s => s.activeProjectId)
   const activeProjectName     = useSessionStore(s => s.activeProjectName)
   const setActiveProject      = useSessionStore(s => s.setActiveProject)
   const openProviderRequired  = useUiStore(s => s.openProviderRequired)
-  const openProfileModal      = useUiStore(s => s.openProfileModal)
+  const openSettings          = useSettings(s => s.openSettings)
 
   // Daemon trigger state
   const [triggering,    setTriggering]    = useState(false)
   const [triggerError,  setTriggerError]  = useState<string | null>(null)
+  const [triggerNote,   setTriggerNote]   = useState<string | null>(null)
+  const daemonTrigger = useDaemonTrigger()
   const [projectError,  setProjectError]  = useState<string | null>(null)
   // Section 102 - POST /chat refused a stale provider/model (key removed, model no
   // longer usable). The message was NOT queued, so the bubble is rolled back and the
@@ -71,7 +80,6 @@ export default function MessageInput({ value, onChange }: Props) {
   // Attachment state
   const attachFileRef                             = useRef<HTMLInputElement>(null)
   const attachImageRef                            = useRef<HTMLInputElement>(null)
-  const [attachOpen,     setAttachOpen]           = useState(false)
   const [attachUploading, setAttachUploading]     = useState(false)
   const [attachError,    setAttachError]          = useState<string | null>(null)
   const [pickingRefType, setPickingRefType]       = useState<'conversation' | 'execution' | null>(null)
@@ -91,6 +99,15 @@ export default function MessageInput({ value, onChange }: Props) {
     queryFn:  () => attachmentsApi.getConversationAttachments(activeConversationId!),
     enabled:  !!activeConversationId,
   })
+
+  // the link carries only the file's id: its name is in the library
+  const { data: library = [] } = useQuery({
+    queryKey: ['attachments'],
+    queryFn:  () => attachmentsApi.list(),
+    enabled:  linkedAttachments.some(a => !!a.attachment_id),
+    staleTime: 30_000,
+  })
+  const fileName = (id?: string | null) => library.find(f => f.attachment_id === id)?.filename
 
   // Executions for ref picker
   const { data: executions = [] } = useQuery({
@@ -124,7 +141,6 @@ export default function MessageInput({ value, onChange }: Props) {
         await attachmentsApi.linkToConversation(activeConversationId, { attachment_id: att.attachment_id })
         refetchAttachments()
       }
-      setAttachOpen(false)
     } catch (err: unknown) {
       // client.ts flattens every error to { status, detail } - there is no `.response`, so
       // reading e.response.status here meant the 422/409 messages never showed.
@@ -133,10 +149,13 @@ export default function MessageInput({ value, onChange }: Props) {
         setAttachError(friendlyUploadError(extractErrorDetail(err, 'File type not supported by this model')))
       } else if (status === 409) {
         setAttachError('Already attached')
+      } else if (status === 507) {
+        // H-01: the disk is nearly full. The message says how much is free and what EVA keeps free: shown as it is
+        setAttachError(extractErrorDetail(err, 'Not enough free disk space to add this file.'))
       } else {
         setAttachError('Upload failed — try again')
       }
-      setTimeout(() => setAttachError(null), 4000)
+      setTimeout(() => setAttachError(null), status === 507 ? 9000 : 4000)
     } finally {
       setAttachUploading(false)
     }
@@ -153,7 +172,6 @@ export default function MessageInput({ value, onChange }: Props) {
       setTimeout(() => setAttachError(null), 3000)
     } finally {
       setPickingRefType(null)
-      setAttachOpen(false)
     }
   }
 
@@ -168,7 +186,6 @@ export default function MessageInput({ value, onChange }: Props) {
       setTimeout(() => setAttachError(null), 3000)
     } finally {
       setPickingRefType(null)
-      setAttachOpen(false)
     }
   }
 
@@ -180,20 +197,6 @@ export default function MessageInput({ value, onChange }: Props) {
       refetchAttachments()
     } catch { /* silent */ }
   }
-
-  // Close attach popup when clicking outside
-  const attachPopupRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!attachOpen) return
-    const handler = (e: MouseEvent) => {
-      if (attachPopupRef.current && !attachPopupRef.current.contains(e.target as Node)) {
-        setAttachOpen(false)
-        setPickingRefType(null)
-      }
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [attachOpen])
 
   // Helper: look up current conversation's system_prompt from cache
   const getActiveSystemPrompt = useCallback((): string => {
@@ -208,8 +211,8 @@ export default function MessageInput({ value, onChange }: Props) {
       setPromptOpen(false)
       setPromptText(getActiveSystemPrompt())
     } else {
-      // New conversation — open panel so user can set a prompt before the first message
-      setPromptOpen(true)
+      // New conversation: the instructions box stays closed (the "Instructions" chip opens it) so a new chat starts with just the message box
+      setPromptOpen(false)
       setPromptText('')
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -226,23 +229,8 @@ export default function MessageInput({ value, onChange }: Props) {
   const effectiveReasoningOn = capsCanDisable === false ? true : reasoningLevel != null
 
   const [togglingR,   setTogglingR]   = useState(false)
-  const [rPickerOpen, setRPickerOpen] = useState(false)
-  const rPickerRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!rPickerOpen) return
-    const handler = (e: MouseEvent) => {
-      if (rPickerRef.current && !rPickerRef.current.contains(e.target as Node)) {
-        setRPickerOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
-  }, [rPickerOpen])
-
   const handleReasoningSelect = async (level: ReasoningLevel | null) => {
     if (togglingR) return
-    setRPickerOpen(false)
     const prev = config.reasoning
     setConfig({ reasoning: level })
     setTogglingR(true)
@@ -250,6 +238,7 @@ export default function MessageInput({ value, onChange }: Props) {
       const data = await sessionApi.setSession({ ...config, reasoning: level })
       // Sync back if backend snapped the level (e.g. model doesn't support the requested level)
       if (data.reasoning !== level) setConfig({ reasoning: data.reasoning ?? null })
+      if (data.warnings?.length) addNotices(data.warnings)
       markClean()
     } catch {
       setConfig({ reasoning: prev })
@@ -281,11 +270,15 @@ export default function MessageInput({ value, onChange }: Props) {
     }),
     onSuccess: (data) => {
       if (import.meta.env.DEV) console.debug('[chat] POST /chat response →', data)
+      // The message was added locally under a local id. Give it the backend's, so a later edit or retry cuts the right turn.
+      if (data.user_message_id && pendingUserMsgRef.current) setMessageId(pendingUserMsgRef.current, data.user_message_id)
+      pendingUserMsgRef.current = null
       if (viewMode === 'projects') {
         // Stay in project mode — update IDs without switching viewMode to 'conversation'
         setActiveConvInPlace(data.conversation_id)
         setActiveExecution(data.execution_id)
-        setProjectConvId(data.conversation_id, null)
+        // A conversation that already exists keeps its title; only a new one has none yet.
+        setProjectConvId(data.conversation_id, data.conversation_id === activeConversationId ? useChatStore.getState().projectConvTitle : null)
       } else {
         setActiveConversation(data.conversation_id)
         setActiveExecution(data.execution_id)
@@ -338,6 +331,9 @@ export default function MessageInput({ value, onChange }: Props) {
       if (isUnreachableError(err)) {
         setWorkerDown(true)
         addStreamError("Could not reach the server. Check your connection and try again.", 'network')
+      } else if (isLegacyConversationError(err)) {
+        // TR-07: an old conversation can be read but not continued. A retry can never succeed.
+        addStreamError(extractErrorDetail(err, 'This conversation can be read but not continued.'), 'legacy_conversation')
       } else {
         addStreamError(extractErrorDetail(err, 'Something went wrong sending this message.'), 'send_failed')
       }
@@ -360,18 +356,27 @@ export default function MessageInput({ value, onChange }: Props) {
   const handleDaemonTrigger = async (e?: FormEvent) => {
     e?.preventDefault()
     if (!activeViewTarget || triggering || isStreaming) return
-    if (!config.provider) { openProviderRequired(); return }
-    const contextMsg = value.trim() || undefined
+    // a script daemon needs no provider (and the monitor's script flag is read from the daemon itself)
+    let script = viewedDaemon?.execution_mode === 'script'
+    if (!viewedDaemon) { try { script = (await daemonsApi.getOne(activeViewTarget.name)).execution_mode === 'script' } catch { /* the trigger call reports a real problem */ } }
+    if (!script && !config.provider) { openProviderRequired(); return }
+    const contextMsg = script ? undefined : (value.trim() || undefined)
     setTriggering(true)
     setTriggerError(null)
+    setTriggerNote(null)
     try {
-      const { execution_id } = await daemonsApi.trigger(activeViewTarget.name, contextMsg)
+      const outcome = await daemonTrigger.trigger(activeViewTarget.name, contextMsg)
+      if (outcome.kind === 'declined') return          // what was typed stays
+      if (outcome.kind === 'already-waiting') { setTriggerNote(triggerSentence(outcome)); setTimeout(() => setTriggerNote(null), 5000); return }
       onChange('')
+      const note = outcome.kind === 'queued' ? triggerSentence(outcome) : contextMsg && outcome.contextUsed ? 'Your context was added to this run.' : null
+      if (note) { setTriggerNote(note); setTimeout(() => setTriggerNote(null), 5000) }
       if (textareaRef.current) textareaRef.current.style.height = 'auto'
-      // Switch to this new execution — useExecutionReplay will auto-connect
-      setViewDaemon(activeViewTarget.name, execution_id)
-    } catch {
-      setTriggerError('Trigger failed — check daemon is enabled')
+      // Switch to this daemon's monitor (its card shows the new run as soon as the backend lists it). A run that waits has
+      // nothing to show yet.
+      if (outcome.kind === 'started') setViewDaemon(activeViewTarget.name, outcome.executionId)
+    } catch (err) {
+      setTriggerError(extractErrorDetail(err, 'Trigger failed — check daemon is enabled'))
       setTimeout(() => setTriggerError(null), 4000)
     } finally {
       setTriggering(false)
@@ -414,6 +419,9 @@ export default function MessageInput({ value, onChange }: Props) {
   }
 
   const isDaemonMode = viewMode === 'daemon'
+  // P-05a: a script daemon makes no model call: no context can be added to its run, and no chat model is needed to trigger it
+  const { data: viewedDaemon } = useQuery({ queryKey: ['daemon', activeViewTarget?.name], queryFn: () => daemonsApi.getOne(activeViewTarget!.name), enabled: isDaemonMode && !!activeViewTarget?.name, staleTime: 30_000 })
+  const isScriptDaemon = isDaemonMode && viewedDaemon?.execution_mode === 'script'
   const isAgentMode  = viewMode === 'agent'
 
   const canSend  = value.trim().length > 0 && !isStreaming
@@ -421,619 +429,181 @@ export default function MessageInput({ value, onChange }: Props) {
   const canTrigger = !triggering && !isStreaming
   const tokenEst = value.length > 24 ? Math.ceil(value.length / 4) : null
 
-  // Border/glow state
-  const borderColor = isStreaming
-    ? 'rgba(0,201,255,0.35)'
-    : focused
-      ? 'var(--border-mid)'
-      : 'var(--border-dim)'
-
-  const boxShadow = isStreaming
-    ? '0 0 0 1px rgba(0,201,255,0.12), 0 0 40px rgba(0,201,255,0.08)'
-    : focused
-      ? '0 0 0 1px rgba(0,201,255,0.06), 0 0 20px rgba(0,201,255,0.04)'
-      : 'none'
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
   return (
-    <div className="shrink-0 px-4 pb-4 pt-1.5">
-      <form
-        onSubmit={isDaemonMode ? handleDaemonTrigger : handleSubmit}
-        className="rounded-2xl transition-all duration-200"
-        style={{
-          background: 'var(--bg-surface1)',
-          border: `1px solid ${borderColor}`,
-          boxShadow,
-        }}
-      >
-        {/* Streaming indicator bar */}
-        {isStreaming && (
-          <div
-            className="h-0.5 rounded-t-2xl overflow-hidden"
-            style={{ background: 'linear-gradient(90deg, transparent, var(--eva-primary), transparent)' }}
-          >
-            <div className="streaming-progress-bar" />
-          </div>
-        )}
+    <div className="u-composer-wrap">
+      {!isDaemonMode && <RunStrip />}
+      <form onSubmit={isDaemonMode ? handleDaemonTrigger : handleSubmit} className={cn('u-composer', isStreaming && 'u-streaming')}>
+        {isStreaming && <div className="u-stream-bar" aria-hidden><div className="streaming-progress-bar" /></div>}
 
-        {/* Attachments bar — shown when conversation has linked items */}
+        {/* Attachments linked to this conversation */}
         {!isDaemonMode && linkedAttachments.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-4 pt-2.5 pb-0">
+          <div className="u-attach-row">
             {linkedAttachments.map(ca => {
               const icon =
-                ca.attachment_type === 'image'            ? <ImageIcon size={9} />
-                : ca.attachment_type === 'conversation_ref' ? <MessageSquare size={9} />
-                : ca.attachment_type === 'execution_ref'    ? <Zap size={9} />
-                : <FileText size={9} />
+                ca.attachment_type === 'image' ? <ImageIcon size={12} />
+                : ca.attachment_type === 'conversation_ref' ? <MessageSquare size={12} />
+                : ca.attachment_type === 'execution_ref' ? <Zap size={12} />
+                : <FileText size={12} />
               const label =
                 ca.attachment_type === 'conversation_ref' ? `conv: ${ca.ref_conversation_id?.slice(0, 8)}`
-                : ca.attachment_type === 'execution_ref'  ? `exec: ${ca.ref_execution_id?.slice(0, 8)}`
-                : ca.attachment_id?.slice(0, 8) ?? 'file'
+                : ca.attachment_type === 'execution_ref' ? `exec: ${ca.ref_execution_id?.slice(0, 8)}`
+                : fileName(ca.attachment_id) ?? (ca.attachment_type === 'image' ? 'image' : 'file')
               return (
-                <span
-                  key={ca.conversation_attachment_id}
-                  className="flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-full text-xs"
-                  style={{
-                    background: 'rgba(0,201,255,0.08)',
-                    border:     '1px solid rgba(0,201,255,0.2)',
-                    color:      'var(--eva-primary)',
-                    fontSize:   10,
-                  }}
-                >
-                  {icon}
-                  <span className="font-mono">{label}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleUnlink(ca.conversation_attachment_id)}
-                    className="ml-0.5 rounded-full w-3.5 h-3.5 flex items-center justify-center transition-colors"
-                    style={{ color: 'var(--eva-primary)' }}
-                    onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
-                    onMouseLeave={e => (e.currentTarget.style.color = 'var(--eva-primary)')}
-                    title="Remove attachment"
-                  >
-                    <XIcon size={8} />
-                  </button>
+                <span key={ca.conversation_attachment_id} className="u-badge u-accent u-attach">
+                  {icon}<span className="u-mono u-attach-name" title={label}>{label}</span>
+                  <button type="button" onClick={() => handleUnlink(ca.conversation_attachment_id)} aria-label="Remove attachment" title="Remove attachment"><XIcon size={12} /></button>
                 </span>
               )
             })}
           </div>
         )}
 
-        {/* Textarea row — attach button left, textarea centre, send right */}
-        <div className="flex items-end gap-2 px-4 pt-3 pb-2">
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onInput={handleInput}
+          onChange={e => onChange(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={
+            isStreaming ? 'EVA is responding…'
+            : isScriptDaemon ? 'This daemon runs a saved script, so there is no context to add.'
+            : isDaemonMode ? 'Add context for this trigger… (optional, ↵ to trigger)'
+            : isAgentMode ? `Chat using ${activeViewTarget?.name ?? 'this agent'}'s config… (↵ send)`
+            : 'Ask EVA anything…  (↵ send · Shift+↵ newline)'
+          }
+          rows={1}
+          disabled={isStreaming || isScriptDaemon}
+          aria-label="Message"
+          style={{ maxHeight: `${TEXTAREA_ROW_HEIGHT_PX * MAX_INPUT_ROWS}px` }}
+        />
 
-          {/* Attach button + popup — hidden in daemon mode, sits LEFT of textarea */}
-          {!isDaemonMode && (
-            <div className="relative shrink-0 mb-0.5" ref={attachPopupRef}>
-              <button
-                type="button"
-                onClick={() => { setAttachOpen(o => !o); setPickingRefType(null) }}
-                title="Attach file, image, or reference"
-                className="w-8 h-8 rounded-xl flex items-center justify-center transition-all duration-200"
-                style={{
-                  background: attachOpen || linkedAttachments.length > 0
-                    ? 'rgba(0,201,255,0.1)' : 'transparent',
-                  border: attachOpen || linkedAttachments.length > 0
-                    ? '1px solid rgba(0,201,255,0.25)' : '1px solid transparent',
-                  color: attachOpen || linkedAttachments.length > 0
-                    ? 'var(--eva-primary)' : 'var(--text-muted)',
-                }}
-                onMouseEnter={e => { if (!attachOpen) e.currentTarget.style.color = 'var(--eva-primary)' }}
-                onMouseLeave={e => { if (!attachOpen && !linkedAttachments.length) e.currentTarget.style.color = 'var(--text-muted)' }}
-              >
-                <Paperclip size={14} />
-              </button>
-
-              {/* Attach popup */}
-              {attachOpen && (
-                <div
-                  className="absolute bottom-full mb-2 left-0 rounded-xl overflow-hidden z-50"
-                  style={{
-                    background: 'var(--bg-surface2)',
-                    border:     '1px solid var(--border-mid)',
-                    boxShadow:  '0 8px 32px rgba(0,0,0,0.4)',
-                    minWidth:   220,
-                  }}
-                >
-                  {/* Header */}
-                  <div
-                    className="flex items-center justify-between px-3 py-2"
-                    style={{ borderBottom: '1px solid var(--border-dim)' }}
-                  >
-                    <span className="font-semibold uppercase" style={{ color: 'var(--text-muted)', fontSize: 10, letterSpacing: '0.08em' }}>
-                      Attach context
-                    </span>
-                    <button type="button" onClick={() => { setAttachOpen(false); setPickingRefType(null) }}
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      <XIcon size={11} />
-                    </button>
-                  </div>
-
-                  {/* Error */}
-                  {attachError && (
-                    <div className="px-3 py-2 text-xs" style={{ color: 'var(--danger)', background: 'rgba(255,77,109,0.07)' }}>
-                      {attachError}
-                    </div>
-                  )}
-
-                  {/* Uploading state */}
-                  {attachUploading ? (
-                    <div className="flex items-center gap-2 px-3 py-4 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      <Loader2 size={12} className="animate-spin" /> Uploading…
-                    </div>
-                  ) : pickingRefType === null ? (
-                    /* Main options */
-                    <div className="flex flex-col py-1">
-                      <button
-                        type="button"
-                        onClick={() => attachFileRef.current?.click()}
-                        className="flex items-center gap-2.5 px-3 py-2.5 text-xs transition-colors w-full text-left"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-surface3)')}
-                        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <FileText size={13} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
-                        <div>
-                          <div className="font-medium">Upload File</div>
-                          <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>PDF, DOCX, TXT, MD</div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!supportsVision) {
-                            setAttachError('Current model does not support images')
-                            setTimeout(() => setAttachError(null), 3000)
-                          } else {
-                            attachImageRef.current?.click()
-                          }
-                        }}
-                        className="flex items-center gap-2.5 px-3 py-2.5 text-xs transition-colors w-full text-left"
-                        style={{ color: supportsVision ? 'var(--text-primary)' : 'var(--text-muted)', opacity: supportsVision ? 1 : 0.6 }}
-                        onMouseEnter={e => { if (supportsVision) e.currentTarget.style.background = 'var(--bg-surface3)' }}
-                        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <ImageIcon size={13} style={{ color: supportsVision ? 'var(--neural)' : 'var(--text-muted)', flexShrink: 0 }} />
-                        <div>
-                          <div className="font-medium">Upload Image</div>
-                          <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>
-                            {supportsVision ? 'PNG, JPG, WebP, GIF' : 'Not supported by current model'}
-                          </div>
-                        </div>
-                      </button>
-                      {activeConversationId && (<>
-                      <div style={{ height: 1, background: 'var(--border-dim)', margin: '4px 12px' }} />
-                      <button
-                        type="button"
-                        onClick={() => setPickingRefType('conversation')}
-                        className="flex items-center gap-2.5 px-3 py-2.5 text-xs transition-colors w-full text-left"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-surface3)')}
-                        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <MessageSquare size={13} style={{ color: 'var(--amber)', flexShrink: 0 }} />
-                        <div>
-                          <div className="font-medium">Reference Conversation</div>
-                          <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>Inject past chat as context</div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPickingRefType('execution')}
-                        className="flex items-center gap-2.5 px-3 py-2.5 text-xs transition-colors w-full text-left"
-                        style={{ color: 'var(--text-primary)' }}
-                        onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-surface3)')}
-                        onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                      >
-                        <Zap size={13} style={{ color: 'var(--success)', flexShrink: 0 }} />
-                        <div>
-                          <div className="font-medium">Reference Execution</div>
-                          <div style={{ color: 'var(--text-muted)', fontSize: 10 }}>Inject run history as context</div>
-                        </div>
-                      </button>
-                      </>)}
-                    </div>
-                  ) : pickingRefType === 'conversation' ? (
-                    /* Conversation picker */
-                    <div className="flex flex-col">
-                      <button
-                        type="button"
-                        onClick={() => setPickingRefType(null)}
-                        className="flex items-center gap-1.5 px-3 py-2 text-xs"
-                        style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-dim)' }}
-                      >
-                        ← Back
-                      </button>
-                      <div className="max-h-48 overflow-y-auto py-1">
-                        {pickerConversations.filter(c => c.id !== activeConversationId).length === 0 ? (
-                          <p className="px-3 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>No conversations found</p>
-                        ) : pickerConversations.filter(c => c.id !== activeConversationId).map(c => (
-                          <button
-                            key={c.id}
-                            type="button"
-                            onClick={() => handleAttachConvRef(c.id)}
-                            className="w-full text-left flex items-center gap-2 px-3 py-2 text-xs transition-colors"
-                            style={{ color: 'var(--text-primary)' }}
-                            onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-surface3)')}
-                            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                          >
-                            <MessageSquare size={10} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                            <span className="truncate">{c.title ?? c.id}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    /* Execution picker */
-                    <div className="flex flex-col">
-                      <button
-                        type="button"
-                        onClick={() => setPickingRefType(null)}
-                        className="flex items-center gap-1.5 px-3 py-2 text-xs"
-                        style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-dim)' }}
-                      >
-                        ← Back
-                      </button>
-                      <div className="max-h-48 overflow-y-auto py-1">
-                        {executions.length === 0 ? (
-                          <p className="px-3 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>No executions found</p>
-                        ) : executions.map(ex => (
-                          <button
-                            key={ex.execution_id}
-                            type="button"
-                            onClick={() => handleAttachExecRef(ex.execution_id)}
-                            className="w-full text-left flex items-center gap-2 px-3 py-2 text-xs transition-colors"
-                            style={{ color: 'var(--text-primary)' }}
-                            onMouseEnter={e => (e.currentTarget.style.background = 'var(--bg-surface3)')}
-                            onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
-                          >
-                            <Zap size={10} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                            <span className="font-mono truncate">{ex.execution_id}</span>
-                            <span className="ml-auto shrink-0" style={{ color: 'var(--text-muted)', fontSize: 9 }}>{ex.status}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Hidden file inputs */}
-              <input
-                ref={attachFileRef}
-                type="file"
-                className="hidden"
-                accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.yaml,.yml"
-                onChange={e => {
-                  const f = e.target.files?.[0]
-                  if (f) handleAttachFile(f, 'file')
-                  e.target.value = ''
-                }}
-              />
-              <input
-                ref={attachImageRef}
-                type="file"
-                className="hidden"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={e => {
-                  const f = e.target.files?.[0]
-                  if (f) handleAttachFile(f, 'image')
-                  e.target.value = ''
-                }}
-              />
-            </div>
-          )}
-
-          {/* Textarea */}
-          <textarea
-            ref={textareaRef}
-            value={value}
-            onInput={handleInput}
-            onChange={e => onChange(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            placeholder={
-              isStreaming ? 'EVA is responding…'
-              : isDaemonMode ? 'Add context for this trigger… (optional, ↵ to trigger)'
-              : isAgentMode  ? `Chat using ${activeViewTarget?.name ?? 'this agent'}'s config… (↵ send)`
-              : 'Ask EVA anything…  (↵ send · Shift+↵ newline)'
-            }
-            rows={1}
-            disabled={isStreaming}
-            className={cn(
-              'flex-1 resize-none outline-none text-sm leading-6 bg-transparent py-1',
-              'placeholder:text-[var(--text-muted)]',
-              isStreaming && 'opacity-50 cursor-default'
-            )}
-            style={{
-              color: 'var(--text-primary)',
-              maxHeight: `${TEXTAREA_ROW_HEIGHT_PX * MAX_INPUT_ROWS}px`,
-              fontFamily: 'Inter, system-ui, sans-serif',
-            }}
-          />
-
-          {/* Action button */}
-          <div className="shrink-0 mb-0.5">
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={() => !stopRequested && cancel()}
-                disabled={stopRequested}
-                title={stopRequested ? 'Waiting for the backend to confirm the run has stopped' : 'Stop generating'}
-                className="flex items-center gap-1.5 px-3 h-8 rounded-xl text-xs font-semibold transition-all duration-150"
-                style={{
-                  background: 'var(--danger-dim)',
-                  border: '1px solid rgba(255,77,109,0.3)',
-                  color: 'var(--danger)',
-                  opacity: stopRequested ? 0.7 : 1,
-                  cursor: stopRequested ? 'default' : 'pointer',
-                }}
-              >
-                {stopRequested
-                  ? <Loader2 size={11} className="animate-spin" />
-                  : <Square size={11} fill="currentColor" />}
-                {stopRequested ? 'Stopping…' : 'Stop'}
-              </button>
-            ) : isDaemonMode ? (
-              /* Daemon trigger button */
-              <button
-                type="submit"
-                disabled={!canTrigger}
-                title={`Trigger ${activeViewTarget?.name ?? 'daemon'}`}
-                className="flex items-center gap-1.5 px-3 h-9 rounded-xl text-xs font-semibold transition-all duration-200"
-                style={{
-                  background: canTrigger
-                    ? 'linear-gradient(135deg, rgba(245,158,11,0.9) 0%, rgba(217,119,6,0.9) 100%)'
-                    : 'var(--bg-surface2)',
-                  border: `1px solid ${canTrigger ? 'rgba(245,158,11,0.5)' : 'var(--border-dim)'}`,
-                  color: canTrigger ? '#04080E' : 'var(--text-muted)',
-                  boxShadow: canTrigger ? '0 0 18px rgba(245,158,11,0.3)' : 'none',
-                  cursor: canTrigger ? 'pointer' : 'not-allowed',
-                }}
-              >
-                {triggering
-                  ? <Loader2 size={12} className="animate-spin" />
-                  : <Play size={12} fill="currentColor" />}
-                {triggering ? 'Triggering…' : 'Trigger'}
-              </button>
-            ) : (
-              /* Normal send button */
-              <button
-                type="submit"
-                disabled={!canSend}
-                title="Send message"
-                className="w-9 h-9 rounded-xl flex items-center justify-center transition-all duration-200"
-                style={{
-                  background: canSend
-                    ? 'linear-gradient(135deg, #00C9FF 0%, #0088BB 100%)'
-                    : 'var(--bg-surface2)',
-                  border: `1px solid ${canSend ? 'rgba(0,201,255,0.45)' : 'var(--border-dim)'}`,
-                  color: canSend ? '#04080E' : 'var(--text-muted)',
-                  boxShadow: canSend ? '0 0 18px rgba(0,201,255,0.35)' : 'none',
-                  cursor: canSend ? 'pointer' : 'not-allowed',
-                  transform: canSend ? 'scale(1)' : 'scale(0.92)',
-                }}
-              >
-                <Send size={15} strokeWidth={2.5} />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Trigger error toast */}
-        {isDaemonMode && triggerError && (
-          <div
-            className="mx-4 mb-2 flex items-center gap-2 px-3 py-2 rounded-xl text-xs"
-            style={{ background: 'rgba(255,77,109,0.08)', border: '1px solid rgba(255,77,109,0.25)', color: 'var(--danger)' }}
-          >
-            {triggerError}
-          </div>
-        )}
+        {isDaemonMode && triggerError && <div className="u-inline-note u-bad" role="alert">{triggerError}</div>}
+        {isDaemonMode && triggerNote && !triggerError && <div className="u-inline-note" role="status">{triggerNote}</div>}
 
         {/* Section 102 - stale provider/model rejected by POST /chat */}
         {providerProblem && (
-          <div
-            className="mx-4 mb-2 flex items-center justify-between gap-3 px-3 py-2 rounded-xl text-xs"
-            style={{ background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', color: 'var(--amber)' }}
-          >
-            <span>{providerProblem.message} Your message was not sent.</span>
-            <span className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => openProfileModal(providerProblem.reason === REASON_NOT_CONFIGURED ? 'account' : 'providers')}
-                style={{ color: 'var(--eva-primary)', fontWeight: 600, textDecoration: 'underline' }}
-              >
-                {providerProblem.reason === REASON_NOT_CONFIGURED ? 'Open API Keys' : 'Choose provider'}
-              </button>
-              <button onClick={() => setProviderProblem(null)} style={{ color: 'var(--amber)' }}>✕</button>
-            </span>
+          <div className="u-inline-note u-warn" role="alert">
+            <span className="u-grow">{providerProblem.message} Your message was not sent.</span>
+            <Button size="sm" onClick={() => openSettings(providerProblem.reason === REASON_NOT_CONFIGURED ? 'keys' : 'models', { keyProvider: config.provider ?? null })}>
+              {providerProblem.reason === REASON_NOT_CONFIGURED ? 'Open API Keys' : 'Choose provider'}
+            </Button>
+            <IconButton label="Dismiss" onClick={() => setProviderProblem(null)}><XIcon size={14} /></IconButton>
           </div>
         )}
-
-        {/* Project 403 error */}
         {projectError && (
-          <div
-            className="mx-4 mb-2 flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs"
-            style={{ background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)', color: 'var(--amber)' }}
-          >
-            <span>{projectError}</span>
-            <button onClick={() => setProjectError(null)} style={{ color: 'var(--amber)', flexShrink: 0 }}>✕</button>
+          <div className="u-inline-note u-warn" role="alert">
+            <span className="u-grow">{projectError}</span>
+            <IconButton label="Dismiss" onClick={() => setProjectError(null)}><XIcon size={14} /></IconButton>
           </div>
         )}
+        {attachError && <div className="u-inline-note u-bad" role="alert">{attachError}</div>}
 
-        {/* System prompt quick-set panel — hidden in daemon mode */}
+        {/* Instructions for this chat (the system prompt), quick-set */}
         {!isDaemonMode && promptOpen && (
-          <div
-            className="mx-4 mb-2 rounded-xl overflow-hidden"
-            style={{ border: '1px solid rgba(124,108,243,0.3)', background: 'rgba(124,108,243,0.05)' }}
-          >
-            <div
-              className="flex items-center justify-between px-3 py-1.5"
-              style={{ borderBottom: '1px solid rgba(124,108,243,0.15)' }}
-            >
-              <div className="flex items-center gap-1.5">
-                <Bot size={11} style={{ color: 'var(--neural)' }} />
-                <span className="text-xs font-medium" style={{ color: 'var(--neural)' }}>
-                  System Prompt
-                </span>
-              </div>
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {promptText.length}/2000
-              </span>
-            </div>
-            <textarea
-              value={promptText}
-              onChange={e => setPromptText(e.target.value.slice(0, 2000))}
-              placeholder="Set instructions or a persona for this conversation… (optional)"
-              rows={3}
-              className="w-full resize-none outline-none text-xs leading-relaxed px-3 py-2.5 bg-transparent"
-              style={{ color: 'var(--text-primary)', fontFamily: 'JetBrains Mono, monospace' }}
-            />
+          <div className="u-prompt-box">
+            <div className="u-row"><Bot size={14} aria-hidden /><b>System Prompt</b><span className="u-grow" /><span className="u-faint" style={{ fontSize: 'var(--fs-xs)' }}>{promptText.length}/2000</span></div>
+            <Textarea rows={3} value={promptText} aria-label="System prompt" onChange={e => setPromptText(e.target.value.slice(0, 2000))}
+              placeholder="Set instructions or a persona for this conversation… (optional)" style={{ marginTop: 6 }} />
           </div>
         )}
 
-        {/* Footer: model indicator + token estimate */}
-        <div
-          className="flex items-center justify-between px-4 pb-2.5"
-          style={{ borderTop: '1px solid var(--border-dim)' }}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {activeProjectName && (
-              <span
-                className="text-xs px-1.5 py-0.5 rounded-full font-mono truncate max-w-[65px] sm:max-w-[100px]"
-                style={{
-                  fontSize: 9, fontWeight: 600,
-                  background: 'rgba(0,201,255,0.08)',
-                  color: 'var(--eva-primary)',
-                  border: '1px solid rgba(0,201,255,0.2)',
-                }}
-                title={`Project: ${activeProjectName}`}
-              >
-                {activeProjectName}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3">
-            {tokenEst && (
-              <span className="text-xs" style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                ~{tokenEst.toLocaleString()} tokens
-              </span>
-            )}
-
-            {/* Reasoning picker — hidden when model explicitly doesn't support reasoning (mirrors ReasoningControl) */}
-            {!isDaemonMode && capsSupportsReasoning !== false && (
-              <div ref={rPickerRef} style={{ position: 'relative' }}>
-                <button
-                  type="button"
-                  onClick={() => { if (!togglingR && !isStreaming) setRPickerOpen(p => !p) }}
-                  disabled={togglingR || isStreaming}
-                  title={effectiveReasoningOn ? 'Reasoning active — click to change level' : 'Reasoning off — click to enable'}
-                  className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg transition-all duration-200"
-                  style={{
-                    background: effectiveReasoningOn ? 'rgba(124,108,243,0.12)' : 'transparent',
-                    border:     effectiveReasoningOn ? '1px solid rgba(124,108,243,0.25)' : '1px solid transparent',
-                    color:      effectiveReasoningOn ? 'var(--neural)' : 'var(--text-muted)',
-                    opacity:    (togglingR || isStreaming) ? 0.5 : 1,
-                    cursor:     (togglingR || isStreaming) ? 'default' : 'pointer',
-                  }}
-                >
-                  <Brain size={11} className={togglingR ? 'animate-pulse' : ''} />
-                  <span className="text-xs input-btn-label">
-                    {reasoningLevel ? reasoningLevel.charAt(0).toUpperCase() + reasoningLevel.slice(1) : 'Reasoning'}
-                  </span>
-                </button>
-
-                {rPickerOpen && (
-                  <div style={{
-                    position: 'absolute', bottom: 'calc(100% + 6px)', left: '50%',
-                    transform: 'translateX(-50%)',
-                    background: 'var(--bg-surface2)',
-                    border: '1px solid var(--border-dim)',
-                    borderRadius: 10, padding: 5, display: 'flex', flexDirection: 'column', gap: 2,
-                    boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
-                    zIndex: 200, minWidth: 100,
-                  }}>
-                    {/* Off only shown when model allows disabling — same rule as ReasoningControl.showOff */}
-                    {showOff && (
-                      <button
-                        type="button"
-                        onClick={() => handleReasoningSelect(null)}
-                        style={{
-                          padding: '4px 10px', border: 'none', borderRadius: 6,
-                          fontSize: 11.5, fontWeight: reasoningLevel === null ? 600 : 400, textAlign: 'left',
-                          background: reasoningLevel === null ? 'var(--neural)' : 'transparent',
-                          color: reasoningLevel === null ? '#fff' : 'var(--text-secondary)',
-                          cursor: 'pointer',
-                        }}
-                      >Off</button>
-                    )}
-                    {pickerLevels.map(lvl => {
-                      const active = reasoningLevel === lvl
-                      return (
-                        <button
-                          key={lvl}
-                          type="button"
-                          onClick={() => handleReasoningSelect(lvl)}
-                          style={{
-                            padding: '4px 10px', border: 'none', borderRadius: 6,
-                            fontSize: 11.5, fontWeight: active ? 600 : 400, textAlign: 'left',
-                            background: active ? 'var(--neural)' : 'transparent',
-                            color: active ? '#fff' : 'var(--text-secondary)',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {lvl.charAt(0).toUpperCase() + lvl.slice(1)}
-                        </button>
-                      )
-                    })}
-                  </div>
+        <div className="u-comp-row">
+          {!isDaemonMode && (
+            <>
+              <Menu side="top" align="start" width={270} trigger={
+                <IconButton label="Attach file, image, or reference" pressed={linkedAttachments.length > 0 || attachUploading}>
+                  {attachUploading ? <Loader2 size={16} className="u-spin" /> : <Paperclip size={16} />}
+                </IconButton>
+              }>
+                <MenuLabel>Attach context</MenuLabel>
+                <MenuItem icon={<FileText size={15} />} onSelect={() => attachFileRef.current?.click()}>Upload File<span className="u-faint"> · PDF, DOCX, TXT, MD</span></MenuItem>
+                <MenuItem icon={<ImageIcon size={15} />} onSelect={() => {
+                  if (!supportsVision) { setAttachError('Current model does not support images'); setTimeout(() => setAttachError(null), 3000) }
+                  else attachImageRef.current?.click()
+                }}>Upload Image<span className="u-faint"> · {supportsVision ? 'PNG, JPG, WebP, GIF' : 'Not supported by current model'}</span></MenuItem>
+                {activeConversationId && (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem icon={<MessageSquare size={15} />} onSelect={() => setPickingRefType('conversation')}>Reference Conversation<span className="u-faint"> · Inject past chat as context</span></MenuItem>
+                    <MenuItem icon={<Zap size={15} />} onSelect={() => setPickingRefType('execution')}>Reference Execution<span className="u-faint"> · Inject run history as context</span></MenuItem>
+                  </>
                 )}
-              </div>
-            )}
+              </Menu>
+              <input ref={attachFileRef} type="file" className="u-hidden" accept=".pdf,.docx,.txt,.md,.csv,.json,.xml,.yaml,.yml" aria-label="Upload file"
+                onChange={e => { const f = e.target.files?.[0]; if (f) handleAttachFile(f, 'file'); e.target.value = '' }} />
+              <input ref={attachImageRef} type="file" className="u-hidden" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Upload image"
+                onChange={e => { const f = e.target.files?.[0]; if (f) handleAttachFile(f, 'image'); e.target.value = '' }} />
 
-            {/* System prompt quick-toggle — hidden in daemon mode */}
-            {!isDaemonMode && (
-              <button
-                type="button"
+              <Chip accent={promptOpen} expanded={promptOpen} title={promptOpen ? 'Hide system prompt' : 'Set system prompt for this conversation'}
                 onClick={() => {
                   const next = !promptOpen
-                  if (next && !promptText) {
-                    const stored = getActiveSystemPrompt()
-                    if (stored) setPromptText(stored)
-                  }
+                  if (next && !promptText) { const stored = getActiveSystemPrompt(); if (stored) setPromptText(stored) }
                   setPromptOpen(next)
-                }}
-                title={promptOpen ? 'Hide system prompt' : 'Set system prompt for this conversation'}
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg transition-all duration-200"
-                style={{
-                  background: (promptOpen || promptText) ? 'rgba(124,108,243,0.12)' : 'transparent',
-                  border:     (promptOpen || promptText) ? '1px solid rgba(124,108,243,0.25)' : '1px solid transparent',
-                  color:      (promptOpen || promptText) ? 'var(--neural)' : 'var(--text-muted)',
-                }}
-              >
-                <Bot size={11} />
-                <span className="text-xs input-btn-label">System Prompt</span>
-                <ChevronDown
-                  size={9}
-                  style={{
-                    transform: promptOpen ? 'rotate(180deg)' : 'rotate(0)',
-                    transition: 'transform 0.15s',
-                  }}
-                />
-              </button>
-            )}
+                }}><Bot size={13} aria-hidden /> Instructions</Chip>
 
-            <span className="text-xs" style={{ color: 'var(--border-mid)' }}>
-              {isDaemonMode ? '↵ trigger' : '↵ send'}
-            </span>
-          </div>
+              <ModelChip disabled={isStreaming} />
+
+              {capsSupportsReasoning !== false && (
+                <Menu side="top" align="start" width={200} trigger={
+                  <Chip disabled={togglingR || isStreaming} accent={effectiveReasoningOn} title={effectiveReasoningOn ? 'Reasoning active — click to change level' : 'Reasoning off — click to enable'}>
+                    <Brain size={13} className={togglingR ? 'u-pulse' : ''} aria-hidden /> {reasoningLevel ? cap(reasoningLevel) : 'Reasoning'}
+                  </Chip>
+                }>
+                  {/* Off is offered only when the model allows disabling reasoning */}
+                  {showOff && <MenuItem onSelect={() => handleReasoningSelect(null)} trailing={reasoningLevel === null ? <Check size={14} /> : undefined}>Off</MenuItem>}
+                  {pickerLevels.map(lvl => <MenuItem key={lvl} onSelect={() => handleReasoningSelect(lvl)} trailing={reasoningLevel === lvl ? <Check size={14} /> : undefined}>{cap(lvl)}</MenuItem>)}
+                </Menu>
+              )}
+
+              {viewMode === 'conversation' && (
+                <ModesButton agentMode={config.agent_mode ?? 'auto'} toolApproval={config.tool_approval_mode ?? 'auto'} skillMode={config.skills_mode ?? 'auto'} onChange={setConfig} />
+              )}
+            </>
+          )}
+          {activeProjectName && <span className="u-badge u-mono u-trunc" style={{ maxWidth: 140 }} title={`Project: ${activeProjectName}`}>{activeProjectName}</span>}
+          {tokenEst && <span className="u-faint" style={{ fontSize: 'var(--fs-xs)', fontVariantNumeric: 'tabular-nums' }}>~{tokenEst.toLocaleString()} tokens</span>}
+          <span className="u-spacer" />
+          {isStreaming ? (
+            <Button variant="danger" onClick={() => !stopRequested && cancel()} disabled={stopRequested}
+              title={stopRequested ? 'Waiting for the backend to confirm the run has stopped' : 'Stop generating'}>
+              {stopRequested ? <Loader2 size={14} className="u-spin" /> : <Square size={13} fill="currentColor" />} {stopRequested ? 'Stopping…' : 'Stop'}
+            </Button>
+          ) : isDaemonMode ? (
+            <Button type="submit" variant="primary" disabled={!canTrigger} title={`Trigger ${activeViewTarget?.name ?? 'daemon'}`}>
+              {triggering ? <Loader2 size={14} className="u-spin" /> : <Play size={13} fill="currentColor" />} {triggering ? 'Triggering…' : 'Trigger'}
+            </Button>
+          ) : (
+            <button type="submit" className="u-send" disabled={!canSend} aria-label="Send message" title="Send message"><Send size={16} strokeWidth={2.4} /></button>
+          )}
         </div>
       </form>
+      <p className="u-fineprint">LLMs may make mistakes. Always verify critical information</p>
 
-      <p className="text-center mt-1.5" style={{ color: 'var(--text-muted)', fontSize: 11 }}>
-        EVA may make mistakes · Always verify critical information
-      </p>
+      {/* Pick a conversation or a past run to reference */}
+      {daemonTrigger.dialog}
+      <Dialog open={pickingRefType !== null} onOpenChange={o => { if (!o) setPickingRefType(null) }}
+        title={pickingRefType === 'execution' ? 'Reference Execution' : 'Reference Conversation'}
+        description={pickingRefType === 'execution' ? 'Inject run history as context' : 'Inject past chat as context'}
+        footer={<><span className="u-grow" /><Button onClick={() => setPickingRefType(null)}>Cancel</Button></>}>
+        {pickingRefType === 'conversation' && (
+          pickerConversations.filter(c => c.id !== activeConversationId).length === 0
+            ? <p className="u-faint">No conversations found</p>
+            : pickerConversations.filter(c => c.id !== activeConversationId).map(c => (
+              <button key={c.id} type="button" className="u-pick" onClick={() => handleAttachConvRef(c.id)}><MessageSquare size={14} aria-hidden /><span className="u-trunc">{c.title ?? c.id}</span></button>
+            ))
+        )}
+        {pickingRefType === 'execution' && (
+          executions.length === 0
+            ? <p className="u-faint">No executions found</p>
+            : executions.map(ex => (
+              <button key={ex.execution_id} type="button" className="u-pick" onClick={() => handleAttachExecRef(ex.execution_id)}>
+                <Zap size={14} aria-hidden /><span className="u-mono u-trunc">{ex.execution_id}</span><span className="u-faint" style={{ marginLeft: 'auto' }}>{ex.status}</span>
+              </button>
+            ))
+        )}
+      </Dialog>
     </div>
   )
 }

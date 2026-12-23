@@ -3,6 +3,8 @@
   Build the EVA React frontend for production.
   Output: EVA/frontend/dist/
 
+The edition (beta) is written to dist/edition.txt; build-electron.ps1 refuses to package a dist of the wrong edition.
+
 .NOTES
   Runs `npm run build` (`tsc -b && vite build`) — the type-check is no longer
   bypassed (FE-6.1, 2026-08-19). Previously used `npx vite build` directly to
@@ -16,6 +18,7 @@
 param(
   [string]$FrontendDir = "$PSScriptRoot\..\..\frontend"
 )
+$buildEdition = 'beta'
 
 # Continue: PS5.1 wraps native stderr (npm warnings, vite deprecation notices)
 # as NativeCommandError with Stop. Use explicit exit-code checks instead.
@@ -26,6 +29,7 @@ Write-Host "`n==============================" -ForegroundColor Cyan
 Write-Host "  EVA Frontend Build (Vite)" -ForegroundColor Cyan
 Write-Host "==============================" -ForegroundColor Cyan
 Write-Host "  Source: $FrontendDir" -ForegroundColor Gray
+Write-Host "  Edition: $buildEdition" -ForegroundColor Gray
 
 Write-Host "`n[1/2] Installing frontend dependencies..." -ForegroundColor Cyan
 Set-Location $FrontendDir
@@ -46,10 +50,12 @@ if ((Test-Path $npmStamp) -and ((Get-Content $npmStamp -Raw).Trim() -eq $npmKey)
   $npmKey | Out-File $npmStamp -Encoding ascii
 }
 
+
 Write-Host "`n[2/2] Type-checking and building React app (Vite production)..." -ForegroundColor Cyan
 npm run build
-if ($LASTEXITCODE -ne 0) {
-  Write-Host "  ERROR: build failed (exit $LASTEXITCODE) -- tsc -b or vite build" -ForegroundColor Red
+$buildExit = $LASTEXITCODE
+if ($buildExit -ne 0) {
+  Write-Host "  ERROR: build failed (exit $buildExit) -- tsc -b or vite build" -ForegroundColor Red
   exit 1
 }
 
@@ -62,16 +68,23 @@ if (Test-Path $dist) {
   exit 1
 }
 
+Set-Content (Join-Path $dist "edition.txt") $buildEdition -Encoding ascii
+
 # Copy CHANGELOG.md into dist so the WelcomePanel can fetch it at /docs/CHANGELOG.md.
 # The static file server in main.js serves everything from frontend_dist/, so the file
 # must be present in dist/ at build time - it is not in the Vite source tree.
-$changelogSrc = Join-Path $PSScriptRoot "..\..\docs\CHANGELOG.md"
-if (Test-Path $changelogSrc) {
+#
+# The copy is optional: a checkout without docs/CHANGELOG.md still builds (warning only),
+# and the What's New modal shows a "release notes unavailable" message instead.
+$changelogPath = Join-Path $PSScriptRoot "..\..\docs\CHANGELOG.md"
+$skipChangelog = $false
+if ($skipChangelog) {
+  # nothing to copy
+} elseif (Test-Path $changelogPath) {
   $changelogDst = Join-Path $dist "docs"
   New-Item $changelogDst -ItemType Directory -Force | Out-Null
-  Copy-Item $changelogSrc (Join-Path $changelogDst "CHANGELOG.md") -Force
+  Copy-Item (Resolve-Path $changelogPath) (Join-Path $changelogDst "CHANGELOG.md") -Force
   Write-Host "  Copied CHANGELOG.md -> dist/docs/CHANGELOG.md" -ForegroundColor Green
 } else {
-  # The What's New modal shows "Release notes are not available" when the file is absent.
-  Write-Host "  docs/CHANGELOG.md not found - building without release notes." -ForegroundColor Yellow
+  Write-Host "  WARNING: docs/CHANGELOG.md not found - the What's New modal will have no release notes." -ForegroundColor Yellow
 }

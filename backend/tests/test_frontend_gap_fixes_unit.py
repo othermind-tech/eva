@@ -129,6 +129,7 @@ class TestEventSubscriptionsRequestResponseSchema(unittest.TestCase):
 
         class _FakeRow:
             id = "id1"
+            user_id = "u1"
             name = "d1"
             description = None
             system_prompt = None
@@ -262,117 +263,37 @@ class TestMessageResponseToolFields(unittest.TestCase):
         self.assertEqual(m.tool_args, {"query": "today"})
 
 
-class TestWorkerPassesToolArgsAndResult(unittest.TestCase):
+class TestRecordCarriesToolArgsAndResult(unittest.IsolatedAsyncioTestCase):
     """
-    Source-inspection pin (matching this file's existing convention, e.g.
-    TestB082MultiActiveProjects) confirming _save_tool_step() actually
-    passes tool_args=/tool_result= through to DBRepo.add_message() -- the
-    root cause was that add_message() already accepted both params but
-    the only caller never passed them.
+    Was a source-inspection pin on worker._save_tool_step(), which passed tool_args= / tool_name= / tool_result= to
+    DBRepo.add_message(). Since TR-07 phase 2 the tool rows come from the record (core/record/view.py); this proves the
+    same fields reach the API rows, without looking at source text.
     """
 
-    def test_tool_call_message_passes_tool_args(self):
-        src = Path("core/execution/worker.py").read_text(encoding="utf-8")
-        idx = src.find("_save_tool_step")
-        self.assertGreater(idx, 0)
-        section = src[idx:idx + 3000]
-        self.assertIn("tool_args=tool_calls[0].arguments", section)
+    async def _rows(self):
+        from types import SimpleNamespace
+        from core.record import view
+        from core.record.backend import StreamRef
+        from core.record.recorder import RecordWriter
+        w = RecordWriter.for_conversation("u1", "c1")
+        await w.user_message("go")
+        tc = SimpleNamespace(call_id="c1", tool_name="web_search", arguments={"query": "today date"})
+        await w.model_call({"text": "", "tool_calls": [{"id": "c1", "name": "web_search", "arguments": {"query": "today date"}}]})
+        await w.tool_results([tc], [(tc, {"ok": True, "result": {"x": 1}})])
+        return view.all_messages(StreamRef.conversation("u1", "c1"))
 
-    def test_tool_call_message_passes_tool_name(self):
-        """
-        V6.14.2: the tool_call row previously carried tool_args but not
-        tool_name, even though the paired tool_result row always had it --
-        a reload-path view resolving a tool_call message on its own (or a
-        call that never got a matching result, e.g. cancelled mid-call) had
-        nothing but "unknown" to show for the tool name. Also silently
-        broke conversation export's "Calling tool: {tool_name or
-        'unknown'}" line, which already expected this field.
+    async def test_tool_call_message_passes_tool_args(self):
+        self.assertEqual((await self._rows())[1].tool_args, {"query": "today date"})
 
-        (tool_call_id was part of this same fix originally, but DB-10
-        phase 1 (2026-09-15) removed messages.tool_call_id entirely --
-        confirmed zero consumers ever read it, including this reload path.)
-        """
-        src = Path("core/execution/worker.py").read_text(encoding="utf-8")
-        idx = src.find("_save_tool_step")
-        self.assertGreater(idx, 0)
-        section = src[idx:idx + 3000]
-        self.assertIn("tool_name=tool_calls[0].tool_name", section)
+    async def test_tool_call_message_passes_tool_name(self):
+        """V6.14.2: the tool_call row carries tool_name too, matching the paired tool_result row."""
+        rows = await self._rows()
+        self.assertEqual((rows[1].tool_name, rows[2].tool_name), ("web_search", "web_search"))
 
-    def test_tool_result_message_passes_tool_result(self):
-        src = Path("core/execution/worker.py").read_text(encoding="utf-8")
-        idx = src.find("_save_tool_step")
-        self.assertGreater(idx, 0)
-        section = src[idx:idx + 4500]
-        self.assertIn('tool_result=result if isinstance(result, dict) else {"output": str(result)}', section)
+    async def test_tool_result_message_passes_tool_result(self):
+        self.assertEqual((await self._rows())[2].tool_result, {"ok": True, "result": {"x": 1}})
 
 
-class TestToolFieldsFullRoundTrip(unittest.IsolatedAsyncioTestCase):
-
-    async def test_db_write_then_reload_preserves_tool_fields(self):
-        """
-        End-to-end: write via DBRepo.add_message() the same way worker.py's
-        _save_tool_step() now does, then read back through a fresh session
-        (simulating a real conversation reload) and validate through the
-        actual MessageResponse the read endpoint uses.
-        """
-        from core.db.session import AsyncSessionLocal
-        from core.db.repository import DBRepo
-        from core.db.models import Message, Conversation
-        from api.schemas.responses import MessageResponse
-        from sqlalchemy import select, delete as sa_delete
-
-        async with AsyncSessionLocal() as db:
-            convo = await DBRepo.create_conversation(
-                db, user_id="pytest-tool-fields-user", session_id="s1",
-            )
-            conversation_id = convo.id
-
-            await DBRepo.add_message(
-                db=db, conversation_id=conversation_id, role="assistant", content=None,
-                mtype="tool_call", tool_args={"query": "today date"},
-                tool_name="web_search",
-            )
-            await DBRepo.add_message(
-                db=db, conversation_id=conversation_id, role="tool", content="{}",
-                mtype="tool_result", tool_name="web_search",
-                tool_result={"ok": True, "result": {"x": 1}},
-            )
-            await DBRepo.add_message(
-                db=db, conversation_id=conversation_id, role="tool", content="{}",
-                mtype="tool_result", tool_name="shell",
-                tool_result={"ok": False, "error": "command not found"},
-            )
-
-        try:
-            async with AsyncSessionLocal() as db2:
-                result = await db2.execute(
-                    select(Message)
-                    .where(Message.conversation_id == conversation_id)
-                    .order_by(Message.sequence)
-                )
-                rows = result.scalars().all()
-                reloaded = [MessageResponse.model_validate(r) for r in rows]
-
-            self.assertEqual(len(reloaded), 3)
-            call_msg, ok_msg, err_msg = reloaded
-
-            self.assertEqual(call_msg.tool_args, {"query": "today date"})
-            self.assertIsNone(call_msg.is_error)
-            # V6.14.2: tool_call rows now carry tool_name too, matching the
-            # paired tool_result row -- no more "unknown" tool name on the
-            # reload path.
-            self.assertEqual(call_msg.tool_name, "web_search")
-
-            self.assertEqual(ok_msg.tool_result, {"ok": True, "result": {"x": 1}})
-            self.assertFalse(ok_msg.is_error)
-
-            self.assertEqual(err_msg.tool_result, {"ok": False, "error": "command not found"})
-            self.assertTrue(err_msg.is_error)
-        finally:
-            async with AsyncSessionLocal() as db3:
-                await db3.execute(sa_delete(Message).where(Message.conversation_id == conversation_id))
-                await db3.execute(sa_delete(Conversation).where(Conversation.id == conversation_id))
-                await db3.commit()
 
 
 if __name__ == "__main__":

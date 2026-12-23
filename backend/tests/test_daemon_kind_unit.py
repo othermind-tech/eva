@@ -218,6 +218,8 @@ class TestCloneDaemonKindHandling(unittest.IsolatedAsyncioTestCase):
         source.tools = None
         source.max_steps = 5
         source.run_interval_seconds = None
+        source.schedule_cron = None
+        source.schedule_timezone = None
         source.retry_on_failure = True
         source.max_retries = 3
         source.retry_delay_seconds = 60
@@ -236,6 +238,10 @@ class TestCloneDaemonKindHandling(unittest.IsolatedAsyncioTestCase):
         result_row.tools = None
         result_row.max_steps = 5
         result_row.run_interval_seconds = None
+        result_row.schedule_cron = None
+        result_row.schedule_timezone = None
+        result_row.last_run_late_seconds = None
+        result_row.recent_skips = None
         result_row.enabled = False
         result_row.last_run_at = None
         result_row.next_run_at = None
@@ -251,10 +257,11 @@ class TestCloneDaemonKindHandling(unittest.IsolatedAsyncioTestCase):
         result_row.last_failure_at = None
         result_row.project_id = None
         result_row.event_subscriptions = None
+        result_row.execution_mode = "agent"
+        result_row.script_name = None
 
         with patch.object(daemon_registry, "get", new=AsyncMock(side_effect=[source, None])), \
-             patch.object(daemon_registry, "upsert", new=AsyncMock(return_value=result_row)) as mock_upsert, \
-             patch("api.daemons.ConversationJournal.write_daemon_meta"):
+             patch.object(daemon_registry, "upsert", new=AsyncMock(return_value=result_row)) as mock_upsert:
             await clone_daemon(
                 "source-name",
                 DaemonCloneRequest(new_name="cloned-name"),
@@ -304,7 +311,6 @@ class TestUpdateEndpointsPreserveSystemKind(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(daemon_registry, "get", new=AsyncMock(return_value=existing_system_daemon)), \
              patch.object(daemon_registry, "upsert", new=AsyncMock(return_value=result_row)) as mock_upsert, \
-             patch("api.daemons.ConversationJournal.write_daemon_meta"), \
              patch("api.daemons._to_response", return_value=MagicMock()):
             body = DaemonConfigRequest(name="project-sync-abc", system_prompt="p")  # kind defaults to "standard"
             await upsert_daemon(body, auth={"user_id": "u1"})
@@ -325,7 +331,6 @@ class TestUpdateEndpointsPreserveSystemKind(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(daemon_registry, "get", new=AsyncMock(return_value=existing_system_daemon)), \
              patch.object(daemon_registry, "upsert", new=AsyncMock(return_value=result_row)) as mock_upsert, \
-             patch("api.daemons.ConversationJournal.write_daemon_meta"), \
              patch("api.daemons._to_response", return_value=MagicMock()):
             body = DaemonConfigRequest(name="project-sync-abc", system_prompt="new prompt")
             await update_daemon("project-sync-abc", body, auth={"user_id": "u1"})
@@ -344,7 +349,6 @@ class TestUpdateEndpointsPreserveSystemKind(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(daemon_registry, "get", new=AsyncMock(return_value=None)), \
              patch.object(daemon_registry, "upsert", new=AsyncMock(return_value=result_row)) as mock_upsert, \
-             patch("api.daemons.ConversationJournal.write_daemon_meta"), \
              patch("api.daemons._to_response", return_value=MagicMock()):
             body = DaemonConfigRequest(name="brand-new", system_prompt="p", kind="supervisor")
             await upsert_daemon(body, auth={"user_id": "u1"})

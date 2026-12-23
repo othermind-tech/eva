@@ -627,6 +627,14 @@ class LocalBroker:
             {"awaiting_step_extension_at": datetime.now(timezone.utc).isoformat()},
         )
 
+    async def mark_execution_awaiting_input(self, execution_id: str) -> None:
+        from core.execution.models import ExecutionStatus
+        await self._set_status(
+            execution_id,
+            ExecutionStatus.AWAITING_INPUT,
+            {"awaiting_input_at": datetime.now(timezone.utc).isoformat()},
+        )
+
     async def mark_execution_awaiting_wakeup(self, execution_id: str) -> None:
         from core.execution.models import ExecutionStatus
         await self._set_status(
@@ -784,6 +792,7 @@ class LocalBroker:
             ExecutionStatus.VERIFYING.value,
             ExecutionStatus.AWAITING_APPROVAL.value,
             ExecutionStatus.AWAITING_PLAN_APPROVAL.value,
+            ExecutionStatus.AWAITING_INPUT.value,
         }
         all_exec_keys = [k for k in self._adapter._hashes if k.startswith("execution:")]
         for key in all_exec_keys:

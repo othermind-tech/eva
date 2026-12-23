@@ -1,39 +1,39 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, useCallback } from 'react'
 import { Loader2, ChevronUp, ChevronDown } from 'lucide-react'
-import { useQueryClient } from '@tanstack/react-query'
-import { useChatStore, apiMessageToUI } from '@/store/chatStore'
+import { useChatStore, apiMessagesToUI } from '@/store/chatStore'
 import { isPanelViewMode } from './ChatViewModes'
 import { useSSE } from '@/hooks/useSSE'
-import { useExecutionReplay } from '@/hooks/useExecutionReplay'
 import { conversationsApi } from '@/api/conversations'
-import { chatApi } from '@/api/chat'
-import { useSessionStore } from '@/store/sessionStore'
 import { useAuthStore }    from '@/store/authStore'
 import { SCROLL_AT_BOTTOM_PX, SCROLL_DELAY_MS } from '@/lib/constants'
-import { extractErrorDetail, isUnreachableError } from '@/lib/errors'
 import { useLoadConversationMessages } from '@/hooks/useLoadConversationMessages'
+import { useMessageActions } from '@/hooks/useMessageActions'
 import MessageList from './MessageList'
 import MessageInput from './MessageInput'
-import ChatHeader from './ChatHeader'
-import MemoryBrowseCard from '@/components/memory/MemoryBrowseCard'
-import RAGBrowseCard from '@/components/rag/RAGBrowseCard'
-import SkillsMainView from '@/components/skills/SkillsMainView'
+import MessageActionsLayer from './MessageActionsLayer'
+import SessionNotices from './SessionNotices'
 import AgentBrowseCard from '@/components/agents/AgentBrowseCard'
 import AgentProfileCard from '@/components/agents/AgentProfileCard'
-import AgentsMainView from '@/components/agents/AgentsMainView'
 import DaemonBrowseCard from '@/components/daemons/DaemonBrowseCard'
-import DaemonNoRunsCard from '@/components/daemons/DaemonNoRunsCard'
-import DaemonsMainView from '@/components/daemons/DaemonsMainView'
+import DaemonMonitorCard from '@/components/daemons/DaemonMonitorCard'
 import { ExecutionFooter } from '@/components/projects/ExecutionFooter'
-import ProjectsBrowseCard from '@/components/projects/ProjectsBrowseCard'
 import EmptyState from './EmptyState'
 import ExecutionStatusBar from './ExecutionStatusBar'
-import AnalyticsPanel from '@/components/panels/AnalyticsPanel'
-import SessionPanel   from '@/components/panels/SessionPanel'
-import MCPPanel       from '@/components/panels/MCPPanel'
-import HooksPanel     from '@/components/panels/HooksPanel'
-import DocsPanel      from '@/components/docs/DocsPanel'
-import WelcomePanel   from '@/components/welcome/WelcomePanel'
+
+// Full-page screens are loaded when first opened, so the first screen of the app is smaller.
+const MemoryBrowseCard = lazy(() => import('@/components/memory/MemoryBrowseCard'))
+const RAGBrowseCard = lazy(() => import('@/components/rag/RAGBrowseCard'))
+const SkillsMainView = lazy(() => import('@/components/skills/SkillsMainView'))
+const AgentsMainView = lazy(() => import('@/components/agents/AgentsMainView'))
+const DaemonsMainView = lazy(() => import('@/components/daemons/DaemonsMainView'))
+const ProjectsBrowseCard = lazy(() => import('@/components/projects/ProjectsBrowseCard'))
+const MCPPanel = lazy(() => import('@/components/panels/MCPPanel'))
+const HooksPanel = lazy(() => import('@/components/panels/HooksPanel'))
+const DocsPanel = lazy(() => import('@/components/docs/DocsPanel'))
+const ScriptsView = lazy(() => import('@/components/daemons/ScriptsView'))
+const StorageView = lazy(() => import('@/components/storage/StorageView'))
+const FileLibrary = lazy(() => import('@/components/library/FileLibrary'))
+const WelcomePanel = lazy(() => import('@/components/welcome/WelcomePanel'))
 
 export default function ChatView() {
   const activeConversationId  = useChatStore(s => s.activeConversationId)
@@ -46,19 +46,10 @@ export default function ChatView() {
   const viewMode              = useChatStore(s => s.viewMode)
   const activeViewTarget      = useChatStore(s => s.activeViewTarget)
   const replayLoading         = useChatStore(s => s.replayLoading)
-  const addUserMessage        = useChatStore(s => s.addUserMessage)
-  const setActiveConversation = useChatStore(s => s.setActiveConversation)
-  const setActiveExecution    = useChatStore(s => s.setActiveExecution)
   const setViewWelcome        = useChatStore(s => s.setViewWelcome)
-  const setStreaming           = useChatStore(s => s.setStreaming)
-  const truncateMessagesFrom  = useChatStore(s => s.truncateMessagesFrom)
-  const addStreamError        = useChatStore(s => s.addStreamError)
-  const setWorkerDown         = useChatStore(s => s.setWorkerDown)
   const messagesLoadError     = useChatStore(s => s.messagesLoadError)
   const loadConversationMessages = useLoadConversationMessages()
-  const activeProjectId       = useSessionStore(s => s.activeProjectId)
   const username              = useAuthStore(s => s.username)
-  const queryClient           = useQueryClient()
 
   const scrollRef   = useRef<HTMLDivElement>(null)
   const bottomRef   = useRef<HTMLDivElement>(null)
@@ -87,11 +78,6 @@ export default function ChatView() {
   useSSE(
     sseActive ? activeConversationId : null,
     sseActive ? activeExecutionId    : null,
-  )
-
-  // Execution replay — daemon/agent mode with an execution ID to load
-  useExecutionReplay(
-    viewMode !== 'conversation' ? (activeViewTarget?.executionId ?? null) : null,
   )
 
   // Track whether user is near the bottom
@@ -132,7 +118,7 @@ export default function ChatView() {
         activeConversationId,
         { limit: 50, before: nextMessageCursor }
       )
-      prependMessages(older.map(apiMessageToUI), has_more, next_cursor)
+      prependMessages(apiMessagesToUI(older), has_more, next_cursor)
       // Maintain scroll position after prepend so content doesn't jump
       requestAnimationFrame(() => {
         if (scrollRef.current) {
@@ -150,86 +136,38 @@ export default function ChatView() {
     setDraft(text)
   }
 
-  // ── Shared resend helper (used by edit + retry) ──────────────────────────
-  const resend = useCallback(async (text: string, conversationId: string | null) => {
-    addUserMessage(text)
-    try {
-      const data = await chatApi.send({
-        message:         text,
-        conversation_id: conversationId ?? undefined,
-        project_id:      activeProjectId ?? undefined,
-      })
-      setActiveConversation(data.conversation_id)
-      setActiveExecution(data.execution_id)
-      setStreaming(true)
-      queryClient.invalidateQueries({ queryKey: ['conversations'] })
-    } catch (err) {
-      if (import.meta.env.DEV) console.error('[ChatView] resend failed', err)
-      // Section 95 — identical gap to MessageInput.tsx's send mutation: this
-      // path (edit-resend, retry-resend) had the same silent swallow.
-      if (isUnreachableError(err)) {
-        setWorkerDown(true)
-        addStreamError("Could not reach the server. Check your connection and try again.", 'network')
-      } else {
-        addStreamError(extractErrorDetail(err, 'Something went wrong sending this message.'), 'send_failed')
-      }
-    }
-  }, [addUserMessage, setActiveConversation, setActiveExecution, setStreaming, addStreamError, setWorkerDown, activeProjectId, queryClient])
-
-  // Edit a user message — truncate from that message onwards (UI + DB), re-send with new text
-  const handleEditSend = useCallback(async (msgId: string, newText: string) => {
-    if (isStreaming) return
-    truncateMessagesFrom(msgId)
-    if (activeConversationId) {
-      try { await conversationsApi.truncateFrom(activeConversationId, msgId) } catch { /* non-critical */ }
-    }
-    resend(newText, activeConversationId)
-  }, [isStreaming, truncateMessagesFrom, resend, activeConversationId])
-
-  // Retry after error — find last user message before the error, truncate (UI + DB), re-send
-  const handleRetry = useCallback(async (errorMsgId: string) => {
-    if (isStreaming) return
-    const idx = messages.findIndex(m => m.id === errorMsgId)
-    if (idx <= 0) return
-    let userIdx = idx - 1
-    while (userIdx >= 0 && messages[userIdx].role !== 'user') userIdx--
-    if (userIdx < 0) return
-    const userMsg = messages[userIdx]
-    const userText = userMsg.blocks
-      .filter(b => b.kind === 'text')
-      .map(b => b.content)
-      .join('\n')
-    if (!userText) return
-    truncateMessagesFrom(userMsg.id)
-    if (activeConversationId) {
-      try { await conversationsApi.truncateFrom(activeConversationId, userMsg.id) } catch { /* non-critical */ }
-    }
-    resend(userText, activeConversationId)
-  }, [isStreaming, messages, truncateMessagesFrom, resend, activeConversationId])
+  // Edit and retry of a user message (shared with the project conversation view)
+  const messageActions = useMessageActions({ setDraft })
+  const { handleEditSend, handleRetry } = messageActions
 
   return (
     <div className="flex flex-col h-full relative">
+      {/* Changes made to the session for the user (e.g. a reasoning level the model does not offer) */}
+      <SessionNotices />
+
       {/* Hide chat chrome when a full-view panel is active */}
       {!isPanelViewMode(viewMode) && (
         <>
-          <ChatHeader />
           <ExecutionStatusBar />
         </>
       )}
 
       {/* Full-view panels — rendered outside scroll container so their headers stay fixed */}
+      <Suspense fallback={<div className="u-pempty"><Loader2 size={20} className="u-spin" /></div>}>
       {viewMode === 'memory'    && <MemoryBrowseCard />}
       {viewMode === 'rag'       && <RAGBrowseCard />}
       {viewMode === 'projects'  && <ProjectsBrowseCard />}
       {viewMode === 'skills'    && <SkillsMainView />}
       {viewMode === 'agents'    && <AgentsMainView />}
       {viewMode === 'daemons'   && <DaemonsMainView />}
-      {viewMode === 'analytics' && <AnalyticsPanel />}
-      {viewMode === 'settings'  && <SessionPanel />}
       {viewMode === 'mcp'       && <MCPPanel />}
       {viewMode === 'hooks'     && <HooksPanel />}
       {viewMode === 'docs'      && <DocsPanel />}
+      {viewMode === 'library'   && <FileLibrary />}
+      {viewMode === 'scripts'   && <ScriptsView />}
+      {viewMode === 'storage'   && <StorageView />}
       {viewMode === 'welcome'   && <WelcomePanel />}
+      </Suspense>
 
       {/* Message area */}
       <div
@@ -245,15 +183,15 @@ export default function ChatView() {
               disabled={loadingOlder}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium transition-all duration-150"
               style={{
-                background: 'var(--bg-surface2)',
-                border: '1px solid var(--border-mid)',
-                color: 'var(--text-muted)',
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-3)',
                 backdropFilter: 'blur(8px)',
-                boxShadow: '0 2px 12px rgba(0,0,0,0.3)',
+                boxShadow: 'var(--shadow-pop)',
               }}
             >
               {loadingOlder
-                ? <Loader2 size={12} className="animate-spin" />
+                ? <Loader2 size={12} className="u-spin" />
                 : <ChevronUp size={12} />}
               {loadingOlder ? 'Loading…' : 'Load older messages'}
             </button>
@@ -264,8 +202,8 @@ export default function ChatView() {
           {/* Daemon/Agent viewport: loading state */}
           {replayLoading && (
             <div className="flex flex-col items-center justify-center py-20 gap-3">
-              <Loader2 size={24} className="animate-spin" style={{ color: 'var(--eva-primary)' }} />
-              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Loading execution…</p>
+              <Loader2 size={24} className="u-spin" style={{ color: 'var(--accent)' }} />
+              <p className="text-xs" style={{ color: 'var(--text-3)' }}>Loading execution…</p>
             </div>
           )}
 
@@ -274,9 +212,9 @@ export default function ChatView() {
             <DaemonBrowseCard />
           )}
 
-          {/* Daemon viewport: specific daemon selected but no runs yet */}
-          {!replayLoading && viewMode === 'daemon' && activeViewTarget !== null && !activeViewTarget.executionId && messages.length === 0 && (
-            <DaemonNoRunsCard name={activeViewTarget.name} />
+          {/* Daemon viewport: a daemon is selected. A daemon has no chat: this shows whether a run waits for the user and how the latest run ended. */}
+          {viewMode === 'daemon' && activeViewTarget !== null && (
+            <DaemonMonitorCard name={activeViewTarget.name} />
           )}
 
           {/* Agent browse: panel opened, no agent selected yet */}
@@ -297,11 +235,11 @@ export default function ChatView() {
           {!replayLoading && viewMode === 'conversation' && messages.length === 0
             && activeConversationId && messagesLoadError && (
             <div className="flex flex-col items-center justify-center gap-3 py-20 text-center px-6">
-              <p style={{ color: 'var(--danger)', fontSize: 13 }}>{messagesLoadError}</p>
+              <p style={{ color: 'var(--bad)', fontSize: 'var(--fs-sm)' }}>{messagesLoadError}</p>
               <button
                 onClick={() => void loadConversationMessages(activeConversationId)}
                 className="btn ghost"
-                style={{ fontSize: 12 }}
+                style={{ fontSize: 'var(--fs-xs)' }}
               >
                 Retry
               </button>
@@ -320,6 +258,9 @@ export default function ChatView() {
               messages={messages}
               onEditSend={viewMode === 'conversation' ? handleEditSend : undefined}
               onRetry={viewMode === 'conversation' ? handleRetry : undefined}
+              onRewind={viewMode === 'conversation' ? messageActions.openRewind : undefined}
+              onFork={viewMode === 'conversation' ? messageActions.fork : undefined}
+              onSummarize={viewMode === 'conversation' ? messageActions.summarize : undefined}
             />
           )}
 
@@ -345,10 +286,10 @@ export default function ChatView() {
           onClick={scrollToBottom}
           className="w-8 h-8 rounded-full flex items-center justify-center transition-all duration-150"
           style={{
-            background: 'var(--bg-surface2)',
-            border: '1px solid var(--border-mid)',
-            color: 'var(--text-secondary)',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.5)',
+            background: 'var(--surface-2)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-2)',
+            boxShadow: 'var(--shadow-pop)',
           }}
         >
           <ChevronDown size={15} />
@@ -360,7 +301,10 @@ export default function ChatView() {
         (activeViewTarget === null && (viewMode === 'daemon' || viewMode === 'agent')) ||
         isPanelViewMode(viewMode)
       ) && (
-        <MessageInput value={draft} onChange={setDraft} />
+        <>
+          {viewMode === 'conversation' && <MessageActionsLayer actions={messageActions} />}
+          <MessageInput value={draft} onChange={setDraft} />
+        </>
       )}
     </div>
   )

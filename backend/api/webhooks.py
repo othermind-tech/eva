@@ -14,7 +14,6 @@ import asyncio
 import hashlib
 import hmac
 import logging
-import uuid
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -47,6 +46,7 @@ class WebhookTriggerResponse(BaseModel):
     daemon_name:  str
     execution_id: Optional[str] = None
     note:         Optional[str] = None
+    queued:       bool = False          # True when it waits behind a run that is going
 
 
 @router.post("/webhooks/{token}", response_model=WebhookTriggerResponse)
@@ -127,40 +127,20 @@ async def webhook_trigger(token: str, request: Request):
         override_trigger = "You have been triggered by an external webhook."
 
     # ------------------------------------------------------------------
-    # 5. Pre-generate execution_id and mark daemon as running
+    # 5. Start it, or put it in line (one run of a daemon at a time)
     # ------------------------------------------------------------------
-    execution_id = str(uuid.uuid4())
-    try:
-        await daemon_registry.set_lifecycle_status(
-            user_id, daemon_name, "running", execution_id=execution_id
+    from core.daemons.run_queue import FULL, STARTED, WEBHOOK, run_queue
+
+    submitted = await run_queue.submit(daemon, WEBHOOK, override_trigger=override_trigger)
+    if submitted.state == FULL:
+        raise HTTPException(
+            status_code=429,
+            detail={"code": "daemon_queue_full",
+                    "message": f"Daemon '{daemon_name}' is running and its line of waiting runs is full. Try again later."},
+            headers={"Retry-After": "60"},
         )
-    except Exception as exc:
-        logger.warning("webhook_trigger: lifecycle update failed: %s", exc)
-
-    # ------------------------------------------------------------------
-    # 6. Fire background task
-    # ------------------------------------------------------------------
-    from core.daemons.runner import run_daemon
-
-    async def _run_and_record() -> None:
-        result = await run_daemon(
-            daemon=daemon,
-            execution_id=execution_id,
-            override_trigger=override_trigger,
-        )
-        success   = result.get("success", False)
-        error_msg = result.get("error", "")
-        try:
-            if success:
-                await daemon_registry.record_success(user_id=daemon.user_id, name=daemon.name)
-            else:
-                await daemon_registry.record_failure(
-                    user_id=daemon.user_id, name=daemon.name, error=error_msg
-                )
-        except Exception as exc:
-            logger.error("webhook_trigger: lifecycle update failed: %s", exc)
-
-    asyncio.create_task(_run_and_record(), name=f"webhook-daemon-{daemon_name}")
+    execution_id = submitted.execution_id
+    queued = submitted.state != STARTED
 
     # ------------------------------------------------------------------
     # 8. Update webhook stats (fire-and-forget)
@@ -188,8 +168,10 @@ async def webhook_trigger(token: str, request: Request):
         triggered=True,
         daemon_name=daemon_name,
         execution_id=execution_id,
+        queued=queued,
         note=(
-            f"Daemon '{daemon_name}' triggered via webhook. "
+            (f"Daemon '{daemon_name}' is running; this run waits for it to end. " if queued else
+             f"Daemon '{daemon_name}' triggered via webhook. ") +
             f"Poll GET /executions/{execution_id}/status for the outcome."
         ),
     )

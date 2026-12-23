@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Wand2, X, AlertTriangle, Loader2, Check } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { extractErrorDetail } from '@/lib/errors'
 import { skillsApi } from '@/api/skills'
 
 // ── Skill create form (inline in list) ───────────────────────────────────────
@@ -15,7 +16,8 @@ export default function SkillCreateForm({ onDone }: { onDone: () => void }) {
   const { mutate: create, isPending } = useMutation({
     mutationFn: () => skillsApi.create(name.trim(), content),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['skills'] }); onDone() },
-    onError:   () => setError('Failed to create skill. Check the name and content.'),
+    // the server says why (a name starting with eva-, one of EVA's defaults' names) and suggests another
+    onError:   (err: unknown) => setError(extractErrorDetail(err, 'Failed to create skill. Check the name and content.')),
   })
 
   const canCreate = name.trim().length > 0 && content.trim().length > 0
@@ -23,22 +25,22 @@ export default function SkillCreateForm({ onDone }: { onDone: () => void }) {
   return (
     <div
       className="rounded-xl overflow-hidden"
-      style={{ border: '1px solid rgba(124,108,243,0.3)', background: 'rgba(124,108,243,0.04)', marginBottom: 16 }}
+      style={{ border: '1px solid color-mix(in srgb, var(--neural) 30%, transparent)', background: 'color-mix(in srgb, var(--neural) 4%, transparent)', marginBottom: 16 }}
     >
       <div
         className="flex items-center justify-between px-3 py-2"
-        style={{ borderBottom: '1px solid rgba(124,108,243,0.15)' }}
+        style={{ borderBottom: '1px solid color-mix(in srgb, var(--neural) 15%, transparent)' }}
       >
         <div className="flex items-center gap-2">
           <Wand2 size={12} style={{ color: 'var(--neural)' }} />
-          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--neural)' }}>New Skill</span>
+          <span style={{ fontSize: 'var(--fs-xs)', fontWeight: 600, color: 'var(--neural)' }}>New Skill</span>
         </div>
         <button
           className="icon-btn"
           style={{ width: 20, height: 20 }}
           onClick={onDone}
-          onMouseEnter={e => (e.currentTarget.style.color = 'var(--danger)')}
-          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+          onMouseEnter={e => (e.currentTarget.style.color = 'var(--bad)')}
+          onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
         >
           <X size={11} />
         </button>
@@ -52,14 +54,14 @@ export default function SkillCreateForm({ onDone }: { onDone: () => void }) {
             onChange={e => setName(e.target.value.replace(/\s+/g, '_').toLowerCase())}
             placeholder="weekly_status"
           />
-          <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 4 }}>
-            Trigger: <span style={{ color: 'var(--neural)', fontFamily: 'JetBrains Mono, monospace' }}>/{name || 'skill_name'}</span>
+          <p style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', marginTop: 4 }}>
+            Trigger: <span style={{ color: 'var(--neural)', fontFamily: 'var(--font-mono)' }}>/{name || 'skill_name'}</span>
           </p>
         </div>
         <div className="form-row" style={{ marginBottom: 0 }}>
           <div className="flex items-center justify-between" style={{ marginBottom: 6 }}>
             <label style={{ margin: 0 }}>SKILL.md Content</label>
-            <span style={{ fontSize: 10, color: content.length > 9000 ? 'var(--danger)' : 'var(--text-muted)' }}>
+            <span style={{ fontSize: 'var(--fs-xs)', color: content.length > 9000 ? 'var(--bad)' : 'var(--text-3)' }}>
               {content.length.toLocaleString()} / 10,000
             </span>
           </div>
@@ -71,7 +73,7 @@ export default function SkillCreateForm({ onDone }: { onDone: () => void }) {
           />
         </div>
         {error && (
-          <div className="flex items-center gap-2" style={{ color: 'var(--danger)', fontSize: 12 }}>
+          <div className="flex items-center gap-2" style={{ color: 'var(--bad)', fontSize: 'var(--fs-xs)' }}>
             <AlertTriangle size={11} /> {error}
           </div>
         )}
@@ -82,7 +84,7 @@ export default function SkillCreateForm({ onDone }: { onDone: () => void }) {
             disabled={!canCreate || isPending}
             onClick={() => create()}
           >
-            {isPending ? <Loader2 size={11} className="animate-spin" /> : <Check size={11} />}
+            {isPending ? <Loader2 size={11} className="u-spin" /> : <Check size={11} />}
             {isPending ? 'Creating…' : 'Create Skill'}
           </button>
         </div>

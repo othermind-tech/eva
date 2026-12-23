@@ -42,14 +42,14 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div
         className="flex flex-col items-center justify-center gap-3 p-8 h-full text-center"
-        style={{ color: 'var(--text-muted)' }}
+        style={{ color: 'var(--text-3)' }}
       >
-        <AlertTriangle size={28} style={{ color: 'var(--danger)', opacity: 0.7 }} />
+        <AlertTriangle size={28} style={{ color: 'var(--bad)', opacity: 0.7 }} />
         <div>
-          <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+          <p className="text-sm font-semibold mb-1" style={{ color: 'var(--text-2)' }}>
             {this.props.label ?? 'Something went wrong'}
           </p>
-          <p className="text-xs" style={{ color: 'var(--text-muted)', maxWidth: 260 }}>
+          <p className="text-xs" style={{ color: 'var(--text-3)', maxWidth: 260 }}>
             {this.state.error.message}
           </p>
         </div>
@@ -57,9 +57,9 @@ export class ErrorBoundary extends Component<Props, State> {
           onClick={this.reset}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all"
           style={{
-            background: 'var(--bg-surface2)',
-            border:     '1px solid var(--border-mid)',
-            color:      'var(--text-secondary)',
+            background: 'var(--surface-2)',
+            border:     '1px solid var(--border)',
+            color:      'var(--text-2)',
           }}
         >
           <RefreshCw size={11} />

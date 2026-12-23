@@ -2,7 +2,7 @@
 // Displays: live status label (PEV step or "Running"), active tool, elapsed time, token count
 import { useEffect, useRef, useState } from 'react'
 import { Wrench, Zap, RefreshCw, ArrowRightLeft } from 'lucide-react'
-import { useChatStore } from '@/store/chatStore'
+import { openQuestion, useChatStore } from '@/store/chatStore'
 import type { ToolCallBlock } from '@/store/chatStore'
 
 export default function ExecutionStatusBar() {
@@ -10,6 +10,7 @@ export default function ExecutionStatusBar() {
   const stepProgress       = useChatStore(s => s.stepProgress)
   const executionStartedAt = useChatStore(s => s.executionStartedAt)
   const messages           = useChatStore(s => s.messages)
+  const asking             = useChatStore(s => !!openQuestion(s.messages))
   const streamingMsgId     = useChatStore(s => s.streamingMsgId)
   const statusMessage           = useChatStore(s => s.statusMessage)
   const providerFallbackNotice  = useChatStore(s => s.providerFallbackNotice)
@@ -64,16 +65,19 @@ export default function ExecutionStatusBar() {
 
   // Build status label
   let label: string
-  let labelColor = 'var(--text-secondary)'
+  let labelColor = 'var(--text-2)'
   if (!isStreaming) {
     label = 'Done'
-    labelColor = 'var(--success)'
+    labelColor = 'var(--ok)'
   } else if (stepProgress?.step_status === 'planning') {
     label = 'Planning…'
     labelColor = 'var(--neural)'
+  } else if (asking) {
+    label = 'Waiting for your answer…'
+    labelColor = 'var(--warn)'
   } else if (stepProgress?.step_status === 'awaiting_plan_approval') {
     label = 'Awaiting approval…'
-    labelColor = 'var(--amber)'
+    labelColor = 'var(--warn)'
   } else if (stepProgress?.step_status === 'cancelled') {
     label = 'Cancelled'
   } else if (stepProgress?.step_status === 'plan_complete') {
@@ -81,29 +85,29 @@ export default function ExecutionStatusBar() {
   } else if (stepProgress && stepProgress.step_status !== 'completed') {
     const idx = stepProgress.step_index + 1
     label = `Step ${idx}/${stepProgress.total_steps}: ${stepProgress.step_title}`
-    if (stepProgress.step_status === 'replanning' || stepProgress.step_status === 'replan_skipped') labelColor = 'var(--amber)'
+    if (stepProgress.step_status === 'replanning' || stepProgress.step_status === 'replan_skipped') labelColor = 'var(--warn)'
     else if (stepProgress.step_status === 'verifying') labelColor = 'var(--neural)'
-    else if (stepProgress.step_status === 'skipped') { label += ' · skipped'; labelColor = 'var(--text-dim)' }
+    else if (stepProgress.step_status === 'skipped') { label += ' · skipped'; labelColor = 'var(--text-3)' }
   } else {
     label = 'Running'
   }
 
   const dotColor = !isStreaming
-    ? 'var(--success)'
+    ? 'var(--ok)'
     : stepProgress?.step_status === 'replanning'
-      ? 'var(--amber)'
-      : 'var(--eva-primary)'
+      ? 'var(--warn)'
+      : 'var(--accent)'
 
   return (
     <div
       className="flex items-center gap-3 px-4 transition-opacity duration-700"
       style={{
         height: '28px',
-        borderBottom: '1px solid var(--border-low)',
+        borderBottom: '1px solid var(--border)',
         background: 'rgba(0,0,0,0.18)',
         opacity: leaving ? 0 : 1,
-        fontSize: '11px',
-        fontFamily: 'var(--font-mono, "JetBrains Mono", monospace)',
+        fontSize: 'var(--fs-xs)',
+        fontFamily: 'var(--font-mono)',
         letterSpacing: '0.01em',
         overflow: 'hidden',
       }}
@@ -115,7 +119,6 @@ export default function ExecutionStatusBar() {
           width: '6px',
           height: '6px',
           background: dotColor,
-          boxShadow: isStreaming ? `0 0 5px ${dotColor}` : 'none',
           animation: isStreaming ? 'eva-pulse 1.6s ease-in-out infinite' : 'none',
         }}
       />
@@ -130,15 +133,15 @@ export default function ExecutionStatusBar() {
 
       {/* Transient status message (e.g. "Summarising conversation…") */}
       {statusMessage && isStreaming && (
-        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-dim)' }}>
-          <RefreshCw size={9} className="animate-spin" />
+        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-3)' }}>
+          <RefreshCw size={9} className="u-spin" />
           {statusMessage}
         </span>
       )}
 
       {/* Provider fallback notice — shown while the fallback is actively answering */}
       {providerFallbackNotice && isStreaming && (
-        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-dim)' }}>
+        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-3)' }}>
           <ArrowRightLeft size={9} />
           Now using {providerFallbackNotice.model}
         </span>
@@ -150,7 +153,7 @@ export default function ExecutionStatusBar() {
         <span
           className="flex items-center gap-1 min-w-0"
           title={providerPromotion.summary}
-          style={{ color: 'var(--amber)', maxWidth: 360 }}
+          style={{ color: 'var(--warn)', maxWidth: 360 }}
         >
           <ArrowRightLeft size={9} className="shrink-0" />
           <span className="truncate">{providerPromotion.summary}</span>
@@ -159,7 +162,7 @@ export default function ExecutionStatusBar() {
 
       {/* Active tool */}
       {activeTool && isStreaming && (
-        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-dim)' }}>
+        <span className="flex items-center gap-1 flex-shrink-0" style={{ color: 'var(--text-3)' }}>
           <Wrench size={9} />
           {activeTool}
         </span>
@@ -167,7 +170,7 @@ export default function ExecutionStatusBar() {
 
       {/* Elapsed time */}
       {executionStartedAt && (
-        <span className="flex-shrink-0" style={{ color: 'var(--text-dim)' }}>
+        <span className="flex-shrink-0" style={{ color: 'var(--text-3)' }}>
           {elapsed}s
         </span>
       )}
@@ -176,7 +179,7 @@ export default function ExecutionStatusBar() {
       {usage && (
         <span
           className="flex items-center gap-1 flex-shrink-0"
-          style={{ color: 'var(--text-dim)' }}
+          style={{ color: 'var(--text-3)' }}
         >
           <Zap size={9} style={{ color: 'var(--neural)' }} />
           {(usage.total_tokens ?? 0).toLocaleString()} tokens

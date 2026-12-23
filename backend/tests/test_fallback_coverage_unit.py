@@ -400,7 +400,6 @@ class TestAgentEngineToolsThreadFallbackChain(unittest.IsolatedAsyncioTestCase):
                 }), \
              patch("core.agents.registry.subagent_registry", mock_registry), \
              patch("core.agent_engine.AgentEngine", return_value=mock_agent_instance) as mock_agent_cls, \
-             patch("core.memory.conversation_journal.ConversationJournal.log_subagent"), \
              patch("core.event_bus.event_bus.publish"):
             await tool.run({"agent_name": "helper", "task": "do x"})
 
@@ -463,8 +462,7 @@ class TestAgentEngineToolsThreadFallbackChain(unittest.IsolatedAsyncioTestCase):
         mock_agent_instance = MagicMock()
         mock_agent_instance.call = MagicMock(return_value=_empty_stream()())
 
-        with patch("core.daemons.runner.ConversationJournal"), \
-             patch("core.execution.redis_registry.redis_execution_registry") as mock_redis_reg, \
+        with patch("core.execution.redis_registry.redis_execution_registry") as mock_redis_reg, \
              patch("core.db.session.AsyncSessionLocal") as mock_session_local, \
              patch("core.db.repository.ExecutionMetricsRepo") as mock_metrics_repo, \
              patch("core.blackboard.ExecutionBlackboard"), \
@@ -475,7 +473,6 @@ class TestAgentEngineToolsThreadFallbackChain(unittest.IsolatedAsyncioTestCase):
                 }), \
              patch("core.agent_engine.AgentEngine", return_value=mock_agent_instance) as mock_agent_cls, \
              patch("core.events_publisher.publish_user_event", new=AsyncMock()):
-
             mock_redis_reg.create_execution = AsyncMock()
             mock_redis_reg.mark_execution_running = AsyncMock()
             mock_redis_reg.mark_execution_finished = AsyncMock()

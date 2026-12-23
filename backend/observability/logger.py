@@ -70,18 +70,23 @@ class LoggingObservabilityHook:
 # 2. Typed event bus handlers
 # ===========================================================================
 
+# A key of a log line's `extra` may not be one of the LogRecord's own names ("name", "module", "created" ...): logging raises KeyError for
+# it, and the handlers below swallow that, so the line would be lost without a trace.
+_RESERVED_LOG_KEYS = frozenset(vars(logging.LogRecord("x", 0, "", 0, "", (), None))) | {"message", "asctime", "taskName"}
+
+
 def _on_execution_started(e: ExecutionStarted) -> None:
     try:
-        logger.info(
-            "OBS_EVENT",
-            extra={
-                "event":           "execution.started",
-                "execution_id":    e.execution_id,
-                "conversation_id": e.conversation_id,
-                "user_id":         e.user_id,
-                "ts":              e.timestamp,
-            },
-        )
+        base = {
+            "event":           "execution.started",
+            "execution_id":    e.execution_id,
+            "conversation_id": e.conversation_id,
+            "user_id":         e.user_id,
+            "ts":              e.timestamp,
+        }
+        # P-07: the run fingerprint, flat, so a log sink can index it; it never overrides the fields above
+        fp = {k: v for k, v in (e.fingerprint or {}).items() if k not in base and k not in _RESERVED_LOG_KEYS}
+        logger.info("OBS_EVENT", extra={**base, **fp})
     except Exception:
         pass
 

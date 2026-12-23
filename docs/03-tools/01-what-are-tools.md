@@ -22,7 +22,7 @@ MCP tools sourced from external servers carry no authority classification — th
 
 ## Tool catalog
 
-EVA ships a complete set of tools across eleven categories. All are available by default.
+EVA ships a complete set of tools across sixteen categories. All are available by default.
 
 ### Filesystem
 
@@ -138,6 +138,54 @@ Git tools are sandboxed to your workspace directory.
 
 Both tools block requests to localhost and private IP ranges to prevent unintended access to local services. Response bodies are capped at 10 MB; POST payloads at 1 MB. Default timeout is 30 seconds.
 
+### Conversations
+
+Tools for looking back at your own past conversations — only your account's, and only when you ask EVA to.
+
+| Tool | Authority | What it does |
+|------|-----------|--------------|
+| `conversation_list` | Read-only | List your past conversations |
+| `conversation_search` | Read-only | Search them for a word or phrase |
+| `conversation_read` | Read-only | Read a conversation's messages |
+
+### Questions and suggestions
+
+Tools EVA uses to involve you, without taking an action on your files. They are available in chats and plan runs, not in daemons, subagents or helpers.
+
+| Tool | Authority | What it does |
+|------|-----------|--------------|
+| `ask_user` | Read-only | Ask you one to four questions with choices; the run waits for your answer. See [Approvals](../02-conversations/04-approvals.md#when-eva-asks-you-a-question) |
+| `suggest_task` | Read-only | Offer a separate job as a **Suggested task** card; the run carries on |
+| `withdraw_task_suggestion` | Read-only | Withdraw a suggestion that is no longer needed |
+
+### Chats that start chats
+
+Tools for working with the child chats EVA started from your suggested tasks. See [Conversations](../02-conversations/01-conversations.md#chats-that-start-other-chats).
+
+| Tool | Authority | What it does |
+|------|-----------|--------------|
+| `list_children` | Read-only | List the chats it started, whether they run, and what they set up |
+| `remove_children` | Read-only | Ask you whether to remove finished child chats — the dialog you answer is the approval |
+| `message_child` | Read-only | Send a message to a child chat |
+| `message_parent` | Read-only | Send a message to the chat that started this one (or, for a background helper, to the chat that started it) |
+
+### Scratch space
+
+| Tool | Authority | What it does |
+|------|-----------|--------------|
+| `scratch_clear` | Read-only | Clear the throwaway working files of this run, its finished helpers and its child chats — see [Storage and cleanup](../14-analytics/02-storage-and-cleanup.md) |
+
+### Daemon scripts
+
+Scripts that script-mode daemons run. See [Daemons](../09-daemons/01-what-are-daemons.md#script-daemons).
+
+| Tool | Authority | What it does |
+|------|-----------|--------------|
+| `script_save` | Mutating | Save a script. The approval card shows the whole script |
+| `script_list` | Read-only | List saved scripts |
+| `script_read` | Read-only | Read a saved script |
+| `script_delete` | Destructive | Delete a script no daemon uses |
+
 ### Agent & daemon configuration
 
 EVA can create, inspect, edit, and delete your subagents and daemons directly through conversation — for example, *"set up a daemon that checks my inbox every hour."* See [What are Subagents?](../08-subagents/01-what-are-subagents.md) and [What are Daemons?](../09-daemons/01-what-are-daemons.md) for the full walkthrough, including how EVA gathers requirements and confirms before saving anything.
@@ -200,7 +248,7 @@ The tools below are only available in Plan-Execute-Verify mode. They require an 
 
 In addition to the built-in tool set above, EVA supports two additional sources:
 
-**Custom tools** — tools you build and register yourself. Custom tools appear in the tool browser alongside default tools and can be individually enabled or disabled per session.
+**Custom tools** — tools you build and register yourself. EVA loads them from the `tools\custom` folder inside your EVA data folder (`%USERPROFILE%\.eva`), if that folder exists; EVA never creates it, and a file tool can't write there. Custom tools appear in the tool browser alongside default tools and can be individually enabled or disabled per session.
 
 **MCP tools** — tools exposed by external MCP (Model Context Protocol) servers you have connected. Once a server is synced, its tools appear in the tool browser under the MCP group, named as `server_name__tool_name` (a double underscore). MCP tools carry no authority classification.
 

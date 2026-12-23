@@ -1,3 +1,4 @@
+import { serverTime } from './serverTime'
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
@@ -8,7 +9,7 @@ export function cn(...inputs: ClassValue[]) {
 
 /** Format ISO date to readable relative or absolute string */
 export function formatDate(iso: string): string {
-  const d   = new Date(iso)
+  const d   = serverTime(iso)     // a server time without a zone is UTC
   const now = new Date()
   const diffMs = now.getTime() - d.getTime()
   const diffMins = Math.floor(diffMs / 60_000)

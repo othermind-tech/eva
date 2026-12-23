@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from sqlalchemy import select, and_, or_, delete
 
 from core.db.session import AsyncSessionLocal
-from core.db.models import DaemonConfig
+from core.db.models import DaemonConfig, ExecutionMetrics
+from core.db.expenditure import ExpenditureRepo
+from core.daemons import schedule as _schedule
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +34,40 @@ def sync_daemon_name(project_id: str) -> str:
     have to import from the api layer to use it.
     """
     return f"project-sync-{project_id[:8]}"
+
+
+_UNCHANGED: Any = object()
+
+
+def _checked_schedule(cron: Optional[str], zone: Optional[str], interval: Optional[int]):
+    """A schedule to store: (normalised line, time zone) or (None, None). A daemon has an interval OR a schedule, never both.
+    The least gap between runs is the caller's rule (the API and the agent tool), not this method's."""
+    if not cron:
+        return None, None
+    if interval:
+        raise ValueError("A daemon has either an interval (run_interval_seconds) or a schedule (schedule_cron), not both.")
+    return _schedule.check(cron, zone, min_gap_seconds=0)
+
+
+def _apply_schedule(existing: Any, data: dict) -> None:
+    """
+    Apply the interval and the schedule of a save to an existing row. A save that gives a schedule drops the interval and one that
+    gives an interval drops the schedule (switching), unless it gives both, which is refused. A key that is absent leaves that
+    side as it was, and a null clears it (a full save from the API sends both keys).
+    """
+    cron_given = "schedule_cron" in data
+    interval_given = "run_interval_seconds" in data
+    cron = data["schedule_cron"] if cron_given else existing.schedule_cron
+    zone = data.get("schedule_timezone") if "schedule_timezone" in data else existing.schedule_timezone
+    interval = data["run_interval_seconds"] if interval_given else existing.run_interval_seconds
+    if cron_given and data["schedule_cron"] and interval_given and data["run_interval_seconds"]:
+        raise ValueError("A daemon has either an interval (run_interval_seconds) or a schedule (schedule_cron), not both.")
+    if cron_given and cron and not (interval_given and interval):
+        interval = None                                            # switching to a schedule
+    elif interval_given and interval and not (cron_given and cron):
+        cron = None                                                # switching to an interval
+    cron, zone = _checked_schedule(cron, zone, interval)
+    existing.schedule_cron, existing.schedule_timezone, existing.run_interval_seconds = cron, zone, interval or None
 
 
 class DaemonRegistry:
@@ -71,7 +108,7 @@ class DaemonRegistry:
             return list(result.scalars().all())
 
     async def list_subscribed(
-        self, event_type: str, project_id: Optional[str] = None
+        self, event_type: str, project_id: Optional[str] = None, user_id: Optional[str] = None
     ) -> List[DaemonConfig]:
         """
         Return all enabled daemons that have ``event_type`` in their
@@ -93,11 +130,21 @@ class DaemonRegistry:
         Filtering by event_type is done in Python after a broad DB query
         (SQLite JSON array containment is not reliably indexable without
         JSON1); project scoping is done in SQL since it's a plain column.
+
+        P-05c (2026-11-30): the same for the user. Every daemon has exactly one owner, so the match on ``user_id`` is
+        unconditional (no "global" escape hatch like project_id's): a daemon reacts only to its own user's executions. Before,
+        on a system with more than one user, a global daemon fired on ANY user's execution and carried a stranger's execution id and
+        duration in its trigger message. An event whose user is unknown (``user_id`` None) matches nobody.
         """
+        if not user_id:
+            logger.warning("list_subscribed: the event carries no user_id, so no daemon is eligible",
+                           extra={"event_type": event_type})
+            return []
         async with AsyncSessionLocal() as db:
             result = await db.execute(
                 select(DaemonConfig).where(
                     and_(
+                        DaemonConfig.user_id == user_id,
                         DaemonConfig.enabled == True,
                         DaemonConfig.event_subscriptions != None,
                         or_(
@@ -124,7 +171,7 @@ class DaemonRegistry:
                 select(DaemonConfig).where(
                     and_(
                         DaemonConfig.enabled == True,
-                        DaemonConfig.run_interval_seconds != None,
+                        or_(DaemonConfig.run_interval_seconds != None, DaemonConfig.schedule_cron != None),
                         DaemonConfig.next_run_at != None,
                         DaemonConfig.next_run_at <= now,
                     )
@@ -142,7 +189,8 @@ class DaemonRegistry:
 
         data keys: name, description, kind, system_prompt, trigger_message,
                    model, provider, tools, max_steps,
-                   run_interval_seconds, enabled, event_subscriptions
+                   run_interval_seconds, enabled, event_subscriptions,
+                   execution_mode ("agent" | "script"), script_name
 
         kind ("standard" | "system" | "supervisor") -- this method trusts
         whatever the caller passes; rejecting a client-supplied "system"
@@ -174,10 +222,12 @@ class DaemonRegistry:
                 existing.provider            = data.get("provider",            existing.provider)
                 existing.tools               = data.get("tools",               existing.tools)
                 existing.max_steps           = data.get("max_steps",           existing.max_steps)
-                existing.run_interval_seconds = data.get("run_interval_seconds", existing.run_interval_seconds)
+                _apply_schedule(existing, data)
                 existing.enabled             = data.get("enabled",             existing.enabled)
                 existing.project_id          = data.get("project_id",          existing.project_id)
                 existing.event_subscriptions = data.get("event_subscriptions", existing.event_subscriptions)
+                existing.execution_mode      = data.get("execution_mode",      existing.execution_mode)
+                existing.script_name         = data.get("script_name",         existing.script_name)
                 # Retry policy (only updated if explicitly provided)
                 if "retry_on_failure" in data:
                     existing.retry_on_failure = data["retry_on_failure"]
@@ -185,23 +235,16 @@ class DaemonRegistry:
                     existing.max_retries = data["max_retries"]
                 if "retry_delay_seconds" in data:
                     existing.retry_delay_seconds = data["retry_delay_seconds"]
-                # Recalculate next_run_at if interval changed
-                if (
-                    "run_interval_seconds" in data
-                    and existing.run_interval_seconds
-                    and existing.enabled
-                ):
-                    existing.next_run_at = (
-                        datetime.now(timezone.utc)
-                        + timedelta(seconds=existing.run_interval_seconds)
-                    )
+                # Recalculate next_run_at if the interval or the schedule was given
+                if any(k in data for k in ("run_interval_seconds", "schedule_cron", "schedule_timezone")):
+                    if _schedule.is_automatic(existing) and existing.enabled:
+                        existing.next_run_at = _schedule.next_run_for(existing)
+                    elif not _schedule.is_automatic(existing):
+                        existing.next_run_at = None
                 row = existing
             else:
                 interval = data.get("run_interval_seconds")
-                next_run = (
-                    datetime.now(timezone.utc) + timedelta(seconds=interval)
-                    if interval else None
-                )
+                cron, zone = _checked_schedule(data.get("schedule_cron"), data.get("schedule_timezone"), interval)
                 row = DaemonConfig(
                     user_id=user_id,
                     name=name,
@@ -214,8 +257,9 @@ class DaemonRegistry:
                     tools=data.get("tools"),
                     max_steps=data.get("max_steps", 5),
                     run_interval_seconds=interval,
+                    schedule_cron=cron,
+                    schedule_timezone=zone,
                     enabled=data.get("enabled", True),
-                    next_run_at=next_run,
                     retry_on_failure=data.get("retry_on_failure", True),
                     max_retries=data.get("max_retries", 3),
                     retry_delay_seconds=data.get("retry_delay_seconds", 60),
@@ -223,12 +267,18 @@ class DaemonRegistry:
                     failure_count=0,
                     project_id=data.get("project_id"),
                     event_subscriptions=data.get("event_subscriptions"),
+                    execution_mode=data.get("execution_mode") or "agent",
+                    script_name=data.get("script_name"),
                 )
                 db.add(row)
+                await db.flush()                               # the id is known: the start delay comes from it
+                row.next_run_at = _schedule.next_run_for(row)
 
             await db.commit()
             await db.refresh(row)
             logger.info("Daemon config upserted", extra={"user_id": user_id, "daemon_name": name})
+            if not row.enabled:
+                _drop_waiting(row)
             return row
 
     async def mark_run_complete(
@@ -278,14 +328,59 @@ class DaemonRegistry:
                     row.lifecycle_status = "project_paused"
                 else:
                     row.lifecycle_status = "idle"
-            if row.run_interval_seconds:
-                row.next_run_at = now + timedelta(seconds=row.run_interval_seconds)
-            else:
-                row.next_run_at = None
+            row.next_run_at = _schedule.next_run_for(row, now)
 
             await db.commit()
             logger.info(
                 "Daemon run succeeded — failure count reset",
+                extra={"user_id": user_id, "daemon_name": name},
+            )
+
+    async def record_outcome(self, user_id: str, name: str, result: dict) -> None:
+        """
+        Settle a daemon's lifecycle from what run_daemon() returned: cancelled, succeeded or failed.
+
+        Every place that runs a daemon calls this one method (the scheduler, the trigger endpoint, a webhook, an event
+        subscription, the trigger_daemon tool), so a new kind of outcome cannot be handled in four places and missed in a fifth.
+        """
+        if result.get("cancelled"):
+            await self.record_cancelled(user_id, name)
+        elif result.get("success"):
+            await self.record_success(user_id, name)
+        else:
+            await self.record_failure(user_id, name, error=result.get("error", "") or "")
+
+    async def record_cancelled(self, user_id: str, name: str) -> None:
+        """
+        Called when a daemon run was cancelled (a rejected or timed-out approval, or a user cancel).
+
+        A cancel is neither a success nor a failure, so the failure count, the last error and the retry state are left
+        as they were: three rejections must not disable a daemon, and nothing is retried (the user said no, or never
+        answered). Only the lifecycle is settled, and the next run is scheduled as after any run.
+        """
+        now = datetime.now(timezone.utc)
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                select(DaemonConfig).where(
+                    and_(DaemonConfig.user_id == user_id, DaemonConfig.name == name)
+                )
+            )
+            row = result.scalar_one_or_none()
+            if row is None:
+                return
+
+            row.last_run_at          = now
+            row.current_execution_id = None
+            if row.lifecycle_status not in ("paused", "project_paused"):
+                if not row.enabled and row.project_id:
+                    row.lifecycle_status = "project_paused"
+                else:
+                    row.lifecycle_status = "idle"
+            row.next_run_at = _schedule.next_run_for(row, now)
+
+            await db.commit()
+            logger.info(
+                "Daemon run cancelled — failure count unchanged",
                 extra={"user_id": user_id, "daemon_name": name},
             )
 
@@ -365,11 +460,21 @@ class DaemonRegistry:
         name: str,
         status: str,
         execution_id: Optional[str] = None,
+        late_seconds: Any = _UNCHANGED,
+        advance_next_run: bool = False,
     ) -> None:
         """
         Set lifecycle_status (and optionally current_execution_id) directly.
         Used by the runner/trigger to reflect mid-lifecycle transitions
         (idle → running → idle/retrying/permanently_failed).
+
+        ``late_seconds`` is given by a start: how late a catch-up run is (a clock-scheduled run for a time missed while EVA was
+        closed), or None for any other start, which clears the marker of the run before.
+
+        ``advance_next_run`` is given by a start the scheduler made: the next run is set from now at once (the next clock time, or now
+        plus the interval), so that while the run goes "next run" is not the time that started it. Otherwise every poll during a long
+        run finds the same time still due, and a turn would be noted as skipped for the very time the running run was started for.
+        The end of the run sets it again from then, as before.
         """
         async with AsyncSessionLocal() as db:
             result = await db.execute(
@@ -383,6 +488,38 @@ class DaemonRegistry:
             row.lifecycle_status = status
             if execution_id is not None:
                 row.current_execution_id = execution_id
+            if late_seconds is not _UNCHANGED:
+                row.last_run_late_seconds = late_seconds
+            if advance_next_run and _schedule.is_automatic(row):
+                row.next_run_at = _schedule.next_run_for(row)
+            await db.commit()
+
+    async def note_skip(self, user_id: str, name: str, reason: str, slot: Optional[datetime]) -> bool:
+        """
+        Record that a scheduled turn did not run, and why (the screen shows "why did it not run?"). Noted once per slot and reason:
+        a run that goes on for many minutes would otherwise be noted at every poll. Returns True when it was written.
+        """
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(DaemonConfig).where(
+                and_(DaemonConfig.user_id == user_id, DaemonConfig.name == name)))).scalar_one_or_none()
+            if row is None:
+                return False
+            updated = _schedule.add_skip(row.recent_skips, reason, slot)
+            if updated is None:
+                return False
+            row.recent_skips = updated
+            await db.commit()
+            return True
+
+    async def drop_missed_turn(self, user_id: str, name: str, slot: Optional[datetime]) -> None:
+        """A time missed longer ago than the catch-up window: no run, the turn is recorded, and the next one is set."""
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(DaemonConfig).where(
+                and_(DaemonConfig.user_id == user_id, DaemonConfig.name == name)))).scalar_one_or_none()
+            if row is None:
+                return
+            row.recent_skips = _schedule.add_skip(row.recent_skips, _schedule.SKIP_MISSED_TOO_LONG_AGO, slot) or row.recent_skips
+            row.next_run_at = _schedule.next_run_for(row)
             await db.commit()
 
     async def pause_for_project(self, user_id: str, project_id: str) -> int:
@@ -416,6 +553,8 @@ class DaemonRegistry:
                 row.enabled = False
                 row.lifecycle_status = "project_paused"
             await db.commit()
+        for row in rows:
+            _drop_waiting(row)
         count = len(rows)
         if count:
             logger.info(
@@ -455,8 +594,8 @@ class DaemonRegistry:
                 row.lifecycle_status = "idle"
                 # Recalculate next_run_at from now so the daemon fires at the
                 # correct next interval, not immediately after a long pause.
-                if row.run_interval_seconds:
-                    row.next_run_at = now + timedelta(seconds=row.run_interval_seconds)
+                if _schedule.is_automatic(row):
+                    row.next_run_at = _schedule.next_run_for(row, now)
             await db.commit()
         count = len(rows)
         if count:
@@ -469,6 +608,14 @@ class DaemonRegistry:
     async def delete(self, user_id: str, name: str) -> bool:
         """Delete the daemon config for (user_id, name). Returns True if deleted."""
         async with AsyncSessionLocal() as db:
+            # the id names the folder of its runs on disk, which has to go with it (found by the P-21 survey: it used to stay behind)
+            _found = (await db.execute(
+                select(DaemonConfig.id, DaemonConfig.project_id).where(and_(DaemonConfig.user_id == user_id, DaemonConfig.name == name))
+            )).first()
+            daemon_id, _project_id = (_found[0], _found[1]) if _found else (None, None)
+            # DB-03: a deleted daemon's runs are not kept in detail; their spend goes into the permanent ledger first
+            await ExpenditureRepo.fold(
+                db, and_(ExecutionMetrics.user_id == user_id, ExecutionMetrics.daemon_name == name))
             result = await db.execute(
                 delete(DaemonConfig).where(
                     and_(
@@ -480,8 +627,28 @@ class DaemonRegistry:
             await db.commit()
             deleted = result.rowcount > 0
             if deleted:
+                if daemon_id:
+                    from types import SimpleNamespace  # noqa: PLC0415
+                    _drop_waiting(SimpleNamespace(id=daemon_id, user_id=user_id, name=name))
                 logger.info("Daemon config deleted", extra={"user_id": user_id, "daemon_name": name})
+                if daemon_id:
+                    try:                                   # its run records go with it; a failure leaves them for the cleaner (P-21)
+                        from core.record import layout as _layout  # noqa: PLC0415
+                        if not await asyncio.to_thread(_layout.delete_daemon_runs, user_id, daemon_id):
+                            logger.warning("A deleted daemon's run folder could not be fully removed",
+                                           extra={"user_id": user_id, "daemon_name": name})
+                    except Exception as exc:  # noqa: BLE001 -- the daemon is deleted either way
+                        logger.warning("A deleted daemon's run folder could not be removed: %s", exc,
+                                       extra={"user_id": user_id, "daemon_name": name})
+                    from core import scratch as _scratch  # noqa: PLC0415    # P-27: the scratch of its runs goes too
+                    await asyncio.to_thread(_scratch.remove_daemon, user_id, daemon_id, await _scratch.project_folder_of(user_id, _project_id))
             return deleted
+
+
+def _drop_waiting(row) -> None:
+    """A paused, disabled or deleted daemon's waiting runs are dropped (the one that is going runs on)."""
+    from core.daemons.run_queue import run_queue  # noqa: PLC0415
+    run_queue.clear(row)
 
 
 # Module-level singleton

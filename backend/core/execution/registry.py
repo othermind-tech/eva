@@ -23,6 +23,11 @@ _TERMINAL_EXECUTION_STATUSES = frozenset({
     ExecutionStatus.CANCELLED,
 })
 
+# A delegation started with background=true is an execution of its own in the conversation's list (delegate_to_agent, step 5b). It outlives the
+# run that started it, so the conversation's Stop (cancel_latest) is never meant for it: it is stopped by its own id (get_by_id) or from its
+# row (POST /conversations/{id}/delegations/{lane_id}/cancel).
+_BACKGROUND_MODE = "subagent_background"
+
 # Per-conversation execution history is retained in memory for the life of
 # the process (needed so get_latest()/cancel_latest() always see the most
 # recent run). Daemons can re-append to the same conversation_id (daemon.id)
@@ -248,6 +253,16 @@ class ExecutionRegistry:
         return self._finalize_wakeup(execution_id, ExecutionStatus.CANCELLED)
 
     # ------------------------------------------------------------
+    # Get one execution by its id (not "the latest of a conversation": a background delegation shares its parent's conversation)
+    # ------------------------------------------------------------
+    def get_by_id(self, execution_id: str) -> Optional[ConversationExecution]:
+        for bucket in self._executions.values():
+            for exec_obj in bucket:
+                if exec_obj.execution_id == execution_id:
+                    return exec_obj
+        return None
+
+    # ------------------------------------------------------------
     # Get Latest Execution
     # ------------------------------------------------------------
     def get_latest(self, conversation_id: str) -> Optional[ConversationExecution]:
@@ -282,6 +297,11 @@ class ExecutionRegistry:
                 "No executions found for cancellation",
                 extra={"conversation_id": conversation_id},
             )
+            return False
+
+        # The conversation's own runs only: a background delegation lives on after its run and has its own stop (see _BACKGROUND_MODE).
+        executions = [e for e in executions if getattr(e, "execution_mode", None) != _BACKGROUND_MODE]
+        if not executions:
             return False
 
         # Prefer RUNNING execution

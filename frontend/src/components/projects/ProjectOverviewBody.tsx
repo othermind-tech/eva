@@ -1,4 +1,6 @@
-import { Loader2, FolderOpen, Copy, Clock, MessageSquare, Bot, CheckSquare } from 'lucide-react'
+import { useState } from 'react'
+import { Loader2, FolderOpen, Copy, Clock, MessageSquare, Bot, CheckSquare, ChevronDown, ChevronRight } from 'lucide-react'
+import StorageOverview from '@/components/storage/StorageOverview'
 import { useQuery } from '@tanstack/react-query'
 import { projectsApi } from '@/api/projects'
 import type { ProjectMetricsResponse } from '@/types/api'
@@ -13,12 +15,25 @@ interface ProjectOverviewBodyProps {
 }
 
 const PROVIDER_COLORS = [
-  'var(--eva-primary)',
+  'var(--accent)',
   'var(--neural)',
-  'var(--amber)',
-  'var(--success)',
-  'var(--danger)',
+  'var(--warn)',
+  'var(--ok)',
+  'var(--bad)',
 ]
+
+/** H-01: what this project takes on disk. Measured only when opened (the call walks the disk), never on a timer. */
+function ProjectStorageSection({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div>
+      <button type="button" className="section-heading u-ag-toggle" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />} Storage
+      </button>
+      {open && <StorageOverview projectId={projectId} />}
+    </div>
+  )
+}
 
 export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpenConv }: ProjectOverviewBodyProps) {
   // Single metrics call covers counts, tokens, cost, time, daemons, tasks
@@ -41,19 +56,19 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
   // Daemon health colour derived from metrics breakdown
   const daemonHealthColor =
     !m || m.daemons.count === 0      ? null
-    : m.daemons.failed > 0           ? 'var(--danger)'
-    : m.daemons.degraded > 0         ? 'var(--amber)'
-    : 'var(--success)'
+    : m.daemons.failed > 0           ? 'var(--bad)'
+    : m.daemons.degraded > 0         ? 'var(--warn)'
+    : 'var(--ok)'
   const daemonHealthLabel =
     !m || m.daemons.count === 0      ? 'Daemons'
     : m.daemons.failed > 0           ? `${m.daemons.failed} failed`
     : m.daemons.degraded > 0         ? `${m.daemons.degraded} degraded`
     : 'All healthy'
   const daemonIconBg =
-    daemonHealthColor === 'var(--success)' ? 'var(--success-dim)'
-    : daemonHealthColor === 'var(--danger)'  ? 'var(--danger-dim)'
-    : daemonHealthColor === 'var(--amber)'   ? 'var(--amber-dim)'
-    : 'rgba(255,255,255,0.05)'
+    daemonHealthColor === 'var(--ok)' ? 'var(--ok-bg)'
+    : daemonHealthColor === 'var(--bad)'  ? 'var(--bad-bg)'
+    : daemonHealthColor === 'var(--warn)'   ? 'var(--warn-bg)'
+    : 'color-mix(in srgb, var(--text) 5%, transparent)'
 
   // Success rate label
   const successRate = m?.executions.success_rate
@@ -65,7 +80,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
   const providers = m?.provider_breakdown ?? []
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div className="po-body" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
 
       {/* SYNOPSIS + WORKSPACE */}
       {(synopsis || workspacePath) && (
@@ -127,7 +142,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
                 </div>
               </div>
               <DonutChart
-                segments={hasCost ? costSegs : [{ value: 1, color: 'var(--bg-surface3)' }]}
+                segments={hasCost ? costSegs : [{ value: 1, color: 'var(--surface-3)' }]}
                 tooltip={hasCost && costTip.lines.length > 0 ? [costTip] : undefined}
               />
             </div>
@@ -141,9 +156,9 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
           // to the whole completion would count it twice. Split completion into answer + reasoning.
           const reasoning = Math.min(tok?.reasoning ?? 0, tok?.completion ?? 0)
           const outer: DonutSegment[] = [
-            { value: tok?.prompt ?? 0,                          color: 'var(--eva-primary)' },
+            { value: tok?.prompt ?? 0,                          color: 'var(--accent)' },
             { value: (tok?.completion ?? 0) - reasoning,        color: 'var(--neural)'      },
-            { value: reasoning,                                 color: 'var(--amber)'       },
+            { value: reasoning,                                 color: 'var(--warn)'       },
           ]
           const inner: DonutSegment[] = providers.slice(0, 5).map((p, i) => ({
             value: p.total_tokens, color: PROVIDER_COLORS[i % PROVIDER_COLORS.length],
@@ -151,9 +166,9 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
           const outerTip: TipSection = {
             heading: 'type',
             lines: [
-              { color: 'var(--eva-primary)', label: 'prompt',     value: fmtTokensK(tok?.prompt     ?? 0) },
+              { color: 'var(--accent)', label: 'prompt',     value: fmtTokensK(tok?.prompt     ?? 0) },
               { color: 'var(--neural)',      label: reasoning > 0 ? 'completion (answer)' : 'completion', value: fmtTokensK((tok?.completion ?? 0) - reasoning) },
-              ...(reasoning > 0 ? [{ color: 'var(--amber)', label: 'reasoning (part of completion)', value: fmtTokensK(reasoning) }] : []),
+              ...(reasoning > 0 ? [{ color: 'var(--warn)', label: 'reasoning (part of completion)', value: fmtTokensK(reasoning) }] : []),
             ],
           }
           const innerTip: TipSection = {
@@ -184,7 +199,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
 
         {/* ── Time spent ── no breakdown, keep icon */}
         <div className="po-kpi">
-          <div className="kpi-icon" style={{ background: 'var(--neural-dim)', color: 'var(--neural)' }}>
+          <div className="kpi-icon" style={{ background: 'color-mix(in srgb, var(--neural) 14%, transparent)', color: 'var(--neural)' }}>
             <Clock size={14} />
           </div>
           <div className="kpi-label">Time spent</div>
@@ -200,9 +215,9 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
           const total = ex?.total || 1
           const pct   = (n: number) => `${Math.round((n / total) * 100)}%`
           const outer: DonutSegment[] = [
-            { value: ex?.successful ?? 0, color: 'var(--success)'         },
-            { value: ex?.failed     ?? 0, color: 'var(--danger)'          },
-            { value: ex?.cancelled  ?? 0, color: 'rgba(255,255,255,0.18)' },
+            { value: ex?.successful ?? 0, color: 'var(--ok)'         },
+            { value: ex?.failed     ?? 0, color: 'var(--bad)'          },
+            { value: ex?.cancelled  ?? 0, color: 'color-mix(in srgb, var(--text) 18%, transparent)' },
           ]
           const inner: DonutSegment[] = providers.slice(0, 5).map((p, i) => ({
             value: p.executions, color: PROVIDER_COLORS[i % PROVIDER_COLORS.length],
@@ -210,9 +225,9 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
           const outerTip: TipSection = {
             heading: 'status',
             lines: [
-              { color: 'var(--success)',          label: 'successful', value: pct(ex?.successful ?? 0) },
-              { color: 'var(--danger)',            label: 'failed',     value: pct(ex?.failed     ?? 0) },
-              { color: 'rgba(255,255,255,0.35)',   label: 'cancelled',  value: pct(ex?.cancelled  ?? 0) },
+              { color: 'var(--ok)',          label: 'successful', value: pct(ex?.successful ?? 0) },
+              { color: 'var(--bad)',            label: 'failed',     value: pct(ex?.failed     ?? 0) },
+              { color: 'color-mix(in srgb, var(--text) 35%, transparent)',   label: 'cancelled',  value: pct(ex?.cancelled  ?? 0) },
             ],
           }
           const innerTip: TipSection = {
@@ -242,7 +257,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
       {/* MINI-STAT ROW */}
       <div className="po-mini-grid">
         <div className="po-mini" style={{ cursor: 'default' }}>
-          <div className="mini-icon" style={{ background: 'var(--eva-primary-dim)', color: 'var(--eva-primary)' }}>
+          <div className="mini-icon" style={{ background: 'var(--accent-bg)', color: 'var(--accent)' }}>
             <MessageSquare size={14} />
           </div>
           <div className="mini-body">
@@ -252,7 +267,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
         </div>
 
         <div className="po-mini" style={{ cursor: 'default' }}>
-          <div className="mini-icon" style={{ background: 'var(--neural-dim)', color: 'var(--neural)' }}>
+          <div className="mini-icon" style={{ background: 'color-mix(in srgb, var(--neural) 14%, transparent)', color: 'var(--neural)' }}>
             <Bot size={14} />
           </div>
           <div className="mini-body">
@@ -262,7 +277,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
         </div>
 
         <div className="po-mini" style={{ cursor: 'default' }}>
-          <div className="mini-icon" style={{ background: daemonIconBg, color: daemonHealthColor ?? 'var(--text-muted)' }}>
+          <div className="mini-icon" style={{ background: daemonIconBg, color: daemonHealthColor ?? 'var(--text-3)' }}>
             <Clock size={14} />
           </div>
           <div className="mini-body" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -275,7 +290,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
             {daemonHealthColor && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                 <span className="mini-health-dot" style={{ background: daemonHealthColor }} />
-                <span style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: daemonHealthColor }}>
+                <span style={{ fontSize: 'var(--fs-xs)', fontFamily: 'var(--font-mono)', color: daemonHealthColor }}>
                   {daemonHealthLabel}
                 </span>
               </div>
@@ -285,17 +300,17 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
 
         <div className="po-mini" style={{ cursor: 'default' }}>
           <div className="mini-icon" style={{
-            background: (m?.tasks.open ?? 0) > 0 ? 'rgba(245,158,11,0.12)' : 'rgba(255,255,255,0.05)',
-            color:      (m?.tasks.open ?? 0) > 0 ? 'var(--amber)' : 'var(--text-muted)',
+            background: (m?.tasks.open ?? 0) > 0 ? 'color-mix(in srgb, var(--warn) 12%, transparent)' : 'color-mix(in srgb, var(--text) 5%, transparent)',
+            color:      (m?.tasks.open ?? 0) > 0 ? 'var(--warn)' : 'var(--text-3)',
           }}>
             <CheckSquare size={14} />
           </div>
           <div className="mini-body">
-            <div className="mini-value" style={{ color: (m?.tasks.open ?? 0) > 0 ? 'var(--amber)' : undefined }}>
+            <div className="mini-value" style={{ color: (m?.tasks.open ?? 0) > 0 ? 'var(--warn)' : undefined }}>
               {loading ? '…' : (m?.tasks.total === 0 ? '—' : (m?.tasks.open ?? '—'))}
             </div>
             {m && m.tasks.total > 0 ? (
-              <div className="mini-health" style={{ color: 'var(--text-muted)' }}>
+              <div className="mini-health" style={{ color: 'var(--text-3)' }}>
                 {m.tasks.done} done
               </div>
             ) : (
@@ -305,6 +320,8 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
         </div>
       </div>
 
+      <ProjectStorageSection key={projectId} projectId={projectId} />
+
       {/* RECENT CONVERSATIONS */}
       <div>
         <div className="section-heading">
@@ -312,8 +329,8 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
           <span className="count">{loadingC ? '' : convs.length}</span>
         </div>
         {loadingC ? (
-          <div className="flex items-center gap-2" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            <Loader2 size={12} className="animate-spin" /> Loading…
+          <div className="flex items-center gap-2" style={{ color: 'var(--text-3)', fontSize: 'var(--fs-xs)' }}>
+            <Loader2 size={12} className="u-spin" /> Loading…
           </div>
         ) : convs.length === 0 ? (
           <div className="po-empty">
@@ -328,7 +345,7 @@ export function ProjectOverviewBody({ projectId, synopsis, workspacePath, onOpen
                 className="ws-conv"
                 onClick={() => onOpenConv(c.id, c.title ?? null)}
               >
-                <MessageSquare size={13} style={{ color: 'var(--eva-primary)', flexShrink: 0 }} />
+                <MessageSquare size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                 <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
                   <div className="wc-title">{c.title || 'Untitled conversation'}</div>
                 </div>

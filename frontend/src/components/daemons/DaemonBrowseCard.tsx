@@ -6,33 +6,33 @@ export default function DaemonBrowseCard() {
       <div
         className="w-16 h-16 rounded-2xl flex items-center justify-center mb-2"
         style={{
-          background: 'rgba(0,201,255,0.08)',
-          border: '1px solid rgba(0,201,255,0.2)',
-          boxShadow: '0 0 32px rgba(0,201,255,0.1)',
+          background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--accent) 20%, transparent)',
+          boxShadow: 'none',
         }}
       >
-        <Clock size={30} style={{ color: 'var(--eva-primary)' }} />
+        <Clock size={30} style={{ color: 'var(--accent)' }} />
       </div>
       <div className="text-center">
         <p
           className="font-semibold tracking-tight"
-          style={{ fontSize: '1.75rem', color: 'var(--text-primary)', lineHeight: 1.15 }}
+          style={{ fontSize: 'var(--fs-display)', color: 'var(--text)', lineHeight: 1.15 }}
         >
           Daemon Mode
         </p>
         <p
           className="mt-2"
-          style={{ fontSize: '0.9rem', color: 'var(--text-muted)', letterSpacing: '0.01em' }}
+          style={{ fontSize: 'var(--fs-md)', color: 'var(--text-3)', letterSpacing: '0.01em' }}
         >
           Create or select a daemon
         </p>
       </div>
       <p
         className="text-center max-w-xs"
-        style={{ fontSize: '0.75rem', color: 'var(--text-dim)', lineHeight: 1.65, marginTop: '0.5rem' }}
+        style={{ fontSize: 'var(--fs-xs)', color: 'var(--text-3)', lineHeight: 1.65, marginTop: '0.5rem' }}
       >
         Daemons run on a schedule or via webhook — autonomously, without user input.
-        Click <strong style={{ color: 'var(--eva-primary)' }}>Monitor</strong> on any daemon to view its last execution here.
+        Click <strong style={{ color: 'var(--accent)' }}>Monitor</strong> on any daemon to view its last execution here.
       </p>
     </div>
   )

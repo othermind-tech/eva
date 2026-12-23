@@ -66,23 +66,23 @@ export default function SystemPromptField({
         rows={rows}
         className="w-full resize-none text-xs rounded-lg px-3 py-2.5 outline-none leading-relaxed"
         style={{
-          background: 'var(--bg-surface2)',
-          border: '1px solid var(--border-dim)',
-          color: 'var(--text-primary)',
-          fontFamily: 'JetBrains Mono, monospace',
+          background: 'var(--surface-2)',
+          border: '1px solid var(--border)',
+          color: 'var(--text)',
+          fontFamily: 'var(--font-mono)',
           opacity: readOnly ? 0.8 : isPending ? 0.6 : 1,
           cursor: readOnly ? 'default' : 'text',
           resize: readOnly ? 'none' : undefined,
         }}
-        onFocus={e => { if (!readOnly) e.target.style.borderColor = 'var(--border-bright)' }}
-        onBlur={e  => (e.target.style.borderColor = 'var(--border-dim)')}
+        onFocus={e => { if (!readOnly) e.target.style.borderColor = 'var(--border-2)' }}
+        onBlur={e  => (e.target.style.borderColor = 'var(--border)')}
       />
 
       {/* Footer row — hidden in read-only mode */}
       {!readOnly && <div className="flex items-center justify-between">
         <span
           className="text-xs"
-          style={{ color: warn ? 'var(--amber)' : 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}
+          style={{ color: warn ? 'var(--warn)' : 'var(--text-3)', fontVariantNumeric: 'tabular-nums' }}
         >
           {charCount} / 2000
         </span>
@@ -94,9 +94,9 @@ export default function SystemPromptField({
               type="button"
               onClick={() => setShowOrig(v => !v)}
               className="text-xs transition-colors"
-              style={{ color: 'var(--text-muted)' }}
-              onMouseEnter={e => (e.currentTarget.style.color = 'var(--text-secondary)')}
-              onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+              style={{ color: 'var(--text-3)' }}
+              onMouseEnter={e => (e.currentTarget.style.color = 'var(--text-2)')}
+              onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
             >
               {showOrig ? 'Hide original' : 'Show original'}
             </button>
@@ -106,9 +106,9 @@ export default function SystemPromptField({
               type="button"
               onClick={restore}
               className="flex items-center gap-1 text-xs transition-colors"
-              style={{ color: 'var(--text-muted)' }}
-              onMouseEnter={e => (e.currentTarget.style.color = 'var(--amber)')}
-              onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-muted)')}
+              style={{ color: 'var(--text-3)' }}
+              onMouseEnter={e => (e.currentTarget.style.color = 'var(--warn)')}
+              onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-3)')}
             >
               <RotateCcw size={10} /> Restore
             </button>
@@ -123,20 +123,20 @@ export default function SystemPromptField({
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all"
               style={{
                 background: isPending || !value.trim()
-                  ? 'var(--bg-surface3)'
-                  : 'rgba(0,201,255,0.12)',
+                  ? 'var(--surface-3)'
+                  : 'color-mix(in srgb, var(--accent) 12%, transparent)',
                 border: '1px solid',
                 borderColor: isPending || !value.trim()
-                  ? 'var(--border-dim)'
-                  : 'rgba(0,201,255,0.3)',
+                  ? 'var(--border)'
+                  : 'color-mix(in srgb, var(--accent) 30%, transparent)',
                 color: isPending || !value.trim()
-                  ? 'var(--text-muted)'
-                  : 'var(--eva-primary)',
+                  ? 'var(--text-3)'
+                  : 'var(--accent)',
                 cursor: isPending || !value.trim() ? 'not-allowed' : 'pointer',
               }}
             >
               {isPending
-                ? <><Loader2 size={10} className="animate-spin" /> Enhancing…</>
+                ? <><Loader2 size={10} className="u-spin" /> Enhancing…</>
                 : <><Sparkles size={10} /> Enhance</>}
             </button>
           )}
@@ -144,7 +144,7 @@ export default function SystemPromptField({
       </div>}
 
       {enhanceError && (
-        <p className="text-xs" style={{ color: 'var(--amber)' }}>
+        <p className="text-xs" style={{ color: 'var(--warn)' }}>
           {enhanceError}
         </p>
       )}
@@ -154,10 +154,10 @@ export default function SystemPromptField({
         <div
           className="text-xs rounded-lg px-3 py-2.5 leading-relaxed whitespace-pre-wrap"
           style={{
-            background: 'var(--bg-surface3)',
-            border: '1px solid var(--border-dim)',
-            color: 'var(--text-muted)',
-            fontFamily: 'JetBrains Mono, monospace',
+            background: 'var(--surface-3)',
+            border: '1px solid var(--border)',
+            color: 'var(--text-3)',
+            fontFamily: 'var(--font-mono)',
           }}
         >
           {original}

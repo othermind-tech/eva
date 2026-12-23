@@ -48,6 +48,31 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
+def _chars(system_prompt: Any, messages: Any) -> int:
+    try:
+        return len(str(system_prompt or "")) + sum(len(str(m.get("content", "") or "")) for m in (messages or []))
+    except Exception:
+        return 0
+
+
+async def _put_on_record(caller_tag: str, provider: Optional[str], model: Optional[str], text: Optional[str],
+                         system_prompt: Any, messages: Any, error: Optional[str] = None) -> None:
+    """
+    TR-07: a background model call (summary, title, memory, project update) goes on the record of the conversation
+    whose execution is running, tagged with who asked for it. Only sizes of the input are kept, not the input itself
+    (the records it was built from are already there). Never raises.
+    """
+    try:
+        from core.record.context import get_current  # noqa: PLC0415
+        writer = get_current()
+        if writer is None:
+            return
+        await writer.background_call(purpose=caller_tag, provider=provider, model=model, text=text,
+                                     input_chars=_chars(system_prompt, messages), error=error)
+    except Exception:
+        logger.debug("Could not record a background model call", exc_info=True)
+
+
 async def _resolve_candidates_or_raise(
     session: Dict[str, Any],
     user_id: Optional[str],
@@ -165,6 +190,7 @@ async def resolve_and_call_once(
         if text is not None:
             if user_id:
                 await clear_cooldown(user_id, c["provider"], c["model"])
+            await _put_on_record(caller_tag, c["provider"], c["model"], text, system_prompt, messages)
             return text
         last_error = error_message
     except Exception as exc:
@@ -176,6 +202,7 @@ async def resolve_and_call_once(
         if policy.retryable:
             await record_cooldown_failure(user_id, c["provider"], c["model"])
 
+    await _put_on_record(caller_tag, c["provider"], c["model"], None, system_prompt, messages, error=str(last_error))
     raise RuntimeError(f"{caller_tag}: {c['provider']}/{c['model']} failed — {last_error}")
 
 
@@ -206,6 +233,11 @@ async def call_with_full_fallback(
     """
     from core.error_handling import classify_error, get_error_policy_by_value
     from core.providers.fallback_state import record_cooldown_failure, clear_cooldown, backoff_sleep
+    from core.security import known_secrets
+
+    # S-13: a managed credential is never sent to a background call (summariser, project updater, ...).
+    system_prompt = known_secrets.mask_text(system_prompt)
+    messages = known_secrets.mask_obj(messages)
 
     candidates = await _resolve_candidates_or_raise(session, user_id, caller_tag)
     skip_providers: set = set()
@@ -230,6 +262,7 @@ async def call_with_full_fallback(
                             "%s: recovered via fallback_chain entry", caller_tag,
                             extra={"provider": c["provider"], "model": c["model"], "chain_index": idx},
                         )
+                    await _put_on_record(caller_tag, c["provider"], c["model"], text, system_prompt, messages)
                     return text
                 last_error = error_message
             except Exception as exc:
@@ -255,6 +288,8 @@ async def call_with_full_fallback(
 
             if policy is not None and not policy.fallback_eligible:
                 # Tier C — hard stop, nothing downstream fixes this.
+                await _put_on_record(caller_tag, c["provider"], c["model"], None, system_prompt, messages,
+                                     error=str(last_error))
                 raise RuntimeError(
                     f"{caller_tag}: {c['provider']}/{c['model']} failed with a "
                     f"non-recoverable error — {last_error}"
@@ -271,6 +306,7 @@ async def call_with_full_fallback(
                 extra={"provider": c["provider"], "model": c["model"], "error": last_error},
             )
 
+    await _put_on_record(caller_tag, None, None, None, system_prompt, messages, error=str(last_error))
     raise RuntimeError(f"{caller_tag}: all candidates failed — {last_error}")
 
 
@@ -327,6 +363,7 @@ async def call_llm_with_fallback(
                         caller_tag,
                         extra={"provider": c_provider, "model": c_model, "chain_index": idx},
                     )
+                await _put_on_record(caller_tag, c_provider, c_model, text, system_prompt, messages)
                 return text
             last_error = error_message
         except Exception as exc:

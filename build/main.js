@@ -4,6 +4,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, shell, Tray, Menu, nativeI
 const { autoUpdater } = require('electron-updater')
 const { spawn, execFileSync } = require('child_process')
 const path = require('path')
+const os = require('os')
 const fs = require('fs')
 const http = require('http')
 const { startCdpRelay } = require('./cdpRelay')
@@ -11,9 +12,61 @@ const { startCdpRelay } = require('./cdpRelay')
 // ─── Constants ────────────────────────────────────────────────────────────────
 const IS_WIN        = process.platform === 'win32'
 const IS_MAC        = process.platform === 'darwin'
-const BACKEND_PORT  = parseInt(process.env.EVA_BACKEND_PORT  || '8000', 10)
-const FRONTEND_PORT = parseInt(process.env.EVA_FRONTEND_PORT || '5174', 10)
-const CONFIG_DIR    = app.getPath('userData')
+// Packaged (MSIX) install: the app runs as an MSIX package. Electron sets process.windowsStore there.
+// EVA_STORE_BUILD=1 in the environment forces it, so that behaviour can be tried in a normal build. An MSIX package
+// is updated by its package manager alone: no update check and no download from GitHub (the privacy policy says so), and
+// the backend gets EVA_STORE_BUILD=1 too. The page reads it as window.electronAPI.isStoreBuild. A packaged (MSIX)
+// install also has its own data folder and its own default ports (below), so it and the regular install can be installed side by side.
+const IS_STORE_BUILD = !!process.windowsStore || process.env.EVA_STORE_BUILD === '1'
+// Default ports: 8000 / 5174 for the regular install, 8100 / 5274 for a packaged (MSIX) install, so both can run at once. The page's own
+// address (its port) also keeps each install's saved page settings apart. Environment variables override both.
+const BACKEND_PORT  = parseInt(process.env.EVA_BACKEND_PORT  || (IS_STORE_BUILD ? '8100' : '8000'), 10)
+const FRONTEND_PORT = parseInt(process.env.EVA_FRONTEND_PORT || (IS_STORE_BUILD ? '5274' : '5174'), 10)
+// Two folders, on purpose. USER_DATA is Electron's: Chromium's cache and preferences, and the folder the
+// NSIS installer writes its marker to (%APPDATA%\EVA, the place EVA used for everything before). DATA_DIR is EVA's
+// own data: database, records, logs, settings, backups. It lives in the user's home folder because a packaged
+// (MSIX) install redirects new writes under AppData into the package and removes them on uninstall, and the home
+// folder is not redirected. %USERPROFILE%\.eva for the regular install and %USERPROFILE%\.eva-store for a packaged (MSIX) install (the two
+// never share a database, so they can be installed together); EVA_DATA_DIR overrides it (the installed-app tests set it).
+// Read the path from here, never hard-code it: the backend gets it as EVA_CONFIG_DIR.
+const USER_DATA     = app.getPath('userData')
+const DATA_DIR      = process.env.EVA_DATA_DIR || path.join(os.homedir(), IS_STORE_BUILD ? '.eva-store' : '.eva')
+// The backend's workspace (each user's records, memory, skills, hooks) and its vector store default to ~/eva_workspace, and the
+// vector store is a persistent database that must not be opened by two installs at once. A packaged (MSIX) install therefore has its
+// own (~/eva_workspace-store); the regular install is not given any value here, so the backend keeps its own default.
+const STORE_WORKSPACE = process.env.EVA_WORKSPACE_ROOT || path.join(os.homedir(), 'eva_workspace-store')
+const STORE_CHROMA    = process.env.CHROMA_PATH || path.join(STORE_WORKSPACE, 'chroma_db')
+
+// ─── App identity, single instance, hidden start ──────────────────────────────
+// Windows names and groups notification banners by the app user model id. The installer's
+// shortcut carries the build's appId, so main.js sets the same one; without it banners arrive
+// as "electron.app.EVA". electron-builder strips the `build` section from the packaged
+// package.json, so after-pack.js writes the appId to resources/app-id.txt (one source of truth,
+// package.json's build.appId, and each edition gets its own).
+if (IS_WIN && app.isPackaged && !process.windowsStore) {   // inside an MSIX package the id comes from the manifest
+  try {
+    const appId = fs.readFileSync(path.join(process.resourcesPath, 'app-id.txt'), 'utf8').trim()
+    if (appId) app.setAppUserModelId(appId)
+  } catch (err) {
+    console.error('[app] app user model id not set (resources/app-id.txt unreadable):', err.message)
+  }
+}
+
+// One EVA per data folder. Electron keys its lock on the user-data folder, so a copy
+// started with another --user-data-dir (a test) is a separate instance. A refused copy exits with 73,
+// the code the backend uses for the same condition, before it makes a window or starts a backend;
+// the running copy shows its window (see the 'second-instance' handler below).
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  console.error('EVA is already running.')
+  app.exit(73)
+}
+
+// IS_STORE_BUILD (defined with the constants above) decides the packaged (MSIX) install's behaviour below.
+
+// A launch from the Windows sign-in item carries --hidden: no splash and no window, only the tray.
+const LOGIN_ITEM_ARGS = ['--hidden']
+let startHidden = process.argv.includes('--hidden')
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let mainWindow     = null
@@ -22,6 +75,7 @@ let tray           = null
 let serverProcess  = null
 let frontendServer = null
 let isQuitting     = false
+let hadDataBeforeStart = false   // set in startup() before the backend runs: is this a returning user?
 
 // Embedded preview pane (CDP-driven browser automation) — see cdpRelay.js
 let previewView    = null   // WebContentsView, created lazily on first open
@@ -243,32 +297,12 @@ function createMainWindow() {
       splashWindow.close()
       splashWindow = null
     }
-    mainWindow.show()
-    mainWindow.focus()
-
-    // Detect install type from the marker written by NSIS customInstall.
-    // Fires on every install: fresh, reinstall, and silent auto-upgrade.
-    // eva.db existence distinguishes first-ever install from returning user:
-    //   no DB  -> app-installed  -> frontend shows Welcome screen
-    //   DB exists -> app-updated -> frontend shows What's New modal
-    // Delay 1s so React has time to mount and register IPC listeners.
-    const freshInstallFile = path.join(CONFIG_DIR, 'fresh-install')
-    if (fs.existsSync(freshInstallFile)) {
-      try {
-        const version = fs.readFileSync(freshInstallFile, 'utf8').trim()
-        fs.unlinkSync(freshInstallFile)
-        const isFirstEver = !fs.existsSync(path.join(CONFIG_DIR, 'eva.db'))
-        setTimeout(() => {
-          if (isFirstEver) {
-            mainWindow?.webContents.send('app-installed', version)
-          } else {
-            mainWindow?.webContents.send('app-updated', version)
-          }
-        }, 1000)
-      } catch (err) {
-        console.error('[install] fresh-install read error:', err.message)
-      }
+    if (!startHidden) {      // a sign-in launch (--hidden) stays in the tray until the user opens it
+      mainWindow.show()
+      mainWindow.focus()
     }
+
+    announceVersionChange()
 
     // Start checking for updates 3s after the window is shown so the renderer
     // is fully loaded before any update-status events arrive.
@@ -288,6 +322,41 @@ function createMainWindow() {
   mainWindow.webContents.on('did-fail-load', () => {
     setTimeout(() => mainWindow.loadURL(`http://127.0.0.1:${FRONTEND_PORT}`), 2000)
   })
+}
+
+// ─── What's New / Welcome ─────────────────────────────────────────────────────
+// Which screen the page shows after an install or an update. The version last shown is kept in the data folder
+// (last-seen-version), so this works without an installer: an MSIX package has none to write a marker. The NSIS
+// marker (%APPDATA%\EVA\fresh-install, written on every install and silent update) is still honoured, and removed.
+//   returning user (data existed before this start) -> app-updated   -> the page shows What's New
+//   first-ever start                                -> app-installed -> the page shows the Welcome screen
+// "Had data" is decided in startup() before the backend runs: by the time the window is ready the backend has
+// already created its database, so asking then would always say "returning".
+function announceVersionChange() {
+  const current = app.getVersion()
+  const seenFile = path.join(DATA_DIR, 'last-seen-version')
+  const markerFile = path.join(USER_DATA, 'fresh-install')
+  let marker = null
+  try {
+    if (fs.existsSync(markerFile)) {
+      marker = fs.readFileSync(markerFile, 'utf8').trim() || current
+      fs.unlinkSync(markerFile)
+    }
+  } catch (err) {
+    console.error('[install] fresh-install read error:', err.message)
+  }
+  let seen = null
+  try { seen = fs.readFileSync(seenFile, 'utf8').trim() } catch { /* never shown before */ }
+  if (marker === null && seen === current) return          // the same version as last time: nothing to announce
+
+  const event = hadDataBeforeStart ? 'app-updated' : 'app-installed'
+  // Delay 1s so React has time to mount and register its IPC listeners.
+  setTimeout(() => mainWindow?.webContents.send(event, marker || current), 1000)
+  try {
+    fs.writeFileSync(seenFile, current)
+  } catch (err) {
+    console.error('[install] could not write last-seen-version:', err.message)
+  }
 }
 
 // ─── Embedded preview pane (CDP-driven browser automation) ────────────────────
@@ -520,20 +589,26 @@ function spawnBackend(onExit) {
   const env = {
     ...process.env,
     PATH:                    envPath,
-    EVA_CONFIG_DIR:          CONFIG_DIR,
+    EVA_BACKEND_PORT:        String(BACKEND_PORT),    // a packaged (MSIX) install's default differs; the backend must listen where the app waits
+    EVA_CONFIG_DIR:          DATA_DIR,
+    // The old data folder, for the backend's one-time copy into DATA_DIR (it never changes the old folder). Regular build
+    // only: a packaged (MSIX) install is new, and under MSIX that path would show the regular install's real files.
+    ...(IS_STORE_BUILD
+      ? { EVA_STORE_BUILD: '1', EVA_WORKSPACE_ROOT: STORE_WORKSPACE, CHROMA_PATH: STORE_CHROMA }
+      : { EVA_LEGACY_DATA_DIR: USER_DATA }),   // the MSIX switch: the backend turns custom tools off and tells the agent
     PYTHONUNBUFFERED:        '1',
     PYTHONDONTWRITEBYTECODE: '1',
     // Allow sentence_transformers model to download on first RAG use
     HF_HUB_OFFLINE:          '0',
     TRANSFORMERS_OFFLINE:    '0',
-    // Store DB in AppData/Roaming/EVA — survives reinstalls
-    DATABASE_URL:            `sqlite+aiosqlite:///${CONFIG_DIR.replace(/\\/g, '/')}/eva.db`,
+    // Store DB in the data folder (DATA_DIR) — survives reinstalls
+    DATABASE_URL:            `sqlite+aiosqlite:///${DATA_DIR.replace(/\\/g, '/')}/eva.db`,
     // Allow CORS from the React static server
     CORS_ORIGINS:            `http://127.0.0.1:${FRONTEND_PORT}`,
     // Point tiktoken to bundled BPE cache — avoids internet download on first run
     TIKTOKEN_CACHE_DIR:      path.join(path.dirname(bin), '_internal', 'tiktoken_cache'),
-    // Write backend logs to AppData/Roaming/EVA/logs/ — survives reinstalls
-    EVA_LOG_DIR:             path.join(CONFIG_DIR, 'logs'),
+    // Write backend logs to <data folder>/logs/ — survives reinstalls
+    EVA_LOG_DIR:             path.join(DATA_DIR, 'logs'),
   }
 
   const cwd  = path.dirname(bin)
@@ -598,6 +673,10 @@ async function stopBackend(timeoutMs = 6000) {
 // ─── Auto-updater ─────────────────────────────────────────────────────────────
 function setupAutoUpdater() {
   if (!app.isPackaged) return  // no update checks in dev mode
+  if (IS_STORE_BUILD) {
+    console.log('[updater] packaged (MSIX) install: updates come from its package manager, no update check')
+    return
+  }
 
   autoUpdater.autoDownload         = true   // download silently in background
   autoUpdater.autoInstallOnAppQuit = false  // we control install via badge click
@@ -633,10 +712,12 @@ function setupAutoUpdater() {
 // ─── Startup ──────────────────────────────────────────────────────────────────
 async function startup() {
   setupCSP()
-  createSplashWindow()
+  if (!startHidden) createSplashWindow()
   await sleep(300)
 
-  fs.mkdirSync(CONFIG_DIR, { recursive: true })
+  fs.mkdirSync(DATA_DIR, { recursive: true })
+  // A returning user has a database in the data folder, or (regular build, before the one-time copy) in the old one.
+  hadDataBeforeStart = fs.existsSync(path.join(DATA_DIR, 'eva.db')) || (!IS_STORE_BUILD && fs.existsSync(path.join(USER_DATA, 'eva.db')))
 
   try {
     // Step 1 — Serve React frontend
@@ -646,7 +727,15 @@ async function startup() {
     // Step 2 — Start Python backend
     updateSplash('Starting EVA server...', 35)
     serverProcess = spawnBackend((code) => {
-      if (!isQuitting) {
+      if (code === 73 && !isQuitting) {
+        // The backend found another one on this data folder: not a crash, and a restart would only repeat it.
+        dialog.showErrorBox(
+          'EVA is already running',
+          'Another copy of EVA is already using this data folder.\n\nLook for it in the system tray, or close it, and then start EVA again.'
+        )
+        isQuitting = true
+        app.quit()
+      } else if (!isQuitting) {
         dialog.showErrorBox(
           'EVA Server Stopped',
           `The backend server exited unexpectedly (code ${code}).\n\nPlease restart EVA.`
@@ -689,7 +778,29 @@ ipcMain.handle('win-close',    ()             => handleCloseAttempt())
 // NSIS customInstall macro writes the fresh-install marker on every run,
 // so main.js will detect the update on next launch without any extra work here.
 ipcMain.handle('install-update', () => {
+  if (IS_STORE_BUILD) return      // never reached from the page (no update status in a packaged (MSIX) install); belt and braces
   autoUpdater.quitAndInstall(true, true)  // silent NSIS (/S) + force relaunch
+})
+
+// Read once by preload.js at load time (a property, not a promise, so the page can use it at once).
+ipcMain.on('is-store-build', (e) => { e.returnValue = IS_STORE_BUILD })
+
+// Start with Windows: a login item for the current user that starts EVA with --hidden (tray only).
+// Off by default; the registry is the store, so the state is read back from Windows, not remembered here.
+// Packaged Windows build only: an unpackaged run would register the Electron binary instead of EVA.
+// The value is named by the app user model id (Electron's default), which is the appId; custom.nsh removes it on uninstall.
+// Not offered in a packaged (MSIX) install until it has been tried inside a package (an MSIX package starts at sign-in through a
+// startup task declared in its manifest; setLoginItemSettings is not known to work there).
+function loginItemState() {
+  if (!IS_WIN || !app.isPackaged || IS_STORE_BUILD) return { supported: false, enabled: false }
+  return { supported: true, enabled: !!app.getLoginItemSettings({ args: LOGIN_ITEM_ARGS }).openAtLogin }
+}
+ipcMain.handle('get-login-item', () => loginItemState())
+ipcMain.handle('set-login-item', (_e, enabled) => {
+  if (IS_WIN && app.isPackaged && !IS_STORE_BUILD) {
+    app.setLoginItemSettings({ openAtLogin: !!enabled, args: LOGIN_ITEM_ARGS })
+  }
+  return loginItemState()
 })
 
 // Preview pane — see the "Embedded preview pane" section above.
@@ -717,7 +828,21 @@ ipcMain.handle('read-image-file', async (_e, filePath) => {
 })
 
 // ─── Lifecycle ────────────────────────────────────────────────────────────────
-app.whenReady().then(startup)
+if (gotSingleInstanceLock) app.whenReady().then(startup)
+
+// A second launch on this data folder: show the running window (also when it is only in the tray).
+// The sign-in launch of a copy that is already running (--hidden) shows nothing.
+app.on('second-instance', (_event, argv) => {
+  if (argv.includes('--hidden')) return
+  startHidden = false                               // a copy still starting hidden shows its window when ready
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+  } else if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.focus()
+  }
+})
 
 let shutdownInProgress = false
 app.on('before-quit', (event) => {

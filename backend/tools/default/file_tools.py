@@ -21,7 +21,9 @@ Design principles:
 from pydantic import BaseModel
 from typing import List, Optional
 from core.tools.base import ToolBase, ToolResult, ToolAuthority
+from config.settings import APPROVAL_CONTENT_PREVIEW_MAX_LEN
 from core.tools.registry import default_tool
+import asyncio
 import os
 import shutil
 import time
@@ -59,6 +61,7 @@ class ReadFileArgs(BaseModel):
     summary="Read the full contents of a file from the workspace.",
 )
 class ReadFileTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args["path"], getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -95,6 +98,7 @@ class ReadFileRangeArgs(BaseModel):
     summary="Read a specific line range (start–end) from a file.",
 )
 class ReadFileRangeTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args["path"], getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -147,6 +151,7 @@ class ListFilesArgs(BaseModel):
     summary="List the files and subfolders in one directory.",
 )
 class ListFilesTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args.get("path", "."), getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -211,6 +216,7 @@ class StatFileArgs(BaseModel):
     summary="Get metadata (size, type, timestamps) for a file or directory.",
 )
 class StatFileTool(ToolBase):
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
 
     async def run(self, args: dict) -> ToolResult:
         path = resolve_path_for_user(self.execution.user_id, args["path"], getattr(self.execution, "conversation_id", None), getattr(self.execution, "project_workspace", None))
@@ -255,6 +261,10 @@ class WriteFileArgs(BaseModel):
     summary="Write or overwrite a file with the provided content.",
 )
 class WriteFileTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
+    effects = ("file",)               # TR-09: a before-image is saved first
+    effect_path_args = ("path",)
     path_arg_name = "path"  # B2-1.1: out-of-workspace approval gate
 
     async def run(self, args: dict) -> ToolResult:
@@ -313,6 +323,10 @@ class EditFileArgs(BaseModel):
     summary="Replace the first occurrence of old_string with new_string in a file.",
 )
 class EditFileTool(ToolBase):
+    approval_preview_max_len = APPROVAL_CONTENT_PREVIEW_MAX_LEN   # the argument IS what is approved (Q-17)
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
+    effects = ("file",)               # TR-09: a before-image is saved first
+    effect_path_args = ("path",)
     path_arg_name = "path"  # B2-1.1: out-of-workspace approval gate
 
     async def run(self, args: dict) -> ToolResult:
@@ -361,6 +375,10 @@ class DeleteFileArgs(BaseModel):
     summary="Delete a file or directory (requires recursive=true for non-empty dirs).",
 )
 class DeleteFileTool(ToolBase):
+    frees_space = True                # H-01a: deleting is never refused on a nearly full disk, so room can be made
+    protected_path_args = ("path",)   # S-13: a protected path asks the user first
+    effects = ("file",)               # TR-09: a before-image is saved first
+    effect_path_args = ("path",)
     path_arg_name = "path"  # B2-1.1: out-of-workspace approval gate
 
     async def run(self, args: dict) -> ToolResult:
@@ -377,7 +395,8 @@ class DeleteFileTool(ToolBase):
 
             if os.path.isdir(path):
                 if recursive:
-                    shutil.rmtree(path)
+                    # Q-10: a big tree takes a while; delete it off the event loop so the server keeps answering
+                    await asyncio.to_thread(shutil.rmtree, path)
                     return ToolResult(
                         result={"path": path, "deleted": "directory_recursive"}
                     )
